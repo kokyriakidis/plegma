@@ -21,10 +21,10 @@ plegma is built for the consensus problems inside genome tools:
 
 | Task | Data, truth | plegma | Alternatives |
 |---|---|---|---|
-| shasta2 local assembly consensus | HG002 ONT R10.4.1 chr21 assembly, errors against HG002 v1.1 (lassen) | **6,755** | msa1 7,353; abPOA (default) 11,302 |
+| shasta2 local assembly consensus | HG002 ONT R10.4.1 chr21 assembly, errors against HG002 v1.1 (lassen) | **6,746** | msa1 7,353; abPOA (default) 11,302 |
 | pgphase het calls in noisy regions | HG002 HiFi chr12, 18, 20 against v1.1: false / wrong / missed hets | **190 / 679 / 527** | abPOA 1,345 / 2,134 / 1,130 |
 | Read consensus | 180 read sets simulated from real VNTR haplotypes, errors against truth | **8** | abPOA 357 |
-| Pangenome region MSA (`ref -F`) | HPRC graph chr20 realigned by pgrealign, HG002 structural F1 | **0.737** | pgrealign's star 0.614 |
+| Pangenome region MSA (`ref -F`) | HPRC graph chr20 / chr18 realigned by pgrealign, HG002 structural F1 | **0.739 / 0.728** | pgrealign's star 0.614 / 0.643 |
 
 Details, versions and how each number was made are under [Benchmarks](#benchmarks).
 
@@ -274,15 +274,15 @@ shasta2's `Plegma` local assembly method calls the library in-process when confi
 `-DPLEGMA_DIR=<plegma checkout>` (github.com/kokyriakidis/shasta2, branch `la7-dump`). The Final assembly graph of
 an HG002 ONT R10.4.1 chr21 run was reassembled with each consensus method, then scored by
 [lassen](https://github.com/paoloshasta/lassen) against HG002 v1.1 (65 mappings, 83.3 Mb aligned). plegma at
-0737184, with the R10.4.1 homopolymer model, unpinned:
+b79be10 (Mojo 1.3; the assembly byte for byte that of ec91345), with the R10.4.1 homopolymer model, unpinned:
 
 | Consensus | Errors | Mismatches | Insertions | Deletions | vs default |
 |---|---|---|---|---|---|
 | abPOA (shasta2's default) | 11,302 | 76 | 1,891 | 9,335 | |
 | shasta2's msa1 repair | 7,353 | 52 | 3,488 | 3,813 | −34.9% |
-| **plegma** | **6,755** | **49** | **3,213** | **3,493** | **−40.2%** |
+| **plegma** | **6,746** | **51** | **3,213** | **3,482** | **−40.3%** |
 
-Over the 25 longest segments: abPOA 11,046, msa1 7,194, plegma 6,588 (better than the default in 21 segments, worse
+Over the 25 longest segments: abPOA 11,046, msa1 7,194, plegma 6,578 (better than the default in 21 segments, worse
 in 1). Most of what remains is runs of 10 or more letters at the reads' information limit.
 
 Speed (measured at 005e225, each twice, 10 threads, an otherwise idle machine): the whole reassembly takes 0:20
@@ -318,9 +318,9 @@ letter short as often as not); abPOA's would need the reads, since writing them 
 
 ### Read consensus
 
-`experiments/msa/accuracy.py` at 0737184, default options: each consensus scored by its edit distance to the
-truth. The VNTR sets are 10 or 30 full-length reads of a real VNTR haplotype from vntr-eval
-(`experiments/msa/vntr_reads.py`) at 1%, 5% or 10% errors, substitutions, insertions and deletions alike. The
+`experiments/msa/accuracy.py` at b79be10 (Mojo 1.3; every consensus as at 0737184), default options: each consensus
+scored by its edit distance to the truth. The VNTR sets are 10 or 30 full-length reads of a real VNTR haplotype from
+vntr-eval (`experiments/msa/vntr_reads.py`) at 1%, 5% or 10% errors, substitutions, insertions and deletions alike. The
 simulated sets are 10, 50 or 200 reads of random 0.5, 2 or 10 kb sequences, with uniform errors (1–15%) or
 homopolymer-biased indels (5% or 10%).
 
@@ -335,16 +335,20 @@ On simulated local assemblies (`experiments/msa/anchored.py`) plegma reproduces 
 
 ### Pangenome region MSA
 
-Spliced into chr20 of the HPRC graph by [pgrealign](https://github.com/benedictpaten/pgrealign)
-(`experiments/chr20`), `ref -F`'s graphs genotype HG002 better than pgrealign's own star MSA:
+Spliced into chr20 and chr18 of the HPRC graph by [pgrealign](https://github.com/benedictpaten/pgrealign)
+(`experiments/chr20`), `ref -F`'s graphs genotype HG002 better than pgrealign's own star MSA. At b79be10 (Mojo 1.3),
+whose MSAs of all 14,510 chr20 and 17,824 chr18 regions are those of ec91345, where they were scored:
 
 | Structural F1 | plegma `ref -F` | pgrealign star |
 |---|---|---|
-| chr20 | **0.737** | 0.614 |
-| chr20 repeats | **0.703** | 0.556 |
-| vntr-eval hard set | **0.452** | 0.347 |
-| chr20, truvari refine | **0.758** | 0.667 |
-| hard set, truvari refine | **0.476** | 0.385 |
+| chr20 | **0.739** | 0.614 |
+| chr20 repeats | **0.705** | 0.556 |
+| vntr-eval hard set | **0.468** | 0.347 |
+| chr20, truvari refine | **0.766** | 0.667 |
+| hard set, truvari refine | **0.490** | 0.385 |
+| chr18 | **0.728** | 0.643 |
+| chr18 repeats | **0.690** | 0.584 |
+| chr18, truvari refine | **0.764** | 0.700 |
 
 truvari refine scores haplotypes however their records are split. On the largest chr20 VNTRs `ref` is 17–19 times
 faster than abPOA in a tenth to a hundredth of its memory. In `poa`, the default pinning gives the same consensus as
