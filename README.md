@@ -285,10 +285,10 @@ b79be10 (Mojo 1.3; the assembly byte for byte that of ec91345), with the R10.4.1
 Over the 25 longest segments: abPOA 11,046, msa1 7,194, plegma 6,578 (better than the default in 21 segments, worse
 in 1). Most of what remains is runs of 10 or more letters at the reads' information limit.
 
-Speed (measured at 005e225, each twice, 10 threads, an otherwise idle machine): the whole reassembly takes 0:20
-wall, 129 s CPU and 2.3 GB with plegma, 0:34, 249 s and 3.7–4.0 GB with abPOA. Per local assembly, in one process,
-on 2,093 of them (every 17th that reaches a consensus method), each routed as shasta2's default routes it, with
-plegma given every read and the model:
+Speed at b79be10 (Mojo 1.3; 10 threads, the best of 3 interleaved runs on a quiet machine): the whole reassembly takes
+0:20 wall, 141 s CPU and 2.8–3.0 GB with plegma, 0:30, 222 s and 3.6–3.7 GB with abPOA. Per local assembly (measured at
+005e225), in one process, on 2,093 of them (every 17th that reaches a consensus method), each routed as shasta2's
+default routes it, with plegma given every read and the model:
 
 | shasta2's default sends it to | Local assemblies | shasta2's default | plegma |
 |---|---|---|---|
@@ -329,9 +329,9 @@ homopolymer-biased indels (5% or 10%).
 | 180 VNTR read sets | **8** | **174** | 357 | 122 |
 | 54 simulated sets | **60** | **43** | 458 | 27 |
 
-On simulated local assemblies (`experiments/msa/anchored.py`) plegma reproduces 5 kb truths exactly in 0.2 s and
-20 MB, where pericles (theseus-lib's consensus branch), which needs a spanning read, takes 17 to 63 s and leaves 4 to
-29 errors.
+On simulated local assemblies (`experiments/msa/anchored.py`, at b79be10) plegma reproduces 5 kb truths exactly in
+0.08–0.16 s and 21–26 MB, where pericles (theseus-lib's consensus branch), which needs a spanning read, takes 9 to 34 s
+and leaves up to 26 errors.
 
 ### Pangenome region MSA
 
@@ -350,10 +350,12 @@ whose MSAs of all 14,510 chr20 and 17,824 chr18 regions are those of ec91345, wh
 | chr18 repeats | **0.690** | 0.584 |
 | chr18, truvari refine | **0.764** | 0.700 |
 
-truvari refine scores haplotypes however their records are split. On the largest chr20 VNTRs `ref` is 17–19 times
-faster than abPOA in a tenth to a hundredth of its memory. In `poa`, the default pinning gives the same consensus as
-aligning in input order to the whole graph (`-n -N`), better allele MSAs (pgrealign qc pair F1 0.872 against 0.864
-on 377 chr20 regions), and is up to 7 times faster in a sixth of the memory on the largest chr20 VNTRs.
+truvari refine scores haplotypes however their records are split. On the five largest chr20 VNTRs (b79be10, one thread)
+`ref -F` is 14–31 times faster than abPOA's MSA (`-r 1`) in a 33rd to a 270th of its memory (5.4 s and 0.5 GB against
+135 s and 56 GB on the largest). In `poa`, the default pinning gives the same consensus as aligning in input order to
+the whole graph (`-n -N`), better allele MSAs (pgrealign qc pair F1 0.872 against 0.864 on 377 chr20 regions), and on
+the largest chr20 VNTR is 3.5 times faster in a fifth of the memory (16 s and 0.45 GB against 57 s and 2.4 GB), though
+slower on two of the next four.
 
 ## Development
 
