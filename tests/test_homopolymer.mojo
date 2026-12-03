@@ -120,5 +120,67 @@ def test_malformed_model_lines_raise() raises:
         assert_true(reasons[k] in message, message)
 
 
+def test_most_likely_avoids_bimodal_valley() raises:
+    """Bimodal read distributions should pick a supported peak rather than a zero/deep valley, while one-sided
+    strand-biased shifts keep the shifted true length."""
+    var text = String("base,strand,left,right,n,m,count,probability,logProbabilityDb\n")
+    for base in [String("A"), String("C"), String("G"), String("T")]:
+        for strand in range(2):
+            for n in range(2, 5):
+                for m in range(6):
+                    var d = abs(m - n)
+                    var p = 0.70 if d == 0 else (0.13 if d == 1 else 0.01)
+                    var cnt = 700 if d == 0 else (130 if d == 1 else 10)
+                    text.write(base, ",", strand, ",*,*,", n, ",", m, ",", cnt, ",", p, ",", 10.0 * log10(p), "\n")
+    var model = HomopolymerModel.parse(text)
+    var any = FLANK_UNKNOWN
+
+    # Case 1: zero-read valley at n=3 between peaks n=2 (5 reads) and n=4 (3 reads) -> picks n=2.
+    assert_equal(model.most_likely(0, any, any, [2, 2, 2, 2, 2, 4, 4, 4], [0, 0, 0, 0, 0, 0, 0, 0]), 2)
+
+    # Case 2: deep-dip valley at n=3 (4 reads) between n=2 (15 reads) and n=4 (8 reads) -> picks n=2.
+    var dip_lens = List[Int]()
+    var dip_strands = List[Int]()
+    for _ in range(15):
+        dip_lens.append(2)
+        dip_strands.append(0)
+    for _ in range(4):
+        dip_lens.append(3)
+        dip_strands.append(0)
+    for _ in range(8):
+        dip_lens.append(4)
+        dip_strands.append(0)
+    assert_equal(model.most_likely(0, any, any, dip_lens, dip_strands), 2)
+
+    # Case 3: one-sided systematic strand shift ([2, 2, 2] on strand 1 where model says n=3) stays at n=3.
+    var shifted = _model()
+    assert_equal(shifted.most_likely(0, any, any, [2, 2, 2], [1, 1, 1]), 3)
+
+    # Case 4: broad, -1-skewed distribution (p0 - pl < 6 dB) does not suppress a legitimate dip at n=3.
+    var broad_text = String("base,strand,left,right,n,m,count,probability,logProbabilityDb\n")
+    for base in [String("A"), String("C"), String("G"), String("T")]:
+        for strand in range(2):
+            for n in range(2, 5):
+                for m in range(6):
+                    var p = 0.46 if m == n else (0.34 if m == n - 1 else (0.11 if m == n + 1 else 0.03))
+                    var cnt = Int(p * 1000.0)
+                    broad_text.write(
+                        base, ",", strand, ",*,*,", n, ",", m, ",", cnt, ",", p, ",", 10.0 * log10(p), "\n"
+                    )
+    var broad = HomopolymerModel.parse(broad_text)
+    var broad_lens = List[Int]()
+    var broad_strands = List[Int]()
+    for _ in range(12):
+        broad_lens.append(2)
+        broad_strands.append(0)
+    for _ in range(3):
+        broad_lens.append(3)
+        broad_strands.append(0)
+    for _ in range(5):
+        broad_lens.append(4)
+        broad_strands.append(0)
+    assert_equal(broad.most_likely(0, any, any, broad_lens, broad_strands), 3)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

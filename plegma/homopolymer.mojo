@@ -421,12 +421,16 @@ struct HomopolymerModel(Copyable, Movable):
         var scores = List[Float64](capacity=self.n_pad)
         for n in range(self.n_pad):
             scores.append(self.start[first + n])
+        var cnt = List[Int](length=self.n_count, fill=0)
         var out = scores.unsafe_ptr()
         var rows = self.by_n.unsafe_ptr()
         for k in range(len(lengths)):
+            var len_k = lengths[k]
+            if len_k >= 0 and len_k < self.n_count:
+                cnt[len_k] += 1
             var raw_s = strands[k] if k < len(strands) else STRAND_UNKNOWN
             var s = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
-            var row = rows.unsafe_offset(self._by_n(base, s, left, right, min(max(lengths[k], 0), self.m_count - 1)))
+            var row = rows.unsafe_offset(self._by_n(base, s, left, right, min(max(len_k, 0), self.m_count - 1)))
             var n = 0
             while n < self.n_pad:
                 out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))
@@ -439,4 +443,44 @@ struct HomopolymerModel(Copyable, Movable):
             if scores[n] > best_value:
                 best_n = n
                 best_value = scores[n]
+        # Reject bimodal zero/deep valleys where steep |m - n| >= 2 tail penalties outscore well-supported peaks.
+        if best_n >= 0 and len(lengths) >= 3:
+            var max_cnt = 0
+            for n in range(self.n_count):
+                max_cnt = max(max_cnt, cnt[n])
+            var left_peak = 0
+            for n in range(0, best_n):
+                left_peak = max(left_peak, cnt[n])
+            var right_peak = 0
+            for n in range(best_n + 1, self.n_count):
+                right_peak = max(right_peak, cnt[n])
+            var c_best = cnt[best_n]
+            var sharp_peak = False
+            if best_n > 0 and best_n + 1 < self.m_count:
+                # Only treat a low-count dip as a valley when P(m=best_n | best_n) is >= 4x its +/-1 neighbors.
+                var p0 = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n) + best_n]
+                var pl = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n - 1) + best_n]
+                var pr = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n + 1) + best_n]
+                sharp_peak = (p0 - pl >= 6.0) and (p0 - pr >= 6.0)
+            var zero_valley = c_best == 0 and left_peak >= 2 and right_peak >= 2
+            var dip_valley = (
+                sharp_peak
+                and c_best > 0
+                and best_n > 0
+                and best_n + 1 < self.n_count
+                and c_best < cnt[best_n - 1]
+                and c_best < cnt[best_n + 1]
+                and c_best * 3 <= max_cnt
+            )
+            if max_cnt >= 3 and (zero_valley or dip_valley):
+                var alt_n = -1
+                var alt_value = -Float64.MAX
+                for n in range(self.n_count):
+                    if self.start[first + n] == -Float64.MAX:
+                        continue
+                    if cnt[n] * 2 >= max_cnt and cnt[n] >= 2 and scores[n] > alt_value:
+                        alt_n = n
+                        alt_value = scores[n]
+                if alt_n >= 0:
+                    return alt_n
         return best_n
