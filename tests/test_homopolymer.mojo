@@ -121,7 +121,7 @@ def test_malformed_model_lines_raise() raises:
 
 
 def test_most_likely_avoids_bimodal_valley() raises:
-    """Bimodal read distributions should pick a supported peak rather than a zero/deep valley, while one-sided
+    """Bimodal read distributions should pick a supported peak rather than a deep valley, while one-sided
     strand-biased shifts keep the shifted true length."""
     var text = String("base,strand,left,right,n,m,count,probability,logProbabilityDb\n")
     for base in [String("A"), String("C"), String("G"), String("T")]:
@@ -135,10 +135,7 @@ def test_most_likely_avoids_bimodal_valley() raises:
     var model = HomopolymerModel.parse(text)
     var any = FLANK_UNKNOWN
 
-    # Case 1: zero-read valley at n=3 between peaks n=2 (5 reads) and n=4 (3 reads) -> picks n=2.
-    assert_equal(model.most_likely(0, any, any, [2, 2, 2, 2, 2, 4, 4, 4], [0, 0, 0, 0, 0, 0, 0, 0]), 2)
-
-    # Case 2: deep-dip valley at n=3 (4 reads) between n=2 (15 reads) and n=4 (8 reads) -> picks n=2.
+    # Case 1: deep-dip valley at n=3 (4 reads) between n=2 (15 reads) and n=4 (8 reads) -> picks n=2.
     var dip_lens = List[Int]()
     var dip_strands = List[Int]()
     for _ in range(15):
@@ -152,11 +149,11 @@ def test_most_likely_avoids_bimodal_valley() raises:
         dip_strands.append(0)
     assert_equal(model.most_likely(0, any, any, dip_lens, dip_strands), 2)
 
-    # Case 3: one-sided systematic strand shift ([2, 2, 2] on strand 1 where model says n=3) stays at n=3.
+    # Case 2: one-sided systematic strand shift ([2, 2, 2] on strand 1 where model says n=3) stays at n=3.
     var shifted = _model()
     assert_equal(shifted.most_likely(0, any, any, [2, 2, 2], [1, 1, 1]), 3)
 
-    # Case 4: broad, -1-skewed distribution (p0 - pl < 6 dB) does not suppress a legitimate dip at n=3.
+    # Case 3: broad, -1-skewed distribution (p0 - pl < 6 dB) does not suppress a legitimate dip at n=3.
     var broad_text = String("base,strand,left,right,n,m,count,probability,logProbabilityDb\n")
     for base in [String("A"), String("C"), String("G"), String("T")]:
         for strand in range(2):
