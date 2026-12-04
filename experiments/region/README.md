@@ -28,9 +28,16 @@ consensus stands for both haplotypes) and the truth's records outside the region
 haplotype sequences, so a call that spells the truth's haplotypes scores 0 whatever its representation: an indel the
 truth places past the region's end, a repeat expansion left- or right-aligned, a compound of an insertion and a SNP.
 
-A truth record outside the region can still be the region's own: it crosses an end, or the truth haplotype spells the
-flank the same without it (it slides into the region). The case's score is the least over leaving out each subset of
-its three nearest such records; `aardvark_cases.py` also reports the score with all of them left out.
+A truth deletion that crosses the region's end is shared with the neighbouring region: the case's record then spans
+it, each haplotype's flanks spelled as the truth's around the consensus, so the region holds only its own part of the
+deletion (chr6:77904579's 21,778 letters leave chr6:77923621-77926401 44 letters on one haplotype). The deletion is
+tried at the truth's placement, at its repeat's ends, and where it leaves a consensus sequence's own share of its
+letters in the region, with each pairing of the consensus sequences to the haplotypes. A span over a gap in the
+benchmark is left as the region alone (Aardvark would judge none of it).
+
+Another truth record outside the region can still be the region's own: it crosses an end, or the truth haplotype spells
+the flank the same without it (it slides into the region). The case's score is the least over leaving out each subset
+of its three nearest such records; `aardvark_cases.py` also reports the score with all of them left out.
 
 Aardvark is a pixi dependency (`==1.2.0`; v1.0.0 silently drops alleles over 10,000 letters: chr19:7442632-7451822
 scored 18,781 for a right consensus), with htslib's `bgzip` and `tabix`.
@@ -49,7 +56,7 @@ held-out chromosomes are not.
    - `named.fa` is OUT/cases/* in name order, each `>ref` header with `name=CHROM:<file name less .fa>` added.
    - `truth.py CASES CHROM OUT` appends the truth haplotypes where the truth spells them inside the region alone, for
      `diagnose.mojo`.
-2. `region_cases MODEL - --consensus --write runall.tsv named.fa` runs every case.
+2. `region_cases MODEL - --consensus --write runall.tsv named.fa` runs every case (MODEL `-`: none).
    - `replay.py run1.tsv DEBUG` checks plegma's consensus against pgphase's own dump of the same run (`msa_*.tsv`).
    - Every case matched, except the first pass of a region pgphase computed twice: its dump keeps only the last pass.
 3. `aardvark_cases.py ROOT CHROM 1000 OUT` scores every case of a chromosome (GIAB HG002 Q100 v5.0q on CHM13: the
@@ -61,38 +68,43 @@ held-out chromosomes are not.
    records their scores.
 
 Captured on /mnt/sdb/plegma-bench/regions/<chrom> (named.fa, runall.tsv), scored on
-/mnt/sdb/plegma-bench/aardvark/c_<chrom>. Cases wholly inside the benchmark, plegma f8338a2:
+/mnt/sdb/plegma-bench/aardvark/d_<chrom>. Cases wholly inside the benchmark, plegma f8338a2:
 
-| Chromosome | Cases | Exact | Wrong | Errors |
-|---|---|---|---|---|
-| chr18 | 43,980 | 43,768 | 212 | 22,883 |
-| chr19 | 51,275 | 50,737 | 538 | 562,211 |
-| chr20 | 38,922 | 38,733 | 189 | 61,948 |
-| chr21 (held out) | 20,671 | 20,571 | 100 | 473 |
-| chr12 (held out) | 86,253 | 85,807 | 446 | 67,565 |
-| chr6 (held out) | 104,350 | 103,807 | 543 | 123,618 |
+| Chromosome | Cases | Exact | Wrong | Errors | No consensus |
+|---|---|---|---|---|---|
+| chr18 | 43,980 | 43,769 | 211 | 11,611 | 0 |
+| chr19 | 51,275 | 50,718 | 556 | 380,574 | 1 |
+| chr20 | 38,922 | 38,730 | 189 | 3,076 | 3 |
+| chr21 (held out) | 20,671 | 20,569 | 102 | 787 | 0 |
+| chr12 (held out) | 86,253 | 85,801 | 448 | 58,698 | 4 |
+| chr6 (held out) | 104,350 | 103,807 | 542 | 111,424 | 1 |
 
-Every case the earlier scorer (edit distance to truth haplotypes spelt inside the region alone) found exact is exact
-here too; it left out 6,667 of these cases (a truth record crossing or touching the region's ends, or two records
-overlapping on a haplotype) and over-counted many others (an indel placed past the region's end).
+The earlier scorer (edit distance to truth haplotypes spelt inside the region alone) left out 6,667 of these cases (a
+truth record crossing or touching the region's ends, or two records overlapping on a haplotype). Most of the errors
+are the reads', not plegma's: regions lying in a truth deletion whose reads carry the region (the reads of another
+copy), a haplotype with no reads, another copy's reads labelled onto a haplotype. Most of plegma's own are one letter
+of a homopolymer or repeat length.
 
-Where the errors come from (cases with errors, and their errors):
+## pgphase's missed SNPs, traced (2026-12-04)
 
-| Chromosome | boundary | missing | reads | plegma |
-|---|---|---|---|---|
-| chr18 | 10 / 21,350 | 6 / 588 | 6 / 568 | 190 / 377 |
-| chr19 | 77 / 418,586 | 21 / 131,777 | 21 / 5,618 | 419 / 6,230 |
-| chr20 | 7 / 60,364 | 9 / 686 | 7 / 645 | 166 / 253 |
-| chr21 | 0 | 2 / 64 | 3 / 238 | 95 / 171 |
-| chr12 | 10 / 9,263 | 11 / 47,460 | 17 / 9,367 | 408 / 1,475 |
-| chr6 | 30 / 111,583 | 20 / 3,666 | 24 / 7,538 | 469 / 831 |
+hap.py's missed SNPs in pgphaseMojo's HG002 run (/mnt/sdb/pgexp/ablate/base, chr18-21, inside the benchmark), each
+traced to its MSA region (tables in /mnt/sdb/plegma-bench/snp_trace, with pgphaseMojo's session for the ones outside):
 
-- boundary: a truth record crosses the region's end, so a haplotype has no read across the region (pgphase cut it
-  there).
-- missing: no read across the region is within 2% of one of the truth haplotypes' lengths.
-- reads: a quarter or more of the reads across the region are within 10% of the length of a consensus that matches no
-  truth length (most: about half the reads cut short, e.g. 44 letters across chr6:77923621-77926401's 2,781).
-- plegma: the rest, where the reads bear out the truth's lengths; most are one letter (a homopolymer length).
+| Missed SNPs | Cause |
+|---|---|
+| 815 | in a region whose reads are missing or another copy's: no consensus, one where the truth is het, or one far from the truth haplotype's length |
+| 319 | in a region whose consensus is wrong, but the reads of its label carry the consensus's version (another copy's reads, mostly chr19's segmental duplications) |
+| 239 | outside every MSA region: missing reads or extra copies in pgphase's input (pgphaseMojo traced them) |
+| 28 | a 1-4 letter length difference in a repeat longer than the reads resolve: the reads split about evenly |
+| 12 | plegma's consensus where its reads carry the truth's version; half are near-ties |
+| 8 | truth records over the region's end; 2 are truth artefacts (two records overlapping on one haplotype) |
+| 2 | pgphase's depth gate (kept: off costs 27 errors) |
+
+Judged by whole haplotypes: a consensus is right only if it spells the paired truth haplotype exactly (a window
+around the SNP can match at a shifted place in a repeat). Of plegma's 12, one has a cause in plegma: likelihood
+polishing summed over two groups of reads (chr18:73192934's hap 2: 18 reads of the haplotype, 14 of another copy) can
+rise for a blend of both that no read carries. A rule requiring most reads to back each edit removed it but made 13
+held-out cases worse and 2 better (it blocks the plurality's length in noisy repeats), so polishing is unchanged.
 
 ## Changing a region rule
 

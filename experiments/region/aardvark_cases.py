@@ -8,8 +8,8 @@ or more that no small-variant record overlaps (the SV file repeats some, split w
 multi-allelic record), within the union of the two files' benchmark BEDs (the small-variant BED leaves a gap around
 each SV: chr19:44182405-44182507 around a 293-letter insertion).
 
-Writes OUT/windows.fa.gz and OUT/truth.tsv.gz (score_regions.py's format), and OUT/cases.tsv: name, errors (-2 where
-Aardvark compared nothing), 1 where the region lies wholly inside the benchmark (else no truth judges it), and the
+Writes OUT/windows.fa.gz and OUT/truth.tsv.gz (score_regions.py's format), and OUT/cases.tsv: name, errors (-1 where
+plegma made no consensus, -2 where Aardvark compared nothing), 1 where the region lies wholly inside the benchmark (else no truth judges it), and the
 errors with every candidate the case's own (above the errors where the consensus lacks a truth record that may be
 its own: a miss the least of score_regions hides, or one a neighbour's call covers)."""
 
@@ -158,8 +158,8 @@ def main():
             cases.append((letters, rb, re_, win, recs, f[5:5 + int(f[2])]))
     got = score_regions.score(cases, f"{out}/work", 10)
     with open(f"{out}/cases.tsv", "w") as w:
-        for name, s, (e, own) in zip(names, scored, got):
-            w.write(f"{name}\t{e:g}\t{1 if s else 0}\t{own:g}\n")
+        for name, s, (e, own), c in zip(names, scored, got, cases):
+            w.write(f"{name}\t{-1 if not c[5] else e:g}\t{1 if s else 0}\t{-1 if not c[5] else own:g}\n")
     print(f"{chrom}: {len(cases)} cases, {sum(scored)} inside the benchmark, "
           f"{sum(1 for (e, _), s in zip(got, scored) if s and e < 0)} of them not compared")
 

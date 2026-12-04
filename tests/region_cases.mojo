@@ -198,8 +198,10 @@ def main() raises:
         else:
             paths.append(a)
         i += 1
-    var model_bytes = read_file(model_path)
-    var model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(model_bytes))), model_path)
+    var model = HomopolymerModel()  # MODEL `-`: none, the homopolymer rules off
+    if model_path != "-":
+        var model_bytes = read_file(model_path)
+        model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(model_bytes))), model_path)
     var cases = _cases(paths)
     var n_cases = len(cases)
     var results = List[String](length=n_cases, fill=String())

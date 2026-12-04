@@ -22,6 +22,7 @@ import gzip
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 MAX_OWN = 3
 GAP = 300
@@ -77,15 +78,135 @@ def _ownable(t, recs, letters, rb, re_):
     return held
 
 
+def _cut(letters, recs, h, lo, hi):
+    """Like `_spell` over lo..hi, but a deletion over either end (on `h`, an allele that is a prefix of its REF)
+    removes its letters inside lo..hi: the part of a deletion that crosses the region outside it."""
+    out, at = [], lo
+    for p, r, a, g in recs:
+        k = _alleles(g)[h]
+        x = a.split(",")[k - 1] if k else "*"
+        if x == "*":
+            continue
+        if p >= at and p + len(r) - 1 <= hi:
+            out.append(letters[at - 1:p - 1])
+            out.append(x)
+            at = p + len(r)
+        elif r.startswith(x) and max(p + len(x), at) <= min(p + len(r) - 1, hi):
+            out.append(letters[at - 1:max(p + len(x), at) - 1])
+            at = min(p + len(r) - 1, hi) + 1
+    out.append(letters[at - 1:hi])
+    return "".join(out)
+
+
+def _placed(letters, t):
+    """The placements of deletion `t` (one ALT, a prefix of its REF) along its repeat: (first, last) of the first
+    deleted letter, and its length."""
+    p, r, a, g = t
+    s, e = p + len(a), p + len(r) - 1  # the deleted letters
+    lo, hi = s, s
+    while lo > 2 and letters[lo - 2] == letters[lo + e - s - 1]:
+        lo -= 1
+    while hi + e - s < len(letters) - 1 and letters[hi - 1] == letters[hi + e - s]:
+        hi += 1
+    return lo, hi, e - s + 1
+
+
+def _at(letters, t, x, n):
+    """Deletion `t` with its n deleted letters starting at x."""
+    return (x - 1, letters[x - 2:x + n - 1], letters[x - 2], t[3])
+
+
+def _records(letters, rb, re_, recs, cons, bench=None):
+    """The query's records for a case's consensus, (position, REF, ALT, GT), each one to try, and the window
+    positions lo..hi they stand for. That is the region, or where truth deletions cross its ends (and only deletions:
+    their letters are positions), the span from the first one's start to the last one's end and every truth record
+    over it, each haplotype's flanks spelled as the truth's around the consensus: a het deletion over several regions
+    leaves each one only its own part (chr6:77904579, 21,778 letters over chr6:77923621-77926401, holds 44 of its
+    letters on one haplotype). Tried: each pairing of the consensus sequences to the haplotypes, and each crossing
+    deletion at the truth's placement, at its repeat's ends, and where it leaves a consensus sequence's own share of
+    its letters in the region (the reads may place it anywhere in its repeat: chr6:66906383-66907554's reads hold all
+    794 letters of a deletion the truth places across the region's start)."""
+    def crossing(rs):
+        return [(p, r, a, g) for p, r, a, g in rs
+                if p <= re_ and p + len(r) - 1 >= rb and (p < rb or p + len(r) - 1 > re_)]
+
+    variants = [recs]
+    cut = crossing(recs)
+    if cut and all(r.startswith(a.split(",")[k - 1]) or a.split(",")[k - 1] == "*"
+                   for _, r, a, g in cut for k in _alleles(g) if k):
+        whole = [_spell(letters, recs, h, 1, len(letters)) for h in (0, 1)]
+        for t in cut:
+            if "," in t[2] or not t[1].startswith(t[2]):
+                continue
+            first, last, n = _placed(letters, t)
+            # The repeat's ends, and the placements that leave as many of its letters in the region as a consensus
+            # sequence lacks: each consensus is tried at the placement its own length allows.
+            want = {first, last}
+            for c in cons:
+                inside = re_ - rb + 1 - len(c)
+                if 0 < inside <= n:
+                    want |= {rb + inside - n, re_ - inside + 1}
+            for x in sorted(want):
+                if first <= x <= last:
+                    v = sorted(_at(letters, t, x, n) if u == t else u for u in recs)
+                    if v not in variants and all(_spell(letters, v, h, 1, len(letters)) == whole[h] for h in (0, 1)):
+                        variants.append(v)
+    lo, hi = rb, re_
+    if not cons:  # no consensus, no record: the case is judged as its region alone (`main` shows it as -1)
+        return [], lo, hi
+    for v in variants:
+        if not crossing(v):
+            continue
+        grown = True
+        while grown:
+            grown = False
+            for p, r, _, _ in v:
+                if p <= hi and p + len(r) - 1 >= lo and (p < lo or p + len(r) - 1 > hi):
+                    lo, hi, grown = min(lo, p), max(hi, p + len(r) - 1), True
+    # Aardvark compares only records wholly inside a benchmark interval: a span over a gap would go unjudged while the
+    # truth records it holds count as missed (chr19:38819977-38820003, a 12,631-letter deletion over a gap).
+    if lo < 2 or (bench is not None and not any(s < lo - 1 and hi <= e for s, e in bench)):
+        lo, hi, variants = rb, re_, [recs]
+    out = []
+    pair = (cons + cons)[:2]
+    for v in variants if cons else []:
+        flanks = [(_cut(letters, v, h, lo, rb - 1), _cut(letters, v, h, re_ + 1, hi)) for h in (0, 1)]
+        for order in ((0, 1), (1, 0)) if pair[0] != pair[1] and flanks[0] != flanks[1] else ((0, 1),):
+            ref = letters[lo - 1:hi]
+            alleles = [flanks[h][0] + pair[order[h]] + flanks[h][1] for h in (0, 1)]
+            alts = [x for i, x in enumerate(alleles) if x != ref and x not in alleles[:i]]
+            if not alts:
+                continue
+            gt = "|".join(str(alts.index(x) + 1) if x != ref else "0" for x in alleles)
+            if lo >= 2:
+                a = letters[lo - 2]
+                got = (lo - 1, a + ref, ",".join(a + x for x in alts), gt)
+            else:  # a region at the sequence's start: anchored on the letter after it, as VCF does at position 1
+                a = letters[hi]
+                got = (lo, ref + a, ",".join(x + a for x in alts), gt)
+            if got not in out:
+                out.append(got)
+    return out, lo, hi
+
+
 def _check():
     """_ownable on small windows: an insertion slides along ACAC into the region (and not past its end); one blocked
-    by a SNP on the reference slides on the haplotype holding the SNP, not on the other."""
+    by a SNP on the reference slides on the haplotype holding the SNP, not on the other. _records: a het deletion over
+    the region's start, one the reads place elsewhere in its repeat, and a region at the sequence's start."""
     i = (2, "G", "GAC", "1|1")
     assert _ownable(i, [i], "GGACACACACTTGG", 9, 10) and not _ownable(i, [i], "GGACACACACTTGG", 12, 13)
     snp, i1, i2 = (6, "G", "C", "1|0"), (2, "G", "GAC", "1|0"), (2, "G", "GAC", "0|1")
     assert _ownable(i1, [i1, snp], "GGACAGACACTTGG", 9, 10) and not _ownable(i2, [i2, snp], "GGACAGACACTTGG", 9, 10)
     star = (12, "T", "C,*", "1|2")
     assert not _ownable(star, [star], "GGACACACACTTGG", 3, 4)
+    d, snp = (3, "CGTAC", "C", "0|1"), (4, "G", "T", "1|0")
+    got, lo, hi = _records("AACGTACGTT", 6, 8, [d, snp], ["ACG", "G"])
+    assert (lo, hi) == (3, 9) and got[:2] == [(2, "ACGTACGT", "ACTTACGT,ACGT", "1|2"),
+                                              (2, "ACGTACGT", "ACTTGT,ACACGT", "1|2")], got
+    # The reads end the deletion at its right-most placement, past the region: the slid try spells the truth.
+    assert _records("TTGACACACAGTT", 5, 8, [(3, "GAC", "G", "0|1")], ["CACA"]) == (
+        [(2, "TGACACACA", "TGCACACA", "0|1"), (2, "TGACACACA", "TGACACA", "0|1")], 3, 10)
+    assert _records("ACGT", 1, 2, [], ["T"]) == ([(1, "ACG", "TG", "1|1")], 1, 2)
 
 
 def _sh(cmd):
@@ -114,24 +235,12 @@ def score(cases, out, threads):
 
     write_vcf(f"{out}/truth.vcf", [(k,) + t for k, c in enumerate(cases) for t in c[4]])
     query, cand, outside = {}, {}, {}
-    for k, (letters, rb, re_, _, recs, cons) in enumerate(cases):
+    for k, (letters, rb, re_, bench, recs, cons) in enumerate(cases):
         assert rb >= 2 or re_ < len(letters), "a region needs a letter beside it, for its record's anchor"
-        region = letters[rb - 1:re_]
-        alts, gt = [], []
-        for s in (cons + cons)[:2] if cons else []:
-            if s == region:
-                gt.append("0")
-                continue
-            if s not in alts:
-                alts.append(s)
-            gt.append(str(alts.index(s) + 1))
-        if alts and rb >= 2:
-            a = letters[rb - 2]
-            query[k] = (k, rb - 1, a + region, ",".join(a + x for x in alts), "|".join(gt))
-        elif alts:  # a region at the sequence's start: anchored on the letter after it, as VCF does at position 1
-            a = letters[re_]
-            query[k] = (k, rb, region + a, ",".join(x + a for x in alts), "|".join(gt))
-        outside[k] = [t for t in recs if not (t[0] >= rb and t[0] + len(t[1]) - 1 <= re_)]
+        got, lo, hi = _records(letters, rb, re_, recs, cons, bench)
+        if got:
+            query[k] = [(k,) + x for x in got]
+        outside[k] = [t for t in recs if not (t[0] >= lo and t[0] + len(t[1]) - 1 <= hi)]
         near = []
         for t in outside[k]:
             last = t[0] + len(t[1]) - 1
@@ -139,30 +248,33 @@ def score(cases, out, threads):
                 near.append((min(abs(t[0] - rb), abs(t[0] - re_)), t))
         cand[k] = [t for _, t in sorted(near)[:MAX_OWN]]
     runs = []
-    for subset in range(1 << MAX_OWN):
+    tries = max((len(q) for q in query.values()), default=1)
+    for subset, order in [(s, o) for o in range(tries) for s in range(1 << MAX_OWN)]:
         need = subset.bit_length()
-        members = [k for k in range(len(cases)) if len(cand[k]) >= need]
+        members = [k for k in range(len(cases))
+                   if len(cand[k]) >= need and (not order or len(query.get(k, [])) > order)]
         if not members:
             continue
         recs = []
         for k in members:
             if k in query:
-                recs.append(query[k])
+                recs.append(query[k][order])
             left_out = {cand[k][b] for b in range(need) if subset >> b & 1}
             recs.extend((k,) + t for t in outside[k] if t not in left_out)
-        tag = f"{out}/s{subset}"
+        tag = f"{out}/s{subset}p{order}"
         write_vcf(f"{tag}.vcf", sorted(recs, key=lambda x: (x[0], x[1])))
         with open(f"{tag}.bed", "w") as f:
             for k in members:
                 f.writelines(f"c{k}\t{s}\t{e}\n" for s, e in cases[k][3])
-        runs.append((subset, tag, subprocess.Popen(
-            f"rm -rf {tag}_out {tag}_debug; aardvark compare --threads {threads} -r {out}/windows.fa "
-            f"-t {out}/truth.vcf.gz -q {tag}.vcf.gz -b {tag}.bed -o {tag}_out --output-debug {tag}_debug "
-            f"--min-variant-gap {GAP} > {tag}.log 2>&1", shell=True)))
+        runs.append((subset, tag))
+    # Eight runs at once: a few large windows hold each one up.
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda r: _sh(
+            f"rm -rf {r[1]}_out {r[1]}_debug; aardvark compare --threads {threads} -r {out}/windows.fa "
+            f"-t {out}/truth.vcf.gz -q {r[1]}.vcf.gz -b {r[1]}.bed -o {r[1]}_out --output-debug {r[1]}_debug "
+            f"--min-variant-gap {GAP} > {r[1]}.log 2>&1"), runs))
     best, own = {}, {}
-    for subset, tag, run in runs:  # the subsets at once: a few large windows hold each one up
-        if run.wait():
-            raise RuntimeError(f"aardvark failed: {tag}.log")
+    for subset, tag in runs:
         errors = {}
         for line in gzip.open(f"{tag}_debug/region_summary.tsv.gz", "rt"):
             f = line.rstrip("\n").split("\t")
@@ -173,7 +285,7 @@ def score(cases, out, threads):
         for k, e in errors.items():
             best[k] = min(best.get(k, e), e)
             if subset == (1 << len(cand[k])) - 1:
-                own[k] = e
+                own[k] = min(own.get(k, e), e)
     got = []
     for k in range(len(cases)):
         e = best.get(k, -2 if k in query else 0)
