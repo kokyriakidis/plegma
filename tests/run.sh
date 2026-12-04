@@ -9,7 +9,7 @@ names=("$@")
 [ ${#names[@]} -eq 0 ] && names=($(ls tests/test_*.mojo | xargs -n1 basename | sed 's/\.mojo$//') region_cases)
 inc="-I . -I deps/sporos -I deps/karan -I tests"
 cores=$(nproc)
-rm -f build/tests/*.failed
+for n in "${names[@]}"; do rm -f build/tests/$n.failed build/tests/$n.log; done
 printf "%s\n" "${names[@]}" | xargs -P "$cores" -I{} sh -c \
     "mojo build $inc tests/{}.mojo -o build/tests/{} > build/tests/{}.build.log 2>&1 || echo {} > build/tests/{}.failed"
 R=tests/data/regions
