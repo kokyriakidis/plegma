@@ -1,6 +1,6 @@
 [workspace]
 authors = ["Konstantinos Kyriakidis <kkyriaki@ucsc.edu>"]
-channels = ["https://conda.modular.com/max-nightly", "conda-forge"]
+channels = ["https://conda.modular.com/max-nightly", "conda-forge", "bioconda"]
 description = "Fast partial order alignment (POA) of DNA in Mojo: multiple sequence alignment and consensus"
 name = "plegma"
 platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
@@ -17,6 +17,9 @@ max = "==26.8.0.dev2026112705"
 # sporos: libdeflate reads gzip/BGZF, libsais builds its FM-index (dlopen).
 libdeflate = ">=1.25,<2"
 libsais = ">=2.12,<3"
+# The region tests' scorer (tests/score_regions.py): Aardvark compares haplotypes against the truth; bgzip and tabix.
+aardvark = "==1.2.0"
+htslib = ">=1.21,<2"
 
 [tasks]
 # `mojo build -o` writes into a directory but will not create one.
@@ -24,8 +27,9 @@ prepare = "mkdir -p build"
 # The submodules deps/sporos (FASTA/FASTQ reading) and deps/karan (pairwise alignment) are on every include path.
 build = { cmd = "mojo precompile -I deps/sporos -I deps/karan plegma -o build/plegma.mojoc", depends-on = ["prepare"] }
 build-region-cases = { cmd = "mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan tests/region_cases.mojo -o build/region_cases", depends-on = ["prepare"] }
-# Real regions of HG002 (pgphase's MSA regions, experiments/region) scored against GIAB Q100: fails on any case made worse.
-test-regions = { cmd = "./build/region_cases --threads 10 tests/data/regions/hifi_homopolymer_model.csv.gz tests/data/regions/expected.tsv tests/data/regions/cases.fa.gz", depends-on = ["build-region-cases"] }
+# Real regions of HG002 (pgphase's MSA regions, experiments/region) scored against GIAB Q100 by Aardvark: fails on any
+# case made worse.
+test-regions = { cmd = "./build/region_cases --threads 10 --consensus --write build/regions.tsv tests/data/regions/hifi_homopolymer_model.csv.gz - tests/data/regions/cases.fa.gz && python3 -I tests/score_regions.py tests/data/regions build/regions.tsv --threads 10", depends-on = ["build-region-cases"] }
 # Every test built and run in parallel on all cores (tests/run.sh); the region cases last, on all cores.
 test = { cmd = "bash tests/run.sh", depends-on = ["prepare"] }
 # The command line, `plegma poa` (abPOA's flags) and `plegma ref`: `pixi run build-cli`, then `build/plegma -h`.

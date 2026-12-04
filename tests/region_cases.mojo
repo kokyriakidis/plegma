@@ -1,18 +1,19 @@
-"""region_cases MODEL EXPECTED [--write OUT] [--consensus] [--threads N] FILE...: plegma's region rules (`phased_region`,
-`clustered_region`) on real cases, each scored against its truth.
+"""region_cases MODEL EXPECTED [--write OUT] [--consensus] [--threads N] FILE...: plegma's region rules
+(`phased_region`, `clustered_region`) on real cases.
 
-A case (experiments/region/README.md) is plegma's exact input for one of pgphase's MSA regions of HG002 and the
-region's two truth haplotypes (GIAB Q100), in FASTA (gzip is fine): a `>ref` record whose header words give the
-case's `name`, the path (`path=phased` with `phase_set` and `spanning_only`; `path=clustered` with `max_clusters`,
-`min_freq_f32` and `homopolymer`) and the scoring (`match` ... `extend2`), its letters the region's reference; one
-record per read (`anchor`, `spans`, `strand`, `hap`, `ps`, `mapped`); then `>truth1` and `>truth2`.
+A case (experiments/region/README.md) is plegma's exact input for one of pgphase's MSA regions of HG002, in FASTA
+(gzip is fine): a `>ref` record whose header words give the case's `name`, the path (`path=phased` with `phase_set`
+and `spanning_only`; `path=clustered` with `max_clusters`, `min_freq_f32` and `homopolymer`) and the scoring (`match`
+... `extend2`), its letters the region's reference; one record per read (`anchor`, `spans`, `strand`, `hap`, `ps`,
+`mapped`); then, optionally, the region's two truth haplotypes, `>truth1` and `>truth2`.
 
-A case's errors: the edit distance of its consensus sequences to the truth haplotypes, the better pairing of the two
-(one consensus stands for both haplotypes); -1 when plegma made none. One line per case: name, path, consensus count,
-errors, the rules that fired (phased: `topup`, unlabelled reads joined; clustered: `thin`, the cluster clustered again
-or -1, -2 unchecked; `polish`, reads over an end joined; `homopolymer`), and with `--consensus` the consensus
-sequences. With EXPECTED (not `-`), a table of these lines from an earlier
-run: a case with more errors than it had (or none made where it made some) fails the run; fewer are reported.
+One line per case: name, path, consensus count, errors, the rules that fired (phased: `topup`, unlabelled reads
+joined; clustered: `thin`, the cluster clustered again or -1, -2 unchecked; `polish`, reads over an end joined;
+`homopolymer`), and with `--consensus` the consensus sequences. The errors: the edit distance of the consensus
+sequences to the truth haplotypes, the better pairing of the two (one consensus stands for both haplotypes); -1 when
+plegma made none, -2 for a case without truth haplotypes (the repository's: tests/score_regions.py scores those with
+Aardvark from `--consensus`). With EXPECTED (not `-`), a table of these lines from an earlier run: a case with more
+errors than it had (or none made where it made some) fails the run; fewer are reported.
 """
 
 from std.atomic import Atomic
@@ -102,8 +103,7 @@ def _run_case(
                 _word(hw, "mapped") == "1",
             )
         k += 2
-    if len(truth) != 2:
-        raise Error("a case needs >truth1 and >truth2")
+    var judged = len(truth) == 2
     var path = _word(words, "path")
     var made: List[List[UInt8]]
     var rules: String
@@ -135,7 +135,9 @@ def _run_case(
         )
     var n = min(len(made), 2)
     var errors = -1
-    if n == 1:
+    if not judged:
+        errors = -2
+    elif n == 1:
         errors = distance(Span(made[0]), Span(truth[0])) + distance(Span(made[0]), Span(truth[1]))
     elif n == 2:
         var straight = distance(Span(made[0]), Span(truth[0])) + distance(Span(made[1]), Span(truth[1]))
@@ -236,9 +238,9 @@ def main() raises:
         if len(f) < 4:
             continue
         var e = Int(f[3])
-        if e < 0:
+        if e == -1:
             none += 1
-        else:
+        elif e >= 0:
             total += e
             exact += 1 if e == 0 else 0
     print(t"{n_cases} cases: {exact} exact, {none} without a consensus, {total} errors in all")

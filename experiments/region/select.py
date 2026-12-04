@@ -1,9 +1,10 @@
-"""select.py ROOT OUT PER_STRATUM CHROM...: the region cases the repository keeps (tests/data/regions), from ROOT/<chrom>
-(truth.py's scored/ and region_cases' run1.tsv of them): every case plegma gets wrong, every case where a region rule
-fires (top-up, thin cluster, polish), and of the rest up to PER_STRATUM per stratum (chromosome, path, homopolymer,
-truth het or hom, region length under 100, 500, 2000 or more), chosen by a hash of the name, so the choice is the same
-each run. Writes OUT/cases.fa.gz (the cases, in name order) and OUT/expected.tsv (their run1.tsv lines without the
-consensus sequences)."""
+"""select.py ROOT SCORES OUT PER_STRATUM CHROM...: the region cases the repository keeps (tests/data/regions), of those
+inside the benchmark, from ROOT/<chrom> (the captured cases, named.fa, and region_cases' runall.tsv of them) and
+SCORES/<chrom> (aardvark_cases.py's): every case plegma gets wrong, every case where a region rule fires (top-up, thin
+cluster, polish), and of the rest up to PER_STRATUM per stratum (chromosome, path, homopolymer, truth het or hom over
+the region, region length under 100, 500, 2000 or more), chosen by a hash of the name, so the choice is the same each
+run. Writes OUT/cases.fa.gz, OUT/windows.fa.gz and OUT/truth.tsv.gz (the cases and their scoring data, in name
+order); `tests/score_regions.py --write` then makes expected.tsv."""
 
 import gzip
 import hashlib
@@ -16,39 +17,67 @@ def length_bin(n):
     return "<100" if n < 100 else "<500" if n < 500 else "<2000" if n < 2000 else ">=2000"
 
 
+def records(path, key):
+    """FASTA records of `path` (gzip or not) by `key(header)`: the header line and the lines up to the next."""
+    out, name = {}, None
+    for line in (gzip.open(path, "rt") if path.endswith(".gz") else open(path)):
+        if line.startswith(">"):
+            k = key(line)
+            if k is not None:
+                name = k
+                out[name] = []
+        out[name].append(line)
+    return out
+
+
 def main():
-    root, out, per = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    chroms = sys.argv[4:]
+    root, scores, out, per = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
     os.makedirs(out, exist_ok=True)
     keep, strata = [], defaultdict(list)
-    for c in chroms:
-        for line in open(f"{root}/{c}/run1.tsv"):
+    cases, windows, truth = {}, {}, defaultdict(list)
+    for c in sys.argv[5:]:
+        errors = {}
+        for line in open(f"{scores}/{c}/cases.tsv"):
+            name, e, inside, _ = line.split("\t")
+            if inside == "1":
+                errors[name] = float(e)
+        cases.update(records(f"{root}/{c}/named.fa",
+                             lambda h: h.rsplit("name=", 1)[1].strip() if h.startswith(">ref") else None))
+        windows.update(records(f"{scores}/{c}/windows.fa.gz", lambda h: h[1:].split()[0]))
+        for line in gzip.open(f"{scores}/{c}/truth.tsv.gz", "rt"):
+            truth[line.split("\t", 1)[0]].append(line)
+        for line in open(f"{root}/{c}/runall.tsv"):
             f = line.rstrip("\n").split("\t")
-            name, path, errors, rules = f[0], f[1], int(f[3]), f[4]
-            fired = "topup=1" in rules or "polish=1" in rules or ("thin=" in rules and "thin=-2" not in rules)
-            row = "\t".join(f[:5])
-            file = f"{root}/{c}/scored/{name.split(':')[1]}.fa"
-            if errors != 0 or fired:
-                keep.append((name, file, row))
+            name, path, rules = f[0], f[1], f[4]
+            if name not in errors:
                 continue
-            with open(file) as fh:
-                lines = fh.read().split("\n")
-            head = dict(w.split("=", 1) for w in lines[0].split()[1:])
-            hom = lines[-4] == lines[-2]
+            fired = "topup=1" in rules or "polish=1" in rules or ("thin=" in rules and "thin=-2" not in rules)
+            if errors[name] != 0 or fired:
+                keep.append(name)
+                continue
+            head = dict(w.split("=", 1) for w in cases[name][0].split()[1:])
+            words = dict(w.split("=", 1) for w in windows[name][0].split()[1:])
+            rb, re_ = int(words["rb"]), int(words["re"])
+            het = False
+            for t in truth[name]:
+                _, p, r, a, g = t.rstrip("\n").split("\t")
+                if int(p) >= rb and int(p) + len(r) - 1 <= re_:
+                    het |= len(set(g.replace("/", "|").split("|"))) > 1
             flag = head.get("homopolymer", head.get("spanning_only"))
-            key = (c, path, flag, "hom" if hom else "het", length_bin(int(head["end"]) - int(head["beg"]) + 1))
-            strata[key].append((hashlib.sha1(name.encode()).hexdigest(), name, file, row))
+            key = (c, path, flag, "het" if het else "hom", length_bin(re_ - rb + 1))
+            strata[key].append((hashlib.sha1(name.encode()).hexdigest(), name))
     for key in sorted(strata):
-        for _, name, file, row in sorted(strata[key])[:per]:
-            keep.append((name, file, row))
+        keep.extend(name for _, name in sorted(strata[key])[:per])
     keep.sort()
     with gzip.open(f"{out}/cases.fa.gz", "wt", compresslevel=9) as w:
-        for name, file, _ in keep:
-            with open(file) as fh:
-                w.write(fh.read())
-    with open(f"{out}/expected.tsv", "w") as w:
-        for _, _, row in keep:
-            w.write(row + "\n")
+        for name in keep:
+            w.writelines(cases[name])
+    with gzip.open(f"{out}/windows.fa.gz", "wt", compresslevel=9) as w:
+        for name in keep:
+            w.writelines(windows[name])
+    with gzip.open(f"{out}/truth.tsv.gz", "wt", compresslevel=9) as w:
+        for name in keep:
+            w.writelines(truth[name])
     print(f"{len(keep)} cases, {len(strata)} strata of exact cases")
 
 

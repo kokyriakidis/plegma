@@ -1,7 +1,8 @@
 #!/bin/bash
 # tests/run.sh [TEST...]: build every tests/test_*.mojo (or the TESTs named, without .mojo) and the region cases'
 # runner in parallel on all cores, then run them in parallel; each one's output in build/tests/<name>.log, a line per
-# test, exit 1 if any failed to build or failed. The region cases (tests/data/regions) run last, on all cores.
+# test, exit 1 if any failed to build or failed. The region cases (tests/data/regions) run last, on all cores, and
+# tests/score_regions.py scores them with Aardvark.
 set -u
 cd "$(dirname "$0")/.."
 mkdir -p build/tests
@@ -16,7 +17,9 @@ R=tests/data/regions
 printf "%s\n" "${names[@]}" | grep -v '^region_cases$' | xargs -P "$cores" -I{} sh -c \
     "[ -e build/tests/{}.failed ] || ./build/tests/{} > build/tests/{}.log 2>&1 || echo {} > build/tests/{}.failed"
 if printf "%s\n" "${names[@]}" | grep -q '^region_cases$' && [ ! -e build/tests/region_cases.failed ]; then
-    ./build/tests/region_cases --threads "$cores" $R/hifi_homopolymer_model.csv.gz $R/expected.tsv $R/cases.fa.gz \
+    { ./build/tests/region_cases --threads "$cores" --consensus --write build/tests/regions.tsv \
+        $R/hifi_homopolymer_model.csv.gz - $R/cases.fa.gz &&
+        python3 -I tests/score_regions.py $R build/tests/regions.tsv --threads "$cores"; } \
         > build/tests/region_cases.log 2>&1 || echo region_cases > build/tests/region_cases.failed
 fi
 status=0
