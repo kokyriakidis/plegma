@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `plegma.region` (`phased_region`, `clustered_region`): a diploid caller's region rules, moved from pgphaseMojo's
+  msa.mojo output for output (the user: "all msa related work should remain with plegma").
+
 ### Fixed
 
 - `plegma poa` on a gzipped FASTA crashed: the header words (`anchor=`, `strand=`) were read again from the raw file

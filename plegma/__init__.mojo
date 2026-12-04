@@ -38,6 +38,9 @@ is implementation and may change.
   its `Placement`, the CIGAR to its cluster's consensus at `alignment_costs` of the scoring), a read covering neither
   anchor `INSIDE`;
   `phased_consensus` the same for reads already phased into two haplotypes.
+- A diploid caller's region: `phased_region` (a phase set's labelled reads, topped up with unlabelled ones) and
+  `clustered_region` (the spanning reads' clusters, a thin one checked against the reads over an end) of
+  `RegionReads` -> `RegionConsensus` (the `Clustered`, the read behind each placement, and the `ThinCheck`).
 - Order and clusters: `guide_order` (abPOA's progressive order by minimizer
   multiset Jaccard), `cluster_rows` (several consensus sequences, by MSA
   columns where the sequences disagree).
@@ -88,4 +91,5 @@ from .placement import Clustered, Placement, alignment_costs
 from .poa import BAND_MAX, GUIDE_ORDER, INPUT_ORDER, LONGEST_FIRST, Poa, PoaOptions, PoaScratch, poa, poa_with_scratch
 from .polish import polish, polish_with_scratch
 from .reference import on_reference
+from .region import RegionConsensus, RegionReads, ThinCheck, clustered_region, phased_region
 from .version import VERSION

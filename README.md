@@ -251,6 +251,14 @@ letters between the two it aligns to the run's flanks. Likewise, clusters apart 
 30% of the reads. Reads move between clusters at a substitution 5, a letter slipped in a run 3, so a SNP beside a run
 keeps its reads together.
 
+A diploid caller's region (Mojo only, `plegma.region`, moved from pgphaseMojo's MSA stage) adds the rules that pick
+the reads. `phased_region` takes one phase set's labelled reads and, where a haplotype has fewer than 8, the unlabelled
+ones too. `clustered_region` clusters the spanning reads. A cluster of fewer than 2 mapped reads stands only when reads
+over one end of the region fit it better (karan, by a margin) and, short of phasing labels that put the two clusters on
+different haplotypes, are not too few for even haplotypes (binomial, 1e-3); otherwise the spanning reads are clustered
+again with 2 reads a cluster at least. A two-cluster call with fewer than 10 spanning reads in a cluster is made
+again with the reads over one end, when such reads fit each consensus.
+
 ## How it works
 
 - **Alignment**: each sequence is aligned to the graph under abPOA's scoring and adaptive band, capped at 64
