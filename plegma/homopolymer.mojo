@@ -443,11 +443,17 @@ struct HomopolymerModel(Copyable, Movable):
             if scores[n] > best_value:
                 best_n = n
                 best_value = scores[n]
-        # Reject a deep valley where steep |m - n| >= 2 tail penalties outscore well-supported peaks.
+        # Reject bimodal zero/deep valleys where steep |m - n| >= 2 tail penalties outscore well-supported peaks.
         if best_n >= 0 and len(lengths) >= 3:
             var max_cnt = 0
             for n in range(self.n_count):
                 max_cnt = max(max_cnt, cnt[n])
+            var left_peak = 0
+            for n in range(0, best_n):
+                left_peak = max(left_peak, cnt[n])
+            var right_peak = 0
+            for n in range(best_n + 1, self.n_count):
+                right_peak = max(right_peak, cnt[n])
             var c_best = cnt[best_n]
             var sharp_peak = False
             if best_n > 0 and best_n + 1 < self.m_count:
@@ -456,6 +462,7 @@ struct HomopolymerModel(Copyable, Movable):
                 var pl = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n - 1) + best_n]
                 var pr = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n + 1) + best_n]
                 sharp_peak = (p0 - pl >= 6.0) and (p0 - pr >= 6.0)
+            var zero_valley = c_best == 0 and left_peak >= 2 and right_peak >= 2
             var dip_valley = (
                 sharp_peak
                 and c_best > 0
@@ -465,7 +472,7 @@ struct HomopolymerModel(Copyable, Movable):
                 and c_best < cnt[best_n + 1]
                 and c_best * 3 <= max_cnt
             )
-            if max_cnt >= 3 and dip_valley:
+            if max_cnt >= 3 and (zero_valley or dip_valley):
                 var alt_n = -1
                 var alt_value = -Float64.MAX
                 for n in range(self.n_count):
