@@ -12,6 +12,7 @@ the input has. Prints each failure with the command and keeps its input.
 import os
 import random
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import sys
 
 COMP = str.maketrans("ACGTacgtNn", "TGCAtgcaNn")
@@ -176,6 +177,40 @@ def check_cli(binary, work):
     return failures
 
 
+def _run_case(binary, work, c, kind, seqs, letters, command, opts, inp, before):
+    """One case's four runs (-r 0, 1, 3, 4) checked: (runs, failures, lines to print)."""
+    runs, failures, lines = 0, 0, []
+    if before:
+        subprocess.run(before, capture_output=True)
+    for result in ["0", "1", "3", "4"]:
+        out = os.path.join(work, "out%d_%s" % (c, result))
+        cmd = [binary, command] + opts + ["-r", result, "-o", out, inp]
+        runs += 1
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            lines.append("TIMEOUT %s %s" % (kind, " ".join(cmd)))
+            failures += 1
+            continue
+        problem = None
+        if proc.returncode != 0:
+            problem = "exit %d: %s" % (proc.returncode, (proc.stderr.strip().splitlines() or ["?"])[-1][:200])
+        elif result == "1":
+            problem = check_msa(seqs, out)
+        elif result in ("3", "4"):
+            problem = check_gfa(seqs, out, result == "4")
+        elif result == "0":
+            cons = read_fasta(out)
+            if not cons or any(not s for _, s in cons):
+                problem = "empty consensus"
+            elif any(set(s.upper()) - letters for _, s in cons):
+                problem = "consensus letters outside the input"
+        if problem:
+            failures += 1
+            lines.append("FAIL %s %s | %s" % (kind, problem, " ".join(cmd)))
+    return runs, failures, lines
+
+
 def main():
     binary, work = sys.argv[1], sys.argv[2]
     cases = int(sys.argv[3]) if len(sys.argv) > 3 else 200
@@ -189,6 +224,9 @@ def main():
     ref_options = [[], ["-t", "2"], ["-a", "1"], ["-d", "3"], ["-P", "0"], ["-P", "1"], ["-F"], ["-F", "-t", "3"]]
     failures = check_cli(binary, work)
     runs = 0
+    # Cases are made in order from one seed, then run on all cores (each run's binary single-threaded).
+    pool_run = ThreadPoolExecutor(max_workers=os.cpu_count() or 10)
+    jobs = []
     for c in range(cases):
         kind, seqs = make_case(rng)
         inp = os.path.join(work, "case%d.fa" % c)
@@ -221,6 +259,7 @@ def main():
                 for side in ("left", "right"):
                     f.write(">%s\n%s\n" % (side, "".join(rng.choice("ACGT") for _ in range(rng.randint(0, 400)))))
             opts = [x for o in opts for x in ([o, flanks] if o == "-F" else [o])]
+        before = None
         if rng.random() < 0.15 and len(seqs) > 2 and command == "poa":
             # Start from the MSA of the first records, then add the rest.
             half = len(seqs) // 2
@@ -229,37 +268,18 @@ def main():
                 for name, s in seqs[:half]:
                     f.write(">%s\n%s\n" % (name, s))
             start_msa = os.path.join(work, "start%d.msa.fa" % c)
-            subprocess.run([binary, "poa", "-r", "1", "-o", start_msa, start_in], capture_output=True)
+            before = [binary, "poa", "-r", "1", "-o", start_msa, start_in]
             with open(inp, "w") as f:
                 for name, s in seqs[half:]:
                     f.write(">%s\n%s\n" % (name, s))
             opts += ["-i", start_msa]
-        for result in ["0", "1", "3", "4"]:
-            out = os.path.join(work, "out%d_%s" % (c, result))
-            cmd = [binary, command] + opts + ["-r", result, "-o", out, inp]
-            runs += 1
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-            except subprocess.TimeoutExpired:
-                print("TIMEOUT", kind, " ".join(cmd))
-                failures += 1
-                continue
-            problem = None
-            if proc.returncode != 0:
-                problem = "exit %d: %s" % (proc.returncode, (proc.stderr.strip().splitlines() or ["?"])[-1][:200])
-            elif result == "1":
-                problem = check_msa(seqs, out)
-            elif result in ("3", "4"):
-                problem = check_gfa(seqs, out, result == "4")
-            elif result == "0":
-                cons = read_fasta(out)
-                if not cons or any(not s for _, s in cons):
-                    problem = "empty consensus"
-                elif any(set(s.upper()) - letters for _, s in cons):
-                    problem = "consensus letters outside the input"
-            if problem:
-                failures += 1
-                print("FAIL", kind, problem, "|", " ".join(cmd))
+        jobs.append(pool_run.submit(_run_case, binary, work, c, kind, seqs, letters, command, opts, inp, before))
+    for job in jobs:
+        n, bad, lines = job.result()
+        runs += n
+        failures += bad
+        for line in lines:
+            print(line)
     print("%d runs, %d failures" % (runs, failures))
 
 

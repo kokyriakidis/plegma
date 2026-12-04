@@ -4,6 +4,11 @@
 
 ### Added
 
+- Real-region tests: 5,124 of pgphase's MSA regions of HG002 (chr18-21, chr12, chr6), each plegma's exact input with
+  its GIAB Q100 truth haplotypes (`tests/data/regions`, `tests/region_cases.mojo`; made by `experiments/region`).
+  `pixi run test` fails on any case made worse.
+- `pixi run test` builds and runs every test in parallel on all cores (`tests/run.sh`); the fuzzer runs its cases in
+  parallel too.
 - `plegma.region` (`phased_region`, `clustered_region`): a diploid caller's region rules, moved from pgphaseMojo's
   msa.mojo output for output (the user: "all msa related work should remain with plegma").
 

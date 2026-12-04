@@ -1,0 +1,85 @@
+diff --git a/pgphase/msa.mojo b/pgphase/msa.mojo
+index 380290c..68b596a 100644
+--- a/pgphase/msa.mojo
++++ b/pgphase/msa.mojo
+@@ -16,6 +16,8 @@ align.cpp: collect_noisy_reg_aln_strs; plegma_msa.cpp).
+ 
+ from std.ffi import external_call
+ from std.sys import stderr
++from std.os import getenv
++from std.os.path import exists
+ 
+ from karan import Aligner, Costs, Mode, Ties
+ 
+@@ -1273,9 +1275,11 @@ def _with_phase_set(
+ ) raises -> Int:
+     """collect_noisy_aln_str_with_ps_hap: plegma's `phased_region` of the phase set's reads."""
+     var n = len(info)
++    var rr = _region_reads(info)
++    _dump_case(call, rr, String(t"path=phased phase_set={ps} spanning_only={1 if _is_homopolymer(call.reference, FLANK) else 0}"))
+     var got = phased_region(
+         consensus_scratch,
+-        _region_reads(info),
++        rr^,
+         ps,
+         _is_homopolymer(call.reference, FLANK),
+         _options(PHASED_TWO_LENGTHS_DB),
+@@ -1357,9 +1361,18 @@ def _clustered(
+     over an end), each consensus then aligned to the reference."""
+     # pgphase hands plegma its ALT fraction as a C float.
+     var min_freq = Float64(Float32(min_af))
++    var rr = _region_reads(info)
++    _dump_case(
++        call,
++        rr,
++        String(
++            t"path=clustered max_clusters={max_clusters} min_freq_f32={Float32(min_af)}"
++            t" homopolymer={1 if _is_homopolymer(call.reference, FLANK) else 0}"
++        ),
++    )
+     var got = clustered_region(
+         consensus_scratch,
+-        _region_reads(info),
++        rr^,
+         max_clusters,
+         min_freq,
+         _is_homopolymer(call.reference, FLANK),
+@@ -1396,6 +1409,38 @@ def _region_reads(info: _ReadInfo) -> RegionReads:
+     return reads^
+ 
+ 
++def _dump_case(call: RegionCall, reads: RegionReads, params: String) raises:
++    """LOCAL (plegma-31 case capture, not for pgphaseMojo): PGPHASE_REGION_CASES=<dir> writes plegma's exact inputs
++    for this region as <dir>/<beg>-<end>.<n>.fa: a `>ref` record (contig from PGPHASE_REGION_CONTIG, bounds, path
++    and its parameters, pgphase's scoring) with the region's reference letters, then one record per read."""
++    var dir = getenv("PGPHASE_REGION_CASES")
++    if dir.byte_length() == 0:
++        return
++    var table = "ACGTN".as_bytes()
++    var out = String(t">ref contig={getenv('PGPHASE_REGION_CONTIG')} beg={call.beg} end={call.end} {params}")
++    out += String(t" match={MATCH} mismatch={MISMATCH} open1={GAP_OPEN1} extend1={GAP_EXT1} open2={GAP_OPEN2}")
++    out += String(t" extend2={GAP_EXT2}\n")
++    for c in call.reference:
++        out += chr(Int(table[min(Int(c), 4)]))
++    out += "\n"
++    for i in range(len(reads)):
++        var a = reads.anchors[i]
++        var word = "both" if a == BOTH else "left" if a == LEFT else "right" if a == RIGHT else "inside"
++        out += String(
++            t">r{i} anchor={word} spans={1 if reads.spans[i] else 0} strand={reads.strands[i]} hap={reads.haps[i]}"
++            t" ps={reads.phase_sets[i]} mapped={1 if reads.mapped[i] else 0}\n"
++        )
++        out += String(StringSpan(unsafe_from_utf8=Span(reads.seqs[i])))
++        out += "\n"
++    var k = 0
++    var path = String(t"{dir}/{call.beg}-{call.end}.{k}.fa")
++    while exists(path):
++        k += 1
++        path = String(t"{dir}/{call.beg}-{call.end}.{k}.fa")
++    with open(path, "w") as f:
++        f.write(out)
++
++
+ def _trace_thin(call: RegionCall, thin: ThinCheck):
+     """PGPHASE_TRACE_THIN: plegma's thin-cluster check of the region, and whether it clustered the reads again."""
+     if not thin.checked or not trace_thin():

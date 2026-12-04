@@ -368,7 +368,8 @@ slower on two of the next four.
 ## Development
 
 ```sh
-pixi run test         # unit tests
+pixi run test         # every unit test, in parallel on all cores, then 5,124 real HG002 regions scored against the truth
+pixi run test-regions # the real regions alone (experiments/region/README.md)
 pixi run test-capi    # C/C++ API: threads sharing a model, wrong arguments, empty and odd reads
 pixi run test-python  # Python bindings
 pixi run fuzz         # random inputs through every option combination, every output checked
@@ -381,8 +382,8 @@ pixi run format       # mojo format, 120 columns
 | `cli/` | the `plegma` command |
 | `capi/` | C API (`plegma.h`), C++ wrapper (`plegma.hpp`), CMake package, the library's tests |
 | `python/` | Python bindings and their tests |
-| `tests/` | unit tests |
-| `experiments/` | benchmarks and evaluation harnesses (`msa`, `chr20`, `validate`) |
+| `tests/` | unit tests (`run.sh`); `region_cases.mojo` and `data/regions`, real regions scored against the truth |
+| `experiments/` | benchmarks and evaluation harnesses (`msa`, `chr20`, `region`, `validate`) |
 | `docs/` | design notes and research reports |
 | `deps/` | karan and sporos (submodules) |
 

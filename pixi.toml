@@ -23,25 +23,11 @@ libsais = ">=2.12,<3"
 prepare = "mkdir -p build"
 # The submodules deps/sporos (FASTA/FASTQ reading) and deps/karan (pairwise alignment) are on every include path.
 build = { cmd = "mojo precompile -I deps/sporos -I deps/karan plegma -o build/plegma.mojoc", depends-on = ["prepare"] }
-build-test-alphabet = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_alphabet.mojo -o build/test_alphabet", depends-on = ["prepare"] }
-build-test-cigar = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_cigar.mojo -o build/test_cigar", depends-on = ["prepare"] }
-build-test-deps = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_deps.mojo -o build/test_deps", depends-on = ["prepare"] }
-build-test-graph = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_graph.mojo -o build/test_graph", depends-on = ["prepare"] }
-build-test-topology-simd = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_topology_simd.mojo -o build/test_topology_simd", depends-on = ["prepare"] }
-build-test-kernel = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_kernel.mojo -o build/test_kernel", depends-on = ["prepare"] }
-build-test-seeds-chain = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_seeds_chain.mojo -o build/test_seeds_chain", depends-on = ["prepare"] }
-build-test-homopolymer = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_homopolymer.mojo -o build/test_homopolymer", depends-on = ["prepare"] }
-build-test-order-clusters = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_order_clusters.mojo -o build/test_order_clusters", depends-on = ["prepare"] }
-build-test-clustered = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_clustered.mojo -o build/test_clustered", depends-on = ["prepare"] }
-build-test-polish = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_polish.mojo -o build/test_polish", depends-on = ["prepare"] }
-build-test-bands-runs = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_bands_runs.mojo -o build/test_bands_runs", depends-on = ["prepare"] }
-build-test-pinned = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_pinned.mojo -o build/test_pinned", depends-on = ["prepare"] }
-build-test-anchored-join = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_anchored_join.mojo -o build/test_anchored_join", depends-on = ["prepare"] }
-build-test-poa = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_poa.mojo -o build/test_poa", depends-on = ["prepare"] }
-build-test-reference = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_reference.mojo -o build/test_reference", depends-on = ["prepare"] }
-build-test-region = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_region.mojo -o build/test_region", depends-on = ["prepare"] }
-build-test-parallel-scratch = { cmd = "mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_parallel_scratch.mojo -o build/test_parallel_scratch", depends-on = ["prepare"] }
-test = { cmd = "./build/test_alphabet && ./build/test_cigar && ./build/test_deps && ./build/test_graph && ./build/test_topology_simd && ./build/test_kernel && ./build/test_seeds_chain && ./build/test_polish && ./build/test_bands_runs && ./build/test_order_clusters && ./build/test_clustered && ./build/test_homopolymer && ./build/test_pinned && ./build/test_anchored_join && ./build/test_poa && ./build/test_reference && ./build/test_parallel_scratch && ./build/test_region", depends-on = ["build-test-region", "build-test-poa", "build-test-clustered", "build-test-alphabet", "build-test-cigar", "build-test-deps", "build-test-graph", "build-test-topology-simd", "build-test-kernel", "build-test-seeds-chain", "build-test-polish", "build-test-bands-runs", "build-test-order-clusters", "build-test-homopolymer", "build-test-pinned", "build-test-anchored-join", "build-test-reference", "build-test-parallel-scratch"] }
+build-region-cases = { cmd = "mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan tests/region_cases.mojo -o build/region_cases", depends-on = ["prepare"] }
+# Real regions of HG002 (pgphase's MSA regions, experiments/region) scored against GIAB Q100: fails on any case made worse.
+test-regions = { cmd = "./build/region_cases --threads 10 tests/data/regions/hifi_homopolymer_model.csv.gz tests/data/regions/expected.tsv tests/data/regions/cases.fa.gz", depends-on = ["build-region-cases"] }
+# Every test built and run in parallel on all cores (tests/run.sh); the region cases last, on all cores.
+test = { cmd = "bash tests/run.sh", depends-on = ["prepare"] }
 # The command line, `plegma poa` (abPOA's flags) and `plegma ref`: `pixi run build-cli`, then `build/plegma -h`.
 build-cli = { cmd = "mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan cli/plegma_cli.mojo -o build/plegma", depends-on = ["prepare"] }
 # The C API (capi/plegma.h, capi/plegma.hpp): build/libplegma.so, and its tests against it.
