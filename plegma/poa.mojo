@@ -26,6 +26,7 @@ from .anchored import (
 from .graph import Graph
 from .join import join_sides
 from .kernel import (
+    BOTH,
     EXTENSION,
     GLOBAL,
     LEFT,
@@ -540,6 +541,15 @@ def poa_with_scratch(
     mut karan_aligner: Aligner,
 ) raises -> Poa:
     """As `poa`, reusing `aligner` and `karan_aligner` across calls."""
+    options.check()
+    if len(anchors) != len(seqs):
+        raise Error(t"poa: {len(anchors)} anchors for {len(seqs)} sequences")
+    for anchor in anchors:
+        if anchor != BOTH and anchor != LEFT and anchor != RIGHT:
+            raise Error(
+                t"poa: a read anchored {anchor}: only BOTH, LEFT or RIGHT reads build a POA (consensus leaves INSIDE"
+                t" reads out)"
+            )
     if len(seqs) == 0 and len(start.paths) == 0:
         return Poa(start^, List[Int](), List[Int]())
     var anchor_of = ends_checked(karan_aligner, seqs, anchors, options.threads)

@@ -1,0 +1,103 @@
+"""Regression tests for the bugs the stage review found in building the POA (docs/refactor.md): each failed before its
+fix."""
+
+from std.random import random_ui64, seed
+from std.testing import TestSuite, assert_equal, assert_raises, assert_true
+
+from plegma.consensus import ConsensusOptions, consensus
+from plegma.graph import Graph
+from plegma.join import repeat_period
+from plegma.kernel import BOTH, INSIDE, LEFT, RIGHT
+from plegma.poa import PoaOptions, poa
+
+
+def _random(length: Int) -> List[UInt8]:
+    var out = List[UInt8](capacity=length)
+    var letters = "ACGT".as_bytes()
+    for _ in range(length):
+        out.append(letters[Int(random_ui64(0, 3))])
+    return out^
+
+
+def _mutated(seq: List[UInt8], rate: Float64) -> List[UInt8]:
+    var out = List[UInt8]()
+    var letters = "ACGT".as_bytes()
+    for c in seq:
+        var r = Float64(random_ui64(0, 999_999)) / 1e6
+        if r < rate / 3:
+            out.append(letters[Int(random_ui64(0, 3))])
+        elif r < 2 * rate / 3:
+            continue
+        elif r < rate:
+            out.append(c)
+            out.append(letters[Int(random_ui64(0, 3))])
+        else:
+            out.append(c)
+    return out^
+
+
+def _slice(seq: List[UInt8], start: Int, end: Int) -> List[UInt8]:
+    var out = List[UInt8](capacity=end - start)
+    for i in range(start, end):
+        out.append(seq[i])
+    return out^
+
+
+def _three() -> List[List[UInt8]]:
+    seed(3)
+    var truth = _random(400)
+    return [truth.copy(), _mutated(truth, 0.03), _mutated(truth, 0.03)]
+
+
+def test_poa_rejects_options_check_rejects() raises:
+    """`poa` never calls `PoaOptions.check()`: an order that is none of INPUT_ORDER, GUIDE_ORDER and LONGEST_FIRST
+    (99) runs silently as the input order. `consensus` raises on it; `poa` must too."""
+    var options = PoaOptions()
+    options.order = 99
+    with assert_raises():
+        options.check()
+    var names: List[String] = ["a", "b", "c"]
+    var seqs = _three()
+    with assert_raises():
+        _ = poa(names, seqs, [BOTH, BOTH, BOTH], options, Graph())
+
+
+def test_poa_rejects_more_anchors_than_reads() raises:
+    """`poa` never compares `len(anchors)` with `len(seqs)`: four anchors for three reads run silently, the fourth
+    ignored. `consensus` raises on it; `poa` must too."""
+    var names: List[String] = ["a", "b", "c"]
+    var seqs = _three()
+    with assert_raises():
+        _ = poa(names, seqs, [BOTH, BOTH, BOTH, LEFT], PoaOptions(), Graph())
+
+
+def test_poa_does_not_build_an_inside_read_as_spanning() raises:
+    """`poa` documents `BOTH`, `LEFT` or `RIGHT`; an `INSIDE` read (a 200-letter piece from the middle) falls into
+    the `else` of the anchor split (poa.mojo, `spanning.append(r)`) and is aligned globally as a spanning read.
+    It raises."""
+    seed(7)
+    var truth = _random(600)
+    var names: List[String] = ["a", "b", "c", "d"]
+    var seqs: List[List[UInt8]] = [truth.copy(), truth.copy(), truth.copy(), _slice(truth, 200, 400)]
+    var raised = False
+    try:
+        var made = poa(names, seqs, [BOTH, BOTH, BOTH, INSIDE], PoaOptions(), Graph())
+        assert_true(3 not in made.spanning, "the INSIDE read was built as a spanning read")
+    except e:
+        raised = "INSIDE" in String(e)
+    assert_true(raised, "poa took an INSIDE read")
+
+
+def test_poa_with_fewer_anchors_than_reads_raises() raises:
+    """`poa` never compares `len(anchors)` with `len(seqs)`: three reads with one anchor read `anchors[1]` out of
+    bounds in `ends_checked` (anchored.mojo, `anchors[r]` over `range(len(seqs))`). Under bounds assertions (the
+    default build) the process aborts here instead of raising; under `-D ASSERT=none` it reads past the list. Last,
+    as the abort ends the run."""
+    var names: List[String] = ["a", "b", "c"]
+    var seqs = _three()
+    with assert_raises():
+        _ = poa(names, seqs, [BOTH], PoaOptions(), Graph())
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
