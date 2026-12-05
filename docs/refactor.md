@@ -31,11 +31,10 @@ chr12 25 s, chr6 64 s; peak 5.0 GB. `pixi run test-all` runs at each milestone.
    `Alignment`, clustered `Placement`), `poa._Aligner`, `runs._read_lengths`, capi `_SIZE`, dead statements
    (`pinned.mojo` `if used_precomp: pass`, `join.mojo:447`, `chain.mojo:359`, `reference.mojo`'s `any_failed` scans),
    `likelihood.mojo:364`'s unreachable branch, `run_gain`, region_cases' unused EXPECTED compare.
-2. **Duplicates collapsed** where one copy already does the job: the serial arms that repeat a parallel worker
-   (`spread` runs inline with one worker) in `_Paths.fill`, polish, likelihood, `align_pinned`,
-   `_align_snapshot_batch`; the worker-error scaffolding (keep the error, raise it, no serial recompute); the CIGAR
-   digit parsers onto `cigar.mojo`; `_concat3`, `GAP`, `_haplotype_at`, the kernel's insertion scan, `topology`'s
-   twins, `heaviest_path_into` onto `_bundle`. Floats must stay bit-exact: the gate decides.
+2. **Duplicates collapsed** where one copy already does the job: done for the serial arms that repeat a parallel
+   worker using the worker's own scratch (`_Paths.fill`, polish, likelihood, `align_pinned`'s windows,
+   `_align_snapshot_batch`). Kept: serial arms that use the caller's aligner (clustered, phased, consensus), since
+   folding them would build an aligner per call on pgphase's one-thread path. Floats stayed bit-exact (gate).
 3. **Idioms**, module by module: `match` over `elif` ladders, t-strings, `if case`/`guard case` over `.value()`,
    `clamp`, `@inline(.always)`, `comptime` masks, read-only `Span`/`ImmPointer` parameters, tuples over `mut`
    out-parameters, no shadowed builtins, trace text built only when tracing.
@@ -48,24 +47,38 @@ chr12 25 s, chr6 64 s; peak 5.0 GB. `pixi run test-all` runs at each milestone.
    full DP; untested CLI flags (`-B`, `-c`, `-M`, `-X`, `--batch`, `-t`) and C API failure paths.
 6. **Docs**: stale comments and `docs/design.md` (old names, claims no harness backs) brought in step.
 
-## Bugs found by the audit (each its own commit, after the refactor)
+## Stage review (2026-12-05)
 
-| | Where | What | Outputs |
-|---|---|---|---|
-| a | capi `plegma_options_init` | writes 72 bytes; a caller built on the 64- or 68-byte header is overrun | none |
-| b | capi `band_f` | through Float32: 0.01 becomes 0.0099999998, so reads of 100 to 5,400 letters (multiples of 100) get a band one narrower than `plegma poa` | C API callers (shasta2) |
-| c | `pinned.mojo` | `-B` (`band_max`) never reaches the pinned windows, the default `-S` path | reads over 5,400 letters |
-| d | region `_pick_costs` | ignores `convex()`: `extend2` 0 makes karan raise; abPOA's affine form costs 1 a letter | non-default scoring |
-| e | `poa`, `polish` | no check of `anchors`/`strands` lengths, members, options (out-of-bounds reads) | none |
-| f | `cluster_rows` | row widths unchecked (out of bounds under `ASSERT=none`) | none |
-| g | region `hap` | a label other than 1 or 2 writes past a 4-element list | none |
-| h | `heaviest_path_into` | `score`/`next` not reset: a partial `Topology` with reused scratch follows a stale chain | none internally |
-| i | bands `_align_one` | an `INSIDE` read aligned GLOBAL (placement uses INFIX) | direct `polish` callers |
-| j | region `_polish_thin` | with `max_clusters` 3 a thin third cluster's reads are dropped | `max_clusters` > 2 |
-| k | graph `msa` | an all-gap column moves (`from_msa(["AC-G","AC-G"]).msa()` gives `A-CG`) | `poa -i` |
-| l | `Trace()` | reads the environment per read, in worker threads too | speed |
-| m | CLI vs C API | IUPAC letters kept by the CLI, made N by the C API | reads with R, Y, ... |
+Five reviews, one per stage group in dependency order, each in its own copy of the tree with no library edits:
+oracle tests that pass (`tests/test_verify_*.mojo`, `python/test_surfaces.py`, 73 tests: an unbanded scalar DP,
+abPOA 1.5.7, minimap2 2.31 with a pin-printing patch, karan, an unbanded forward algorithm, spoa, brute force, each
+test seen to fail under a mutation of the code it checks), and a reproducer per suspected bug, rerun before it was
+accepted. Every fix is its own commit with its reproducer as a regression test (`tests/test_*_bugs.mojo`,
+`python/test_surfaces.py`), failing on c7b17d8; the gate decides what else moved.
 
-To check against the source before fixing: EXTENSION never offering the empty extension (abPOA `-m 2`), `base_code`
-mapping U to 4 (minimap2), `guide_order` keys under `k + w` letters, `_score_likely_read` underflow, region's binomial
-underflow at n >= 1075, region's length guard on the first read only.
+| Fixed | Commit | Outputs moved |
+|---|---|---|
+| `plegma_options_init` wrote 72 bytes into an older caller's 64 | 81f8283 | none |
+| C API floats (band_f, two_lengths_db, min_freq) read as their float32 | a657788 | C API = `plegma poa -r 0` on 200 of 200 golden cases (199 before) |
+| region pick costs ignored affine scoring; binomial tail underflow past 1,074 reads | 99fd5d9 | none |
+| `poa` checked no options, anchor counts or INSIDE reads | a2670f7 | none |
+| polish: INSIDE reads aligned whole; no argument checks; likelihood underflow (+1e300 gains); length -1 as 0 | 85f6bd7 | chr20:66206004 loses an AAAA none of its 11 reads carries |
+| U matched T in the kernel, not in the graph; stale `heaviest_path_into` scratch; k = 32 shift | 24ec422 | none |
+| `cluster_rows` row widths; haplotype labels past 2; length guard on the first read alone; third cluster dropped | 354b75d | none |
+| homopolymer model numbers 1-3 ulp off (not correctly rounded) | 7c9d5d1 | none |
+
+Open (confirmed; each changes outputs, so each lands only with its effect measured on the region cases and
+pgphaseMojo's HiFi benchmark):
+
+- `-B` (band_max) does not reach the pinned windows under `-S`: reads over 5,400 letters at the defaults.
+- `_minimizer_keys` gives no keys to 19-28-letter reads, so the guide order does not pair identical short reads.
+- With no spanning read, one-sided reads tied on length make the consensus depend on input order.
+- `repeat_period` returns a period within its tolerance window, not the unit length (no wrong join seen).
+- `from_msa(rows).msa()` moves columns no row orders (`plegma poa -i`).
+- The CLI keeps IUPAC letters the C API makes N.
+- With `strand`, clustered and phased place reverse-complemented reads in their original orientation (Mojo API).
+- One homopolymer-model line with n = m = 1000 allocates gigabytes (MAX_RUN allows it).
+
+Not bugs: EXTENSION scores as abPOA -m 2 does (below 0 when nothing pays; the docstring overstates); N is a
+mismatch (abPOA scores it 0); the CIGAR walkers take karan's CIGARs alone (stated); nested `spread` ran 300 rounds
+without a hang; `Trace()` per pinned read costs under 1% normally.
