@@ -667,7 +667,7 @@ def test_trim_consensus_matches_brute_force() raises:
 def test_repeat_period_within_its_tolerance_and_zero_on_random() raises:
     """Oracle: perfect tandem arrays of known unit p (2 to 300) and random sequences. On an array the returned period
     r has p within its tolerance window, |r - p| <= max(1, r // 20); on random sequence (no 8-mer recurring at one
-    distance 30% of the time) it is 0. (Exactly p is in repro_poa.mojo.)"""
+    distance 30% of the time) it is 0. (That it is exactly p is open: docs/refactor.md.)"""
     seed(61)
     for p in [2, 3, 4, 5, 9, 16, 27, 40, 63, 100, 160, 250, 300]:
         var unit = _random(p)

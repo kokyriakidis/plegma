@@ -1,6 +1,6 @@
 """The surfaces against each other and against first-principles oracles: `plegma poa` (the CLI), the C API (raw ctypes)
 and python/plegma.py. Run: PLEGMA_LIBRARY=build/libplegma.so python3 python/test_surfaces.py (build-cli, build-capi
-first). Every test here passes on the current code; the failing ones are in python/repro_surfaces.py."""
+first). Regression tests for the bugs the stage review found are here too (OptionsInit, FloatOptions)."""
 
 import ctypes
 import math

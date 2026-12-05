@@ -66,11 +66,11 @@ accepted. Every fix is its own commit with its reproducer as a regression test (
 | U matched T in the kernel, not in the graph; stale `heaviest_path_into` scratch; k = 32 shift | 24ec422 | none |
 | `cluster_rows` row widths; haplotype labels past 2; length guard on the first read alone; third cluster dropped | 354b75d | none |
 | homopolymer model numbers 1-3 ulp off (not correctly rounded) | 7c9d5d1 | none |
+| `-B` (band_max) did not reach the pinned windows under `-S` (reads past 5,400 letters) | aa104c2 | none captured; such reads' DP narrows |
 
 Open (confirmed; each changes outputs, so each lands only with its effect measured on the region cases and
 pgphaseMojo's HiFi benchmark):
 
-- `-B` (band_max) does not reach the pinned windows under `-S`: reads over 5,400 letters at the defaults.
 - `_minimizer_keys` gives no keys to 19-28-letter reads, so the guide order does not pair identical short reads.
 - With no spanning read, one-sided reads tied on length make the consensus depend on input order.
 - `repeat_period` returns a period within its tolerance window, not the unit length (no wrong join seen).
