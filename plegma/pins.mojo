@@ -177,7 +177,7 @@ def _pins_from_chain(chain: List[Seed], ref_len: Int, query_len: Int) -> Pins:
     var out = Pins()
     var trace = Trace()
     if trace.on(PINS):
-        trace.line(PINS, String("chain of ", len(chain), " seeds, ", ref_len, " x ", query_len, " letters"))
+        trace.line(PINS, t"chain of {len(chain)} seeds, {ref_len} x {query_len} letters")
     if len(chain) == 0:
         return out^
     var kept = _fix_bad_ends(chain, BW, MIN_CHAIN_SCORE * 2)
@@ -215,7 +215,7 @@ def pins_with_index(index: ReferenceIndex, query: List[UInt8]) -> Pins:
     """`pins` against a pre-built `ReferenceIndex`."""
     var trace = Trace()
     if index.length >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
-        trace.line(PINS, String("no pins: ", index.length, " x ", len(query), " letters, past 2^", POSITION_BITS))
+        trace.line(PINS, t"no pins: {index.length} x {len(query)} letters, past 2^{POSITION_BITS}")
         return Pins()
     return _pins_from_chain(primary_chain(index, query), index.length, len(query))
 
@@ -225,7 +225,7 @@ def pins(reference: List[UInt8], query: List[UInt8]) -> Pins:
     sequences advanced MIN_KSW_LEN letters or more since the last pin (or a long join), the last seed's always."""
     var trace = Trace()
     if len(reference) >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
-        trace.line(PINS, String("no pins: ", len(reference), " x ", len(query), " letters, past 2^", POSITION_BITS))
+        trace.line(PINS, t"no pins: {len(reference)} x {len(query)} letters, past 2^{POSITION_BITS}")
         return Pins()
     return _pins_from_chain(primary_chain(reference, query), len(reference), len(query))
 

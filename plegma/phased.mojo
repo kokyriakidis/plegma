@@ -448,21 +448,9 @@ def phased_consensus(
                 count[min(max(side, 0), TO_BOTH) if side >= 0 else 3] += 1
             trace.line(
                 PHASED,
-                String(
-                    len(groups[0]),
-                    " and ",
-                    len(groups[1]),
-                    " labelled reads build; of ",
-                    len(unlabelled),
-                    " unlabelled: ",
-                    count[0],
-                    " to haplotype 0, ",
-                    count[1],
-                    " to 1, ",
-                    count[2],
-                    " to both, ",
-                    count[3],
-                    " to neither",
+                (
+                    t"{len(groups[0])} and {len(groups[1])} labelled reads build; of {len(unlabelled)} unlabelled:"
+                    t" {count[0]} to haplotype 0, {count[1]} to 1, {count[2]} to both, {count[3]} to neither"
                 ),
             )
         var grew: List[Bool] = [False, False]

@@ -502,7 +502,7 @@ def align_pinned(
             var trace_limit = Trace()
             trace_limit.line(
                 PINS,
-                String("no pins: ", len(scratch.hp_letters), " x ", len(query), " letters, past 2^", POSITION_BITS),
+                t"no pins: {len(scratch.hp_letters)} x {len(query)} letters, past 2^{POSITION_BITS}",
             )
             anchor_r = List[Int]()
             anchor_q = List[Int]()
@@ -523,18 +523,9 @@ def align_pinned(
     if trace.on(PINS):
         trace.line(
             PINS,
-            String(
-                "pinned alignment: ",
-                len(query),
-                " letters to a path of ",
-                len(scratch.hp_path),
-                "; ",
-                raw_count,
-                " pins, ",
-                len(anchor_r),
-                " kept (19-mer unique in both, letters agreeing), ",
-                len(anchor_r) + 1,
-                " windows",
+            (
+                t"pinned alignment: {len(query)} letters to a path of {len(scratch.hp_path)}; {raw_count} pins,"
+                t" {len(anchor_r)} kept (19-mer unique in both, letters agreeing), {len(anchor_r) + 1} windows"
             ),
         )
     # Every window gets the band the whole sequence would (b + f * its length, not the window's): a window of a few

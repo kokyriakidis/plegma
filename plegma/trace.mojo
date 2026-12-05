@@ -13,8 +13,8 @@ did.
 - `reference`: per sequence of `on_reference`, how it was paired with the reference, and the fallback.
 
 Each line is written whole (`plegma[topic] ...`), so lines from threads (`plegma ref -t`, a caller's threads) do not
-interleave within a line. The variable is read once per top-level call (`Trace()`), and tracing stays out of inner
-loops: off, it costs one branch per traced decision.
+interleave within a line. The variable is read where a `Trace()` is made (each call, and per read in pinned alignment);
+tracing stays out of inner loops: off, it costs one branch per traced decision.
 """
 
 from std.os import getenv
@@ -30,17 +30,19 @@ comptime _ALL = 63
 
 
 def _name(topic: Int) -> StaticString:
-    if topic == POA:
-        return "poa"
-    if topic == PINS:
-        return "pins"
-    if topic == POLISH:
-        return "polish"
-    if topic == CLUSTERED:
-        return "clustered"
-    if topic == PHASED:
-        return "phased"
-    return "reference"
+    match topic:
+        case == POA:
+            return "poa"
+        case == PINS:
+            return "pins"
+        case == POLISH:
+            return "polish"
+        case == CLUSTERED:
+            return "clustered"
+        case == PHASED:
+            return "phased"
+        case _:
+            return "reference"
 
 
 struct Trace(ImplicitlyCopyable):
@@ -55,17 +57,19 @@ struct Trace(ImplicitlyCopyable):
             return
         for word in wanted.split(","):
             var name = String(word.strip())
-            if name == "all" or name == "1":
+            if name == "all" or name == "1":  # `1`: everything, as `all`
                 self.topics = _ALL
             for topic in [POA, PINS, POLISH, CLUSTERED, PHASED, REFERENCE]:
                 if name == _name(topic):
                     self.topics |= topic
 
-    @always_inline
+    @inline(.always)
     def on(self, topic: Int) -> Bool:
         return self.topics & topic != 0
 
-    def line(self, topic: Int, message: String):
-        """`message` as one line under `topic`, when it is on."""
+    def line[W: Writable](self, topic: Int, message: W):
+        """`message` as one line under `topic`, when it is on (a t-string is formatted only then)."""
         if self.on(topic):
-            print(String("plegma[", _name(topic), "] ", message, "\n"), end="", file=stderr)
+            print(
+                String(t"plegma[{_name(topic)}] {message}\n"), end="", file=stderr
+            )  # one write: lines never interleave

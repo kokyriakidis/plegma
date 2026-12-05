@@ -209,7 +209,7 @@ def clustered_consensus(
         groups = [builders.copy()]
     var trace = Trace()
     if trace.on(CLUSTERED):
-        trace.line(CLUSTERED, String(n, " reads, ", len(builders), " build; first split: ", _sizes(groups)))
+        trace.line(CLUSTERED, t"{n} reads, {len(builders)} build; first split: {_sizes(groups)}")
     var costs = alignment_costs(options.poa.scoring)
     var moving = MOVING_COSTS
     var threads = options.poa.threads
@@ -304,9 +304,7 @@ def clustered_consensus(
             if trace.on(CLUSTERED):
                 trace.line(
                     CLUSTERED,
-                    String(
-                        "refinement ", refinement, ": ", moves, " reads moved, ", _sizes(next), " (floor ", floor, ")"
-                    ),
+                    t"refinement {refinement}: {moves} reads moved, {_sizes(next)} (floor {floor})",
                 )
             floor = max(1, Int(min_freq * Float64(_telling(builders, telling)) + 0.999999))
             var kept = List[List[Int]]()
@@ -397,21 +395,14 @@ def clustered_consensus(
                 var cut = _cut(scratch.aligner, [made[a].copy(), made[b].copy()], side)
                 if cut[0] == cut[1]:
                     _join(root, a, b)
-                    trace.line(CLUSTERED, String("clusters ", a, " and ", b, " one: the same consensus"))
+                    trace.line(CLUSTERED, t"clusters {a} and {b} one: the same consensus")
                 elif _one_unit_apart(cut[0], cut[1]) and Float64(
                     min(_telling(groups[a], telling), _telling(groups[b], telling))
                 ) < MIN_UNIT_SPLIT_FREQ * Float64(_telling(builders, telling)):
                     _join(root, a, b)
                     trace.line(
                         CLUSTERED,
-                        String(
-                            "clusters ",
-                            a,
-                            " and ",
-                            b,
-                            " one: a repeat unit apart, the smaller under ",
-                            MIN_UNIT_SPLIT_FREQ,
-                        ),
+                        t"clusters {a} and {b} one: a repeat unit apart, the smaller under {MIN_UNIT_SPLIT_FREQ}",
                     )
                 else:
                     if not homopolymers.loaded():
@@ -422,18 +413,13 @@ def clustered_consensus(
                             _join(root, a, b)
                             trace.line(
                                 CLUSTERED,
-                                String(
-                                    "clusters ",
-                                    a,
-                                    " and ",
-                                    b,
-                                    " one: apart by single letters in runs of ",
-                                    options.noise_run,
-                                    " or more",
+                                (
+                                    t"clusters {a} and {b} one: apart by single letters in runs of"
+                                    t" {options.noise_run} or more"
                                 ),
                             )
                         else:
-                            trace.line(CLUSTERED, String("clusters ", a, " and ", b, " apart"))
+                            trace.line(CLUSTERED, t"clusters {a} and {b} apart")
                         continue
                     var runs_a = List[Int]()
                     var runs_b = List[Int]()
@@ -571,7 +557,7 @@ def clustered_consensus(
         var lengths = String()
         for k in range(len(made)):
             lengths.write(", " if k > 0 else "", len(made[k]))
-        trace.line(CLUSTERED, String(len(groups), " clusters of ", _sizes(groups), " reads, ", lengths, " letters"))
+        trace.line(CLUSTERED, t"{len(groups)} clusters of {_sizes(groups)} reads, {lengths} letters")
     return _placed(scratch.aligner, made^, joined^, seqs, cluster_of, anchor_of, costs, threads)
 
 

@@ -225,7 +225,7 @@ def _copy_join(
     number has more than `JOIN_MARGIN` times as many plus `JOIN_MARGIN_FLOOR`, on the left letters both align."""
     var best = _best(hypotheses)
     if best < 0:
-        trace.line(POA, String("not joined: no copy number ", JOIN_IDENTITY, " alike over ", JOIN_LEAST, " letters"))
+        trace.line(POA, t"not joined: no copy number {JOIN_IDENTITY} alike over {JOIN_LEAST} letters")
         return List[UInt8]()
     ref chosen = hypotheses[best]
     for c in range(len(hypotheses)):
@@ -240,22 +240,13 @@ def _copy_join(
         if theirs <= mine * JOIN_MARGIN + JOIN_MARGIN_FLOOR:
             trace.line(
                 POA,
-                String(
-                    "not joined: ",
-                    chosen.how,
-                    " has ",
-                    e[1],
-                    " edits, ",
-                    h.how,
-                    " ",
-                    e[0],
-                    " in the ",
-                    len(left) - start,
-                    " left letters both align",
+                (
+                    t"not joined: {chosen.how} has {e[1]} edits, {h.how} {e[0]} in the {len(left) - start} left letters"
+                    t" both align"
                 ),
             )
             return List[UInt8]()
-    trace.line(POA, String("join at ", chosen.how, ": ", chosen.edits, " edits in ", chosen.letters, " letters"))
+    trace.line(POA, t"join at {chosen.how}: {chosen.edits} edits in {chosen.letters} letters")
     var out = List[UInt8](capacity=chosen.cut_left + len(right) - chosen.cut_right)
     for i in range(chosen.cut_left):
         out.append(left[i])
@@ -447,9 +438,7 @@ def join_sides(
     if best < 0:
         trace.line(
             POA,
-            String(
-                "not joined: ", len(placings), " placings, none ", JOIN_IDENTITY, " alike over ", JOIN_LEAST, " letters"
-            ),
+            t"not joined: {len(placings)} placings, none {JOIN_IDENTITY} alike over {JOIN_LEAST} letters",
         )
         return List[UInt8]()
     ref chosen = placings[best]
@@ -462,21 +451,13 @@ def join_sides(
             if p.rate() <= chosen.rate() * JOIN_MARGIN + JOIN_MARGIN_FLOOR:
                 trace.line(
                     POA,
-                    String(
-                        "not joined: ",
-                        chosen.how,
-                        " at ",
-                        chosen.rate(),
-                        " edits a letter, ",
-                        p.how,
-                        " ",
-                        p.diagonal - chosen.diagonal,
-                        " letters off at ",
-                        p.rate(),
+                    (
+                        t"not joined: {chosen.how} at {chosen.rate()} edits a letter,"
+                        t" {p.how} {p.diagonal - chosen.diagonal} letters off at {p.rate()}"
                     ),
                 )
                 return List[UInt8]()
-    trace.line(POA, String("join at ", chosen.how, ": ", chosen.edits, " edits in ", chosen.letters, " letters"))
+    trace.line(POA, t"join at {chosen.how}: {chosen.edits} edits in {chosen.letters} letters")
     var out = List[UInt8](capacity=chosen.cut_left + len(right) - chosen.cut_right)
     for i in range(chosen.cut_left):
         out.append(left[i])

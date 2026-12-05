@@ -125,17 +125,20 @@ def _with_db(options: ConsensusOptions, db: Float64) -> ConsensusOptions:
     return o^
 
 
-@always_inline
+@inline(.always)
 def _code(letter: UInt8) -> UInt8:
-    if letter == UInt8(ord("A")):
-        return 0
-    if letter == UInt8(ord("C")):
-        return 1
-    if letter == UInt8(ord("G")):
-        return 2
-    if letter == UInt8(ord("T")):
-        return 3
-    return 4
+    """A, C, G and T (upper case, as pgphase's reads are) as 0..3; 4 for anything else."""
+    match letter:
+        case == UInt8(ord("A")):
+            return 0
+        case == UInt8(ord("C")):
+            return 1
+        case == UInt8(ord("G")):
+            return 2
+        case == UInt8(ord("T")):
+            return 3
+        case _:
+            return 4
 
 
 def _codes(letters: List[UInt8]) -> List[UInt8]:
@@ -370,10 +373,10 @@ def _pick_consensus(
     var ov_second = ov0 if swap_order else ov1
     if ov_second > 0 and _gap_cost(ov_second, Int(s.open1), Int(s.extend1), Int(s.open2), Int(s.extend2)) > cap:
         return first_idx
-    var r_second = scratch.aligner.distance(Span(c0) if swap_order else Span(c1), Span(seq), costs, mode, max_cost=cap)
-    if not r_second:
-        return first_idx
-    var s_second = r_second.value()
+    guard case .Some(s_second) = scratch.aligner.distance(
+        Span(c0) if swap_order else Span(c1), Span(seq), costs, mode, max_cost=cap
+    ) else:
+        return first_idx  # past the cap: the second is clearly worse
     if abs(s_first - s_second) < AMBIGUITY_MARGIN:
         return -1
     return first_idx if s_first < s_second else second_idx

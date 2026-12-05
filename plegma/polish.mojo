@@ -704,7 +704,7 @@ def polish_with_scratch(
         if trace.on(POLISH):
             trace.line(
                 POLISH,
-                String("round ", round, ": edit distance ", paths.total, ", ", len(edit_start), " edits taken"),
+                t"round {round}: edit distance {paths.total}, {len(edit_start)} edits taken",
             )
         if len(edit_start) == 0:
             break
@@ -741,7 +741,7 @@ def polish_with_scratch(
             aligner, current^, sequences, unique, anchors, weight, realigned, scratch, threads=threads
         )
     if trace.on(POLISH):
-        trace.line(POLISH, String("edit distance stage: ", len(current), " letters"))
+        trace.line(POLISH, t"edit distance stage: {len(current)} letters")
     var out = _likely(
         aligner,
         current^,
@@ -756,11 +756,11 @@ def polish_with_scratch(
         threads=threads,
     )
     if trace.on(POLISH):
-        trace.line(POLISH, String("likelihood stage: ", len(out), " letters"))
+        trace.line(POLISH, t"likelihood stage: {len(out)} letters")
     if homopolymers.loaded():
         out = _runs(
             aligner, out^, sequences, voters, anchors, homopolymers, strands, realigned, scratch, threads=threads
         )
         if trace.on(POLISH):
-            trace.line(POLISH, String("homopolymer stage: ", len(out), " letters"))
+            trace.line(POLISH, t"homopolymer stage: {len(out)} letters")
     return out^

@@ -408,128 +408,74 @@ def _align_snapshot_batch(
     while len(aligner.scratch.workers) < workers:
         aligner.scratch.workers.append(_PinnedWorker())
 
-    if workers > 1 and count >= 2:
-        var order = List[UInt64](capacity=count)
-        for i in range(count):
-            order.append((UInt64(len(seqs[unique_reads[i]])) << 32) | UInt64(i))
-        sort(order)
-        order.reverse()
-        var failed = List[Bool](length=count, fill=False)
-        var pool = Span(aligner.scratch.workers)
-        var nodes_p = out_nodes.unsafe_ptr()
-        var flipped_p = out_flipped.unsafe_ptr()
-        var seqs_p = out_seqs.unsafe_ptr()
-        var failed_p = failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
-        ref topology = aligner.topology
-        ref hp_path = aligner.scratch.hp_path
-        ref hp_letters = aligner.scratch.hp_letters
-        ref cached_index = aligner.scratch.cached_index
-        ref allowed = aligner.allowed
+    var order = List[UInt64](capacity=count)
+    for i in range(count):
+        order.append((UInt64(len(seqs[unique_reads[i]])) << 32) | UInt64(i))
+    sort(order)
+    order.reverse()
+    var failed = List[Optional[String]](length=count, fill=None)
+    var pool = Span(aligner.scratch.workers)
+    var nodes_p = out_nodes.unsafe_ptr()
+    var flipped_p = out_flipped.unsafe_ptr()
+    var seqs_p = out_seqs.unsafe_ptr()
+    var failed_p = failed.unsafe_ptr()
+    var taken = Atomic[Int64](0)
+    ref topology = aligner.topology
+    ref hp_path = aligner.scratch.hp_path
+    ref hp_letters = aligner.scratch.hp_letters
+    ref cached_index = aligner.scratch.cached_index
+    ref allowed = aligner.allowed
 
-        def batch_worker(
-            slot: Int,
-        ) {
-            mut taken,
-            imm order,
-            imm unique_reads,
-            imm graph,
-            imm topology,
-            imm use_pinned,
-            imm has_index,
-            imm hp_path,
-            imm hp_letters,
-            imm cached_index,
-            imm filter_allowed,
-            imm allowed,
-            imm seqs,
-            imm options,
-            imm mode,
-            imm check_strand,
-            imm path0_len,
-            imm graph_len,
-            imm pool,
-            imm nodes_p,
-            imm flipped_p,
-            imm seqs_p,
-            imm failed_p,
-        }:
-            ref w = pool.unsafe_ptr()[unsafe_offset=slot]
-            w.row_of.resize(graph_len, -1)
-            while True:
-                var pos = Int(taken.fetch_add(1))
-                if pos >= len(order):
-                    return
-                var idx = Int(order[pos] & 0xFFFFFFFF)
-                var r = unique_reads[idx]
-                try:
-                    var found = _align_one_snapshot(
-                        graph,
-                        topology,
-                        use_pinned,
-                        has_index,
-                        hp_path,
-                        hp_letters,
-                        cached_index,
-                        filter_allowed,
-                        allowed,
-                        seqs[r],
-                        options,
-                        mode,
-                        w,
-                    )
-                    var best_score = found.score
-                    var best_nodes = List[Int]()
-                    swap(best_nodes, found.nodes)
-                    if check_strand:
-                        var floor = Int(options.scoring.match_score) * min(len(seqs[r]), path0_len) // 3
-                        if best_score < floor:
-                            var flipped = reverse_complement(seqs[r])
-                            var other = _align_one_snapshot(
-                                graph,
-                                topology,
-                                use_pinned,
-                                has_index,
-                                hp_path,
-                                hp_letters,
-                                cached_index,
-                                filter_allowed,
-                                allowed,
-                                flipped,
-                                options,
-                                mode,
-                                w,
-                            )
-                            if other.score > best_score:
-                                flipped_p[unsafe_offset=idx] = True
-                                seqs_p[unsafe_offset=idx] = flipped^
-                                swap(best_nodes, other.nodes)
-                    nodes_p[unsafe_offset=idx] = best_nodes^
-                except:
-                    for k in range(len(w.row_of)):
-                        w.row_of[k] = -1
-                    failed_p[unsafe_offset=idx] = True
-
-        spread(batch_worker, workers, workers)
-        ref w0 = aligner.scratch.workers[0]
-        w0.row_of.resize(graph_len, -1)
-        for idx in range(count):
-            if failed[idx]:
-                var r = unique_reads[idx]
+    def batch_worker(
+        slot: Int,
+    ) {
+        mut taken,
+        imm order,
+        imm unique_reads,
+        imm graph,
+        imm topology,
+        imm use_pinned,
+        imm has_index,
+        imm hp_path,
+        imm hp_letters,
+        imm cached_index,
+        imm filter_allowed,
+        imm allowed,
+        imm seqs,
+        imm options,
+        imm mode,
+        imm check_strand,
+        imm path0_len,
+        imm graph_len,
+        imm pool,
+        imm nodes_p,
+        imm flipped_p,
+        imm seqs_p,
+        imm failed_p,
+    }:
+        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        w.row_of.resize(graph_len, -1)
+        while True:
+            var pos = Int(taken.fetch_add(1))
+            if pos >= len(order):
+                return
+            var idx = Int(order[pos] & 0xFFFFFFFF)
+            var r = unique_reads[idx]
+            try:
                 var found = _align_one_snapshot(
                     graph,
-                    aligner.topology,
+                    topology,
                     use_pinned,
                     has_index,
-                    aligner.scratch.hp_path,
-                    aligner.scratch.hp_letters,
-                    aligner.scratch.cached_index,
+                    hp_path,
+                    hp_letters,
+                    cached_index,
                     filter_allowed,
-                    aligner.allowed,
+                    allowed,
                     seqs[r],
                     options,
                     mode,
-                    w0,
+                    w,
                 )
                 var best_score = found.score
                 var best_nodes = List[Int]()
@@ -540,72 +486,34 @@ def _align_snapshot_batch(
                         var flipped = reverse_complement(seqs[r])
                         var other = _align_one_snapshot(
                             graph,
-                            aligner.topology,
+                            topology,
                             use_pinned,
                             has_index,
-                            aligner.scratch.hp_path,
-                            aligner.scratch.hp_letters,
-                            aligner.scratch.cached_index,
+                            hp_path,
+                            hp_letters,
+                            cached_index,
                             filter_allowed,
-                            aligner.allowed,
+                            allowed,
                             flipped,
                             options,
                             mode,
-                            w0,
+                            w,
                         )
                         if other.score > best_score:
-                            out_flipped[idx] = True
-                            out_seqs[idx] = flipped^
+                            flipped_p[unsafe_offset=idx] = True
+                            seqs_p[unsafe_offset=idx] = flipped^
                             swap(best_nodes, other.nodes)
-                out_nodes[idx] = best_nodes^
-        return
+                nodes_p[unsafe_offset=idx] = best_nodes^
+            except e:
+                for k in range(len(w.row_of)):
+                    w.row_of[k] = -1
+                failed_p[unsafe_offset=idx] = String(e)
 
-    ref w0 = aligner.scratch.workers[0]
-    w0.row_of.resize(graph_len, -1)
-    for idx in range(count):
-        var r = unique_reads[idx]
-        var found = _align_one_snapshot(
-            graph,
-            aligner.topology,
-            use_pinned,
-            has_index,
-            aligner.scratch.hp_path,
-            aligner.scratch.hp_letters,
-            aligner.scratch.cached_index,
-            filter_allowed,
-            aligner.allowed,
-            seqs[r],
-            options,
-            mode,
-            w0,
-        )
-        var best_score = found.score
-        var best_nodes = List[Int]()
-        swap(best_nodes, found.nodes)
-        if check_strand:
-            var floor = Int(options.scoring.match_score) * min(len(seqs[r]), path0_len) // 3
-            if best_score < floor:
-                var flipped = reverse_complement(seqs[r])
-                var other = _align_one_snapshot(
-                    graph,
-                    aligner.topology,
-                    use_pinned,
-                    has_index,
-                    aligner.scratch.hp_path,
-                    aligner.scratch.hp_letters,
-                    aligner.scratch.cached_index,
-                    filter_allowed,
-                    aligner.allowed,
-                    flipped,
-                    options,
-                    mode,
-                    w0,
-                )
-                if other.score > best_score:
-                    out_flipped[idx] = True
-                    out_seqs[idx] = flipped^
-                    swap(best_nodes, other.nodes)
-        out_nodes[idx] = best_nodes^
+    # One worker runs on the caller's thread (`spread`); an error is raised as the first failing read's.
+    spread(batch_worker, workers, workers)
+    for message in failed:
+        if case .Some(text) = message:
+            raise Error(text)
 
 
 def poa(
@@ -653,7 +561,7 @@ def poa_with_scratch(
         for r in range(len(seqs)):
             if anchor_of[r] != anchors[r]:
                 var now = "left" if anchor_of[r] == LEFT else ("right" if anchor_of[r] == RIGHT else "neither")
-                trace.line(POA, String("read ", r, " given as spanning: its ends agree with the ", now, " reads'"))
+                trace.line(POA, t"read {r} given as spanning: its ends agree with the {now} reads'")
         var order_name = "guide" if options.order == GUIDE_ORDER else (
             "longest first" if options.order == LONGEST_FIRST else "input"
         )
@@ -695,7 +603,7 @@ def poa_with_scratch(
             var core = _letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members))
             foreign = find_foreign(karan_aligner, core, seqs, spanning, left, right, options.threads)
             if trace.on(POA) and len(foreign) > 0:
-                trace.line(POA, String("another copy's (no vote): reads ", _listed(foreign)))
+                trace.line(POA, t"another copy's (no vote): reads {_listed(foreign)}")
         var kept_left = without_reads(left, foreign)
         var kept_right = without_reads(right, foreign)
         _add_anchored(graph, names, seqs, _longest_first(seqs, kept_left), options, PREFIX, path_of, aligner, members)
@@ -736,7 +644,7 @@ def poa_with_scratch(
         out.anchors = as_built(anchor_of)
         sort(reversed)
         if trace.on(POA) and len(reversed) > 0:
-            trace.line(POA, String("reverse-complemented: reads ", _listed(reversed)))
+            trace.line(POA, t"reverse-complemented: reads {_listed(reversed)}")
         out.reversed = reversed^
         return out^
 
@@ -838,15 +746,13 @@ def poa_with_scratch(
         trim_consensus(parts[0], left_reach, options.min_cover, True)
         trace.line(
             POA,
-            String("left side alone: ", len(parts[0]), " letters, cut where under ", options.min_cover, " reads go on"),
+            t"left side alone: {len(parts[0])} letters, cut where under {options.min_cover} reads go on",
         )
     else:
         trim_consensus(parts[0], right_reach, options.min_cover, False)
         trace.line(
             POA,
-            String(
-                "right side alone: ", len(parts[0]), " letters, cut where under ", options.min_cover, " reads go on"
-            ),
+            t"right side alone: {len(parts[0])} letters, cut where under {options.min_cover} reads go on",
         )
     _ = graph.add("plegma_backbone", Span(parts[0]))
     if len(parts) == 1:

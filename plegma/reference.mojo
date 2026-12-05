@@ -234,32 +234,18 @@ def _fall_back(
         if trace.on(REFERENCE) and len(replaced) > 0:
             trace.line(
                 REFERENCE,
-                String(
-                    "no fallback: ",
-                    len(replaced),
-                    " of ",
-                    len(distinct) - 1,
-                    " replace a stretch, inserting ",
-                    inserted,
-                    " of ",
-                    letters,
-                    " letters",
+                (
+                    t"no fallback: {len(replaced)} of {len(distinct) - 1} replace a stretch, inserting {inserted} of"
+                    t" {letters} letters"
                 ),
             )
         return
     if trace.on(REFERENCE):
         trace.line(
             REFERENCE,
-            String(
-                "fallback costs for ",
-                len(replaced),
-                " of ",
-                len(distinct) - 1,
-                " (stretches replaced, ",
-                inserted,
-                " of ",
-                letters,
-                " letters inserted)",
+            (
+                t"fallback costs for {len(replaced)} of {len(distinct) - 1} (stretches replaced, {inserted} of"
+                t" {letters} letters inserted)"
             ),
         )
     var workers = thread_count(threads, len(replaced))
