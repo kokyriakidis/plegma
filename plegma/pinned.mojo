@@ -10,6 +10,7 @@ from karan.common import spread, thread_count
 from .alphabet import encode_base
 from .graph import Graph
 from .kernel import GLOBAL, PREFIX, SINK, SOURCE, SUFFIX, GraphAlignment, Scoring, Topology, Workspace
+from .kernel_simd import _reach
 from .pins import Pins, pins_with_index
 from .seeds import POSITION_BITS, ReferenceIndex
 from .trace import PINS, Trace
@@ -429,11 +430,12 @@ def align_pinned_snapshot(
     mut keys: List[Int],
     mut workspace: Workspace,
     mode: Int = GLOBAL,
+    band_max: Int = -1,
 ) raises -> GraphAlignment:
     """Aligns `query` against a read-only `(graph, topology, hp_path, hp_letters, index)` snapshot using strictly
     worker-owned buffers (thread-safe for parallel mini-batch POA)."""
     var anchors = compute_pin_anchors(hp_letters, index, query)
-    var window_b = band_b + Int(band_f * Float64(len(query))) if band_b >= 0 else band_b
+    var window_b = _reach(band_b, band_f, band_max, len(query)) if band_b >= 0 else band_b
     return _align_windows_serial(
         graph,
         topology,
@@ -466,6 +468,7 @@ def align_pinned(
     mode: Int = GLOBAL,
     threads: Int = 1,
     read_id: Int = -1,
+    band_max: Int = -1,
 ) raises -> GraphAlignment:
     """`query` aligned to the graph through the pins of its alignment to the consensus path (the heaviest bundle): a
     pin whose letters agree anchors that query letter to its path node, and between consecutive anchors the kernel
@@ -528,9 +531,9 @@ def align_pinned(
                 t" {len(anchor_r)} kept (19-mer unique in both, letters agreeing), {len(anchor_r) + 1} windows"
             ),
         )
-    # Every window gets the band the whole sequence would (b + f * its length, not the window's): a window of a few
-    # hundred letters would otherwise get a dozen either side, too few for a copy-number change inside it.
-    var window_b = band_b + Int(band_f * Float64(len(query))) if band_b >= 0 else band_b
+    # Every window gets the band the whole sequence would (b + f * its length, not the window's, at most band_max): a
+    # window of a few hundred letters would otherwise get a dozen either side, too few for a copy-number change in it.
+    var window_b = _reach(band_b, band_f, band_max, len(query)) if band_b >= 0 else band_b
     var aligned = List[Int](length=len(query), fill=-1)
     var score = 0
     var cells = 0

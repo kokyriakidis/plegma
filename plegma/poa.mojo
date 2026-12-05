@@ -239,6 +239,7 @@ struct PoaScratch(Movable):
                     mode,
                     options.threads,
                     read_id,
+                    band_max=options.band_max,
                 )
                 _past_anchor(found, self.allowed)
                 return found^
@@ -275,6 +276,7 @@ struct PoaScratch(Movable):
                 mode,
                 options.threads,
                 read_id,
+                band_max=options.band_max,
             )
         return self.workspace.align(
             graph,
@@ -327,6 +329,7 @@ def _align_one_snapshot(
             w.keys,
             w.workspace,
             mode,
+            band_max=options.band_max,
         )
     else:
         found = w.workspace.align(
