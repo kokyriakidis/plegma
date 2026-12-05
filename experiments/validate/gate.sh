@@ -7,15 +7,20 @@
 # region runs are in OUT/time.txt beside BASE's.
 #
 # A BASE is made once, from the commit before: `gate.sh BASE BASE`, which writes it and compares it with itself.
+#
+# The working tree is copied to OUT/src first and built there, so editing it while the gate runs changes nothing.
 set -u
-cd "$(dirname "$0")/../.."
-base=$1 out=$2
+base=$(realpath -m "$1") out=$(realpath -m "$2")
 shift 2
 chroms=("$@")
 [ ${#chroms[@]} -eq 0 ] && chroms=(chr21 chr20 chr18 chr19 chr12 chr6)
 regions=${REGIONS:-/mnt/sdb/plegma-bench/regions}
 pixi=${PIXI:-$HOME/.pixi/bin/pixi}
+tree=$(realpath "$(dirname "$0")/../..")
 mkdir -p "$out"
+rsync -a --delete --exclude .git --exclude build --exclude .pixi "$tree/" "$out/src/"
+ln -sfn "$tree/.pixi" "$out/src/.pixi"
+cd "$out/src"
 $pixi run build-cli > "$out/build.log" 2>&1 && $pixi run build-capi >> "$out/build.log" 2>&1 &&
     $pixi run build-region-cases >> "$out/build.log" 2>&1 || { echo "build failed: $out/build.log"; exit 1; }
 cp build/plegma build/libplegma.so build/region_cases "$out/"
