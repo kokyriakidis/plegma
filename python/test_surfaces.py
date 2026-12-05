@@ -531,5 +531,57 @@ class OptionsInit(unittest.TestCase):
             self.assertEqual(int.from_bytes(bytes(buf[0:4]), "little"), 64)
 
 
+class FloatOptions(unittest.TestCase):
+    def test_band_f_reaches_the_library_as_the_cli_reads_it(self):
+        """band_f is a float in plegma_options: 0.01 reaches the library as 0.0099999998, whose band at 100 letters is a
+        letter narrower (Int(band_f * 100) is 0). The library reads it as the decimal 0.01, as `plegma poa -f 0.01`
+        does: with -b 0 (no polishing, unpinned) the C API and Python give plegma poa's consensus."""
+        rng = random.Random(0)
+        truth = random_seq(rng, 100)
+        reads = []
+        while len(reads) < 4:
+            r = mutated(rng, truth, 0.15)
+            if len(r) == 100:
+                reads.append(r)
+        args = ["-r", "0", "-N", "-b", "0", "-P", "0,0"]
+        fields = dict(pinned=0, band_b=0, polish_rounds=0, likely_rounds=0)
+        on_cli = [s for _, s in cli(args, reads)]
+        # The case tells the two apart: the CLI at the float's own value gives another consensus.
+        self.assertNotEqual([s for _, s in cli(args + ["-f", repr(ctypes.c_float(0.01).value)], reads)], on_cli)
+        self.assertEqual(raw_consensus(reads, raw_options(**fields)), on_cli, "C API against plegma poa")
+        self.assertEqual(plegma.consensus(reads, **fields), on_cli, "plegma.py against plegma poa")
+
+    def test_band_f_at_the_default_band(self):
+        """band_f at the default band (-b 10 -f 0.01 -B 64), polishing off: five 1,000-letter reads at 15% errors (found
+        in 800 such sets: 2 sets, pinned and unpinned; with polishing on, none of 800)."""
+        rng = random.Random(1048)
+        truth = random_seq(rng, 1000)
+        reads = []
+        while len(reads) < 5:
+            r = mutated(rng, truth, 0.15)
+            if len(r) == 1000:
+                reads.append(r)
+        on_cli = [s for _, s in cli(["-r", "0", "-P", "0,0"], reads)]
+        capi = raw_consensus(reads, raw_options(polish_rounds=0, likely_rounds=0))
+        self.assertNotEqual([s for _, s in cli(["-r", "0", "-P", "0,0", "-f", repr(ctypes.c_float(0.01).value)], reads)], on_cli)
+        self.assertEqual(capi, on_cli)
+
+    def test_min_freq_reaches_the_library_as_the_cli_reads_it(self):
+        """min_freq is a float in plegma_clustered_consensus: 0.3 arrives as 0.30000001192, so 90 reads' floor is
+        Int(27.0000011 + 0.999999) = 28 reads, not 27. plegma.h: 'a cluster stays apart only with at least min_freq of
+        the reads': 27 of 90 is 0.3. `plegma poa -d 2 -q 0.3` (Float64) keeps it."""
+        rng = random.Random(81)
+        one = random_seq(rng, 300)
+        two = snps(one, 20, 40)
+        reads = [mutated(rng, two if k % 10 < 3 else one, 0.005) for k in range(90)]
+        self.assertEqual(len(cli(["-r", "0", "-d", "2", "-q", "0.3"], reads)), 2, "plegma poa -d 2 -q 0.3")
+        bits = ctypes.c_uint32.from_buffer_copy(ctypes.c_float(0.3)).value
+        below = ctypes.c_float.from_buffer_copy(ctypes.c_uint32(bits - 1)).value  # the float32 just under 0.3
+        self.assertLess(below, 0.3)
+        self.assertEqual(len(raw_clustered(reads, 2, below).consensus), 2, "the float32 just under 0.3 keeps it")
+        self.assertEqual(len(raw_clustered(reads, 2, 0.3).consensus), 2, "C API at min_freq 0.3")
+        self.assertEqual(len(plegma.clustered_consensus(reads, min_freq=0.3).consensus), 2, "plegma.py at 0.3")
+
+
 if __name__ == "__main__":
     unittest.main()

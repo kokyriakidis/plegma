@@ -143,7 +143,7 @@ struct _Options:
     def float(self, field: _Field, default: Float64) -> Float64:
         if not self.has(field):
             return default
-        return Float64(self.at.unsafe_offset(field.offset).unsafe_bitcast[Float32]()[])
+        return _decimal(self.at.unsafe_offset(field.offset).unsafe_bitcast[Float32]()[])
 
 
 def _set_int(at: Bytes, field: _Field, value: Int):
@@ -176,6 +176,20 @@ def _settings(at: Bytes) raises -> ConsensusOptions:
     options.poa.batch_size = given.int(_BATCH_SIZE, options.poa.batch_size)
     options.check()
     return options^
+
+
+def _decimal(value: Float32) -> Float64:
+    """The decimal a caller wrote, from the float it reached the library as: the one with the fewest decimal places
+    (up to 9) that rounds to `value`, so 0.01 is 0.01 as `plegma poa -f 0.01` reads it, not 0.0099999998 (whose band
+    at 100 letters is a letter narrower)."""
+    var wide = Float64(value)
+    var scale = 1.0
+    for _ in range(10):
+        var near = (wide * scale).__round__() / scale
+        if Float32(near) == value:
+            return near
+        scale *= 10.0
+    return wide
 
 
 @export
@@ -462,7 +476,7 @@ def plegma_clustered_consensus_with_scratch(
             model,
             settings,
             Int(max_clusters),
-            Float64(min_freq),
+            _decimal(min_freq),
             result,
         )
     except e:
@@ -752,7 +766,7 @@ def plegma_clustered_consensus_batch(
     min_freq: Float32,
     results: ResultOut,
 ) abi("C"):
-    _run_batch(1, batch_size, loci, model, settings, Int(max_clusters), Float64(min_freq), results)
+    _run_batch(1, batch_size, loci, model, settings, Int(max_clusters), _decimal(min_freq), results)
 
 
 @export
