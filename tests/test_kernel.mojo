@@ -2,6 +2,7 @@ from std.testing import assert_equal, assert_true, TestSuite
 
 from karan import Costs, distance
 
+from checks import rescored
 from plegma.graph import Graph
 from plegma.kernel import (
     EXTENSION,
@@ -318,6 +319,27 @@ def test_a_large_mismatch_penalty_takes_32_bit_lanes() raises:
                 graph, topology, topology.order, SOURCE, SINK, query.as_bytes(), s, row_of, mode, 10, 0.01
             )
             assert_equal(got.score, want.score)
+
+
+def test_traceback_spells_its_score() raises:
+    """The kernel's score and its traceback are checked against each other: the alignment the traceback gives,
+    scored from the scoring alone, scores what the DP says, under convex, affine and linear gaps, banded or not."""
+    var scorings = [Scoring(), Scoring(2, 4, 4, 2, 0, 0), Scoring(2, 4, 0, 2, 0, 0), Scoring(1, 3, 5, 2, 30, 1)]
+    for case_id in range(12):
+        var base = _random(80 + 40 * case_id, 700 + case_id)
+        var graph = Graph()
+        _ = graph.add("s0", base.as_bytes())
+        for k in range(1, 4):
+            var next = _mutated(base, 9, 800 + 10 * case_id + k)
+            var topology = Topology(graph)
+            var found = align_to_graph(graph, topology, next.as_bytes(), Scoring(), GLOBAL, -1)
+            _ = graph.fuse_nodes(String(t"s{k}"), next.as_bytes(), found.nodes)
+        var query = _mutated(base, 5 + case_id % 4, 900 + case_id)
+        var topology = Topology(graph)
+        for s in scorings:
+            for band in [-1, 10]:
+                var found = align_to_graph(graph, topology, query.as_bytes(), s, GLOBAL, band, 0.01)
+                assert_equal(rescored(graph, query.as_bytes(), found.nodes, s), found.score)
 
 
 def main() raises:

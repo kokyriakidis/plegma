@@ -3,8 +3,9 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from karan import distance
 
+from checks import rescored
 from plegma.graph import Graph
-from plegma.kernel import Scoring, Topology, Workspace
+from plegma.kernel import GLOBAL, Scoring, Topology, Workspace, align_to_graph
 from plegma.pinned import UNIQUE_K, WindowScratch, align_pinned, unique_pins
 from plegma.pins import Pins
 
@@ -184,6 +185,33 @@ def test_window_scratch_cache_hit_invalidation_and_shrink() raises:
     var a3_fresh = align_pinned(g2, t2, q_small, scoring, 10, 0.01, fresh_row2, fresh_sc2, fresh_ws2, threads=1)
     assert_equal(a3.score, a3_fresh.score)
     assert_equal(a3.nodes, a3_fresh.nodes)
+
+
+def test_pinned_score_is_its_path_and_no_better_than_the_full_dp() raises:
+    """The pinned alignment is one alignment the full DP also considers: scored from the scoring alone along the
+    fewest nodes it skips, it scores at least what align_pinned reports (a skip along the path, not a shorter way
+    round) and at most the unbanded optimum; on 1 thread and 4 the same."""
+    seed(91)
+    for case_id in range(6):
+        var truth = _random(600 + 300 * case_id)
+        var graph = Graph()
+        _ = graph.add("s0", Span(_mutated(truth, 0.03)))
+        var row_of = List[Int]()
+        var scratch = WindowScratch()
+        var workspace = Workspace()
+        for k in range(1, 5):
+            var read = _mutated(truth, 0.03)
+            var topology = Topology(graph)
+            row_of.resize(len(graph), -1)
+            var found = align_pinned(graph, topology, read, Scoring(), 10, 0.01, row_of, scratch, workspace)
+            var spread = align_pinned(graph, topology, read, Scoring(), 10, 0.01, row_of, scratch, workspace, threads=4)
+            assert_equal(spread.score, found.score)
+            assert_true(spread.nodes == found.nodes)
+            var own = rescored(graph, Span(read), found.nodes, Scoring())
+            var best = align_to_graph(graph, topology, Span(read), Scoring(), GLOBAL, -1).score
+            assert_true(found.score <= own, String(t"pinned {found.score} over its own path's {own}"))
+            assert_true(own <= best, String(t"a path scoring {own} past the optimum {best}"))
+            _ = graph.fuse_nodes(String(t"s{k}"), Span(read), found.nodes)
 
 
 def main() raises:
