@@ -307,6 +307,8 @@ struct Graph(Movable, Sized):
         for i in range(count):
             starts[i] = 0
             ends[i] = 0
+            score[i] = 0  # a node outside a partial `order` keeps no score or link from an earlier call
+            next[i] = -1
         for path in self.paths:
             if len(path) > 0:
                 starts[Int(path[0])] += 1

@@ -1,9 +1,10 @@
-"""Nucleotide alphabet: ASCII to 2-bit codes (A=0, C=1, G=2, T/U=3, other=4)."""
+"""Nucleotide alphabet: ASCII to 2-bit codes (A=0, C=1, G=2, T=3, other=4; DNA only: U is another letter, which
+matches none, as the C API makes it N and the graph keeps it apart from T)."""
 
 from std.memory import Allocation, Layout, alloc, dealloc
 
 comptime N_CODE: UInt8 = 4
-"""Code for any byte that is not A/C/G/T/U in either case."""
+"""Code for any byte that is not A/C/G/T in either case."""
 
 comptime _ENCODE_WIDTH = 32
 
@@ -12,8 +13,8 @@ comptime _ENCODE_WIDTH = 32
 def encode_base(c: UInt8) -> UInt8:
     """Returns the 2-bit code of an ASCII nucleotide, or `N_CODE`."""
     var lower = c | 0x20
-    var valid = lower == 0x61 or lower == 0x63 or lower == 0x67 or lower == 0x74 or lower == 0x75
-    # (c >> 1) ^ (c >> 2) maps a/A->0, c/C->1, g/G->2, t/T/u/U->3.
+    var valid = lower == 0x61 or lower == 0x63 or lower == 0x67 or lower == 0x74
+    # (c >> 1) ^ (c >> 2) maps a/A->0, c/C->1, g/G->2, t/T->3.
     return ((c >> 1) ^ (c >> 2)) & 3 if valid else N_CODE
 
 
@@ -61,7 +62,7 @@ def encode_into(seq: Span[UInt8, _], dst: MutPointer[UInt8, _], n_code: UInt8 = 
     while i + _ENCODE_WIDTH <= n:
         var c = src.unsafe_load[width=_ENCODE_WIDTH](i)
         var lower = c | 0x20
-        var valid = lower.eq(0x61) | lower.eq(0x63) | lower.eq(0x67) | lower.eq(0x74) | lower.eq(0x75)
+        var valid = lower.eq(0x61) | lower.eq(0x63) | lower.eq(0x67) | lower.eq(0x74)
         var code = ((c >> 1) ^ (c >> 2)) & 3
         dst.unsafe_store(i, valid.select(code, V(n_code)))
         i += _ENCODE_WIDTH

@@ -51,7 +51,9 @@ def pairing_from_cigar(cigar: StringSpan, q_length: Int, ref_offset: Int = 0) ->
 
 
 def append_pairing_from_cigar(cigar: StringSpan, ref_offset: Int, mut out: List[Int]):
-    """Appends query-to-reference pairings from `cigar` (starting at `ref_offset`) into `out`."""
+    """Appends query-to-reference pairings from `cigar` (starting at `ref_offset`) into `out`. Like `query_at` and
+    `haplotype_at`, it takes karan's CIGARs alone: `=`, `X`, `M`, `I` and `D`, each with its length (no clips, skips
+    or pads; `cigar_runs` checks a CIGAR from elsewhere)."""
     var i = ref_offset
     var run_n = 0
     for ch in cigar.as_bytes():

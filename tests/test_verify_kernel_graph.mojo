@@ -1272,7 +1272,7 @@ def test_cigar_walkers_agree_with_karans_rows() raises:
 
 
 def test_alphabet_codes_every_byte() raises:
-    """Oracle: the docstrings' tables over all 256 bytes. `encode_base`: A 0, C 1, G 2, T and U 3 in either case,
+    """Oracle: the docstrings' tables over all 256 bytes. `encode_base`: A 0, C 1, G 2, T 3 in either case (DNA only: U is another letter),
     4 (`N_CODE`) else; `encode_into` the same at every length about its vector width (and its `n_code`);
     `base_code`: A, C, G, T 0..3 in either case, 4 else; `reverse_complement` of upper-case ACGT the reverse with
     A<->T and C<->G, other bytes kept."""
@@ -1286,11 +1286,10 @@ def test_alphabet_codes_every_byte() raises:
             want = 1
         elif lower == UInt8(ord("g")):
             want = 2
-        elif lower == UInt8(ord("t")) or lower == UInt8(ord("u")):
+        elif lower == UInt8(ord("t")):
             want = 3
         assert_equal(Int(encode_base(c)), want, String(t"byte {b}"))
-        var plain = 4 if lower == UInt8(ord("u")) else want
-        assert_equal(base_code(c), plain, String(t"byte {b}"))
+        assert_equal(base_code(c), want, String(t"byte {b}"))
     var rng = _Rng(10)
     for n in [0, 1, 31, 32, 33, 63, 64, 65, 100]:
         var seq = List[UInt8]()

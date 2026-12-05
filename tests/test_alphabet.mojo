@@ -5,7 +5,7 @@ from plegma import N_CODE, CodeBuffer, encode_base
 
 def test_encode_base() raises:
     var text = String("ACGTUacgtuNn-")
-    var want: List[UInt8] = [0, 1, 2, 3, 3, 0, 1, 2, 3, 3, N_CODE, N_CODE, N_CODE]
+    var want: List[UInt8] = [0, 1, 2, 3, N_CODE, 0, 1, 2, 3, N_CODE, N_CODE, N_CODE, N_CODE]  # DNA only: U is N
     var bytes = text.as_bytes()
     for i in range(len(bytes)):
         assert_equal(encode_base(bytes[i]), want[i])

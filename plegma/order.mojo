@@ -15,6 +15,8 @@ from .alphabet import encode_base
 
 def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     """The 2-bit forward k-mers at the sequence's minimizer positions, sorted (a multiset)."""
+    if k < 1 or k > 31:
+        raise Error(t"guide order: k {k} past 1..31 (a k-mer's 2k bits and a spare in 64)")
     var keys = List[UInt64]()
     if len(seq) < k + w:
         return keys^
