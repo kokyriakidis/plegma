@@ -120,8 +120,8 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   predecessors). The adaptive band (`GLOBAL`, `PREFIX`, `SUFFIX` when `band_b >= 0`) reaches `b + f·m` letters, at
   most `band_max` (`Workspace.align`; the pinned windows too since aa104c2), either side of the predecessors' best
   cells and of the diagonal the heaviest remaining path leaves. A band that misses the end, or a one-sided read
-  scoring under a third of `match·m`, is retried in a band of `2b + 10` and `2f`, uncapped. Ties: diagonal first, then KSW2's gap order, then
-  the heavier (then earlier) edge.
+  scoring under a third of `match·m`, is retried in a band of `2b + 10` and `2f`, uncapped. Ties: diagonal first, then
+  KSW2's gap order, then the heavier (then earlier) edge.
 - **Invariant.** Unbanded, the score equals a plain DP from the definitions in every mode and gap model; banded it
   is never above it and equal once the band is wider than the query. The traceback's alignment rescored from the
   scoring alone equals the DP's score. On one path, letters land where karan's `Ties.KSW2` puts them.
