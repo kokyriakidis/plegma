@@ -338,6 +338,13 @@ def polish_with_scratch(
     threads: Int = 1,
 ) raises -> List[UInt8]:
     """As `polish`, reusing `aligner` and `scratch` across calls."""
+    if len(anchors) > 0 and len(anchors) != len(sequences):
+        raise Error(t"polish: {len(anchors)} anchors for {len(sequences)} sequences")
+    if len(strands) > 0 and len(strands) != len(sequences):
+        raise Error(t"polish: {len(strands)} strands for {len(sequences)} sequences")
+    for r in members:
+        if r < 0 or r >= len(sequences):
+            raise Error(t"polish: member {r} is not one of the {len(sequences)} sequences")
     var current = consensus.copy()
     if len(members) == 0:
         return current^

@@ -1,0 +1,127 @@
+"""Regression tests for the bugs the stage review found in polishing (docs/refactor.md): each failed before its fix."""
+
+from std.random import random_ui64, seed
+from std.testing import TestSuite, assert_equal, assert_raises, assert_true
+
+from karan import distance
+from sporos.fasta import read_file
+
+from plegma.homopolymer import HomopolymerModel
+from plegma.kernel import BOTH, INSIDE
+from plegma.polish import polish
+
+comptime MODEL = "tests/data/regions/hifi_homopolymer_model.csv.gz"
+
+
+def _random(length: Int) -> List[UInt8]:
+    var out = List[UInt8](capacity=length)
+    var letters = "ACGT".as_bytes()
+    for _ in range(length):
+        out.append(letters[Int(random_ui64(0, 3))])
+    return out^
+
+
+def _mutated(seq: List[UInt8], rate: Float64) -> List[UInt8]:
+    var out = List[UInt8]()
+    var letters = "ACGT".as_bytes()
+    for c in seq:
+        var r = Float64(random_ui64(0, 999_999)) / 1e6
+        if r < rate / 3:
+            out.append(letters[Int(random_ui64(0, 3))])
+        elif r < 2 * rate / 3:
+            continue
+        elif r < rate:
+            out.append(c)
+            out.append(letters[Int(random_ui64(0, 3))])
+        else:
+            out.append(c)
+    return out^
+
+
+def _text(seq: List[UInt8]) -> String:
+    return String(unsafe_from_utf8=seq.copy())
+
+
+def test_b1_inside_reads_are_aligned_whole() raises:
+    """B1. Three reads span the consensus (`BOTH`) and equal it; six `INSIDE` reads are exact copies of its middle 80%.
+    Every read already agrees with the consensus at zero cost (the inside ones as infixes), so polishing has nothing
+    to mend. `_align_one` aligns `INSIDE` as `GLOBAL`, the inside reads pay for the uncovered ends, and the edit stage
+    cuts the consensus toward them."""
+    seed(41)
+    var truth = _random(300)
+    var reads = List[List[UInt8]]()
+    var anchors = List[Int]()
+    var members = List[Int]()
+    for k in range(9):
+        if k < 3:
+            reads.append(truth.copy())
+            anchors.append(BOTH)
+        else:
+            reads.append(List[UInt8](truth[30:270]))
+            anchors.append(INSIDE)
+        members.append(k)
+    var polished = polish(truth, reads, members, 10, likely_rounds=0, anchors=anchors)
+    assert_equal(_text(polished), _text(truth))
+
+
+def test_b3_most_likely_counts_a_missing_length_as_zero() raises:
+    """B3. A length of -1 means "no length here" in `reads_say_one` and `runs._best_length` (such reads do not vote);
+    `most_likely` clamps it to m = 0, a read that skipped the run. Under the HiFi model each such read scores every n
+    by P(0 | n): 50 of them beside one read saying 3 make the run 50 long (the model's longest), where 3 alone says 3.
+    """
+    var model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(read_file(MODEL)))), MODEL)
+    var lengths = List[Int](length=50, fill=-1)
+    lengths.append(3)
+    var strands = List[Int](length=51, fill=0)
+    assert_equal(model.most_likely(0, 4, 4, [3], [0]), 3)
+    assert_equal(model.most_likely(0, 4, 4, lengths, strands), 3)
+
+
+def test_b4_a_long_insertion_at_the_start_underflows_the_likelihood() raises:
+    """B4. Nine reads equal the consensus but for 1% errors; a tenth carries 160 extra letters before it (not an
+    outlier: 160 edits over 760 letters). In the first segment that read's backward cell at column 0, read offset 0,
+    is some stay^160 below its column's largest and underflows to 0, so `base` is -1e300 and every gain the read
+    gives the segment +1e300, while its forward matrix (stay^136 at the band's edge) survives: the likelihood stage
+    prepends a letter every round (8 A's). Insertions of 152..172 letters do it at these rates; shorter ones do not
+    underflow, longer ones zero the forward matrix too and the read drops out."""
+    seed(7)
+    var truth = _random(600)
+    var reads = List[List[UInt8]]()
+    var members = List[Int]()
+    for k in range(10):
+        if k < 9:
+            reads.append(_mutated(truth, 0.01))
+        else:
+            var junk = _random(160)
+            junk.extend(truth.copy())
+            reads.append(junk^)
+        members.append(k)
+    var polished = polish(truth, reads, members, 0, likely_rounds=20)
+    assert_equal(_text(polished), _text(truth))
+
+
+def test_b2_polish_checks_anchors_length() raises:
+    """B2. `anchors` one long for three sequences: `_groups` reads `anchors[1]` and `anchors[2]` out of bounds instead
+    of raising (`consensus` raises "anchors for" on the same input)."""
+    seed(3)
+    var truth = _random(100)
+    var reads = List[List[UInt8]]()
+    for _ in range(3):
+        reads.append(truth.copy())
+    with assert_raises():
+        _ = polish(truth, reads, [0, 1, 2], 2, anchors=[BOTH])
+
+
+def test_b2_polish_checks_member_indices() raises:
+    """B2. A member index past the sequences: read out of bounds instead of raising."""
+    seed(3)
+    var truth = _random(100)
+    var reads = List[List[UInt8]]()
+    for _ in range(2):
+        reads.append(truth.copy())
+    with assert_raises():
+        _ = polish(truth, reads, [0, 1, 5], 2)
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()

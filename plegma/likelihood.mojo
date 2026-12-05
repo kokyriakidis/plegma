@@ -242,7 +242,10 @@ def _score_likely_read(
             bwd_p[unsafe_offset=at + bj - lo] /= most
             bj += 1
         backward_scale[c] = backward_scale[c + 1] + log(most)
-    var base = _log(backward[bands.start[0] + first - bands.low[0]]) + backward_scale[0]
+    var whole = backward[bands.start[0] + first - bands.low[0]]
+    if whole <= 0:
+        return  # the read's likelihood underflowed (a long stretch of letters before the consensus): no vote
+    var base = log(whole) + backward_scale[0]
     for c in range(columns):
         var i = s + c
         if i >= top or not site[i]:

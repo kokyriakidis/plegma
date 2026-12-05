@@ -426,11 +426,13 @@ struct HomopolymerModel(Copyable, Movable):
         var rows = self.by_n.unsafe_ptr()
         for k in range(len(lengths)):
             var len_k = lengths[k]
-            if len_k >= 0 and len_k < self.n_count:
+            if len_k < 0:
+                continue  # the read has no length here (`_length_in`'s -1): no vote, as `reads_say_one` counts
+            if len_k < self.n_count:
                 cnt[len_k] += 1
             var raw_s = strands[k] if k < len(strands) else STRAND_UNKNOWN
             var s = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
-            var row = rows.unsafe_offset(self._by_n(base, s, left, right, min(max(len_k, 0), self.m_count - 1)))
+            var row = rows.unsafe_offset(self._by_n(base, s, left, right, min(len_k, self.m_count - 1)))
             var n = 0
             while n < self.n_pad:
                 out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))

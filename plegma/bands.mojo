@@ -11,7 +11,7 @@ from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .alphabet import base_code, encode_base
-from .kernel import LEFT, RIGHT
+from .kernel import INSIDE, LEFT, RIGHT
 
 comptime BAND = 24
 """Read letters either side of a sequence's alignment path that its forward and backward matrices span, and so the
@@ -67,12 +67,18 @@ struct _Realigned(Movable):
 
 
 def _align_one(mut aligner: Aligner, consensus: List[UInt8], seq: List[UInt8], anchor: Int) raises -> Alignment:
-    """Aligns one read to `consensus` at unit costs according to its `anchor` (`BOTH`, `LEFT` or `RIGHT`)."""
+    """Aligns one read to `consensus` at unit costs according to its `anchor`: whole (`BOTH`), from its start
+    (`LEFT`), to its end (`RIGHT`), or anywhere inside it (`INSIDE`), as `placement._mode` places it."""
     var mode = Mode.GLOBAL
-    if anchor == LEFT:
-        mode = Mode.PREFIX
-    elif anchor == RIGHT:
-        mode = Mode.SUFFIX
+    match anchor:
+        case == LEFT:
+            mode = Mode.PREFIX
+        case == RIGHT:
+            mode = Mode.SUFFIX
+        case == INSIDE:
+            mode = Mode.INFIX
+        case _:
+            pass
     var aligned = aligner.align(Span(consensus), Span(seq), Costs.edit(), mode, ties=Ties.LEFT)
     # Every consensus letter the read lacks costs the other way at least one: tried only where that could still win.
     if (anchor == LEFT or anchor == RIGHT) and len(consensus) - len(seq) < aligned.cost:
