@@ -243,7 +243,10 @@ def clustered_region(
         anchors.append(reads.anchors[i])
         strands.append(reads.strands[i])
         taken.append(i)
-    if len(seqs) == 0 or len(reads.seqs[taken[0]]) >= MAX_READ_SEGMENT:
+    var longest = 0
+    for seq in seqs:
+        longest = max(longest, len(seq))
+    if len(seqs) == 0 or longest >= MAX_READ_SEGMENT:  # as phased_region: any read, not the first alone
         return out^
     var with_db = _with_db(options, CLUSTERED_TWO_LENGTHS_DB)
     var again = (
@@ -251,7 +254,7 @@ def clustered_region(
         and Float64(MIN_HAP_READS) / Float64(len(seqs)) > min_freq else List[List[UInt8]]()
     )
     var got = clustered_consensus(scratch, seqs^, anchors, strands, max_clusters, min_freq, with_db, homopolymers)
-    var n_cons = min(len(got.consensus), 2)
+    var n_cons = len(got.consensus)  # the thin rules below are two clusters' (max_clusters 3 keeps a third)
     var members = _members(got, taken)
     var cached_pick = List[Int]()
     if n_cons == 2 and len(again) > 0:
@@ -262,7 +265,7 @@ def clustered_region(
             cached_pick.clear()
             var floor = Float64(MIN_HAP_READS) / Float64(len(again))
             got = clustered_consensus(scratch, again^, anchors, strands, max_clusters, floor, with_db, homopolymers)
-            n_cons = min(len(got.consensus), 2)
+            n_cons = len(got.consensus)
             members = _members(got, taken)
     out.reads = taken^
     out.clustered = got^
@@ -433,7 +436,7 @@ def _thin_unheld(
         if c < 0:
             continue
         check.votes[c] += 1
-        if reads.haps[i] > 0 and reads.phase_sets[i] > 0:
+        if (reads.haps[i] == 1 or reads.haps[i] == 2) and reads.phase_sets[i] > 0:  # another label says nothing
             lab_cluster.append(c)
             lab_hap.append(reads.haps[i])
             lab_ps.append(reads.phase_sets[i])

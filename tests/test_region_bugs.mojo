@@ -9,6 +9,7 @@ from karan import Mode
 
 from plegma.alphabet import reverse_complement
 from plegma.clustered import clustered_consensus
+from plegma.clusters import cluster_rows
 from plegma.consensus import ConsensusOptions, ConsensusScratch
 from plegma.homopolymer import HomopolymerModel
 from plegma.phased import phased_consensus
@@ -140,6 +141,86 @@ def test_c_affine_scoring_with_extend2_zero_raises_in_the_thin_check() raises:
     except e:
         raised = String(e)
     assert_equal(raised, String(), "clustered_region raised on a scoring ConsensusOptions.check accepts")
+
+
+def test_f_cluster_rows_refuses_rows_of_another_width() raises:
+    """f. Rows of one MSA share a width; cluster_rows read past a shorter row's end (an abort, or silently past it
+    under ASSERT=none). It raises now."""
+    var raised = False
+    try:
+        _ = cluster_rows(["ACGT", "AC"], 2, 0.25)
+    except e:
+        raised = "not one MSA" in String(e)
+    assert_true(raised, "rows of two widths taken")
+
+
+def test_h_a_hap_label_past_2_counts_for_the_other_cluster() raises:
+    """h. RegionReads' labels are 1 or 2 (0 none), unchecked. Reads over the left end that bear out cluster 0 and are
+    labelled 3 are counted at labels[2 * 0 + 3 - 1] = labels[2], cluster 1's haplotype-1 count. (Cluster 1's such
+    reads wrote labels[4] of a 4-element list.) Only labels 1 and 2 count now."""
+    var reads = _thin_region()
+    for i in range(8, 23):
+        reads.haps[i] = 3
+        reads.phase_sets[i] = 5
+    var scratch = ConsensusScratch()
+    var got = clustered_region(scratch, reads, 2, 0.1, False, _unpinned(), HomopolymerModel())
+    assert_true(got.thin.checked, "the thin check did not run")
+    assert_true(got.thin.votes[0] > 0, "no read over the end bore out cluster 0")
+    assert_equal(got.thin.labels[2], 0, String(t"cluster 1's haplotype-1 labels: {got.thin.labels[2]}"))
+
+
+def test_k_a_long_read_makes_no_consensus_in_any_position() raises:
+    """k. 'Longer read segments make no consensus' (MAX_READ_SEGMENT 50,000): only the first spanning read was checked; any is now.
+    Permutation oracle: a 49,999-letter read and the same read with one more letter, either order, the same outcome."""
+    seed(3)
+    var short = _random(49999)
+    var long = short.copy()
+    long.append(UInt8(ord("A")))
+    var options = ConsensusOptions()
+    options.polish_rounds = 0
+    options.likely_rounds = 0
+    var scratch = ConsensusScratch()
+    var first = RegionReads()
+    first.add(long.copy(), BOTH, True, 0, 0, 0, True)
+    first.add(short.copy(), BOTH, True, 0, 0, 0, True)
+    var a = clustered_region(scratch, first, 2, 0.25, False, options, HomopolymerModel())
+    var second = RegionReads()
+    second.add(short.copy(), BOTH, True, 0, 0, 0, True)
+    second.add(long.copy(), BOTH, True, 0, 0, 0, True)
+    var b = clustered_region(scratch, second, 2, 0.25, False, options, HomopolymerModel())
+    assert_equal(len(a.reads), 0)
+    assert_equal(len(b.reads), len(a.reads), "the 50,000-letter read second makes a consensus")
+
+
+def test_g_three_clusters_keep_every_spanning_read() raises:
+    """g. max_clusters 3, three haplotypes of 6 spanning reads each and reads over the left end of the first two:
+    `_polish_thin` remade clusters 0 and 1 and replaced the call, the third cluster's reads gone from `reads`; the
+    two-cluster rules now run on two clusters alone."""
+    seed(5)
+    var base = _random(700)
+    var haps: List[List[UInt8]] = [_snps(base, 10, 23), _snps(base, 17, 29), base.copy()]
+    var reads = RegionReads()
+    for k in range(18):
+        reads.add(_mutated(haps[k % 3], 0.005), BOTH, True, 0, 0, 0, True)
+    for k in range(20):
+        reads.add(_mutated(List[UInt8](haps[k % 2][:450]), 0.005), LEFT, False, 0, 0, 0, True)
+    var scratch = ConsensusScratch()
+    # The spanning reads alone make three clusters.
+    var spanning = List[List[UInt8]]()
+    for k in range(18):
+        spanning.append(reads.seqs[k].copy())
+    var three = clustered_consensus(spanning^, max_clusters=3, min_freq=0.2, options=_unpinned())
+    assert_equal(len(three.consensus), 3, "the spanning reads should make three clusters")
+    var got = clustered_region(scratch, reads, 3, 0.2, False, _unpinned(), HomopolymerModel())
+    var kept = 0
+    for k in range(18):
+        if k in got.reads:
+            kept += 1
+    assert_equal(
+        kept,
+        18,
+        String(t"{len(got.clustered.consensus)} consensus sequences; {kept} of 18 spanning reads kept in reads"),
+    )
 
 
 def main() raises:

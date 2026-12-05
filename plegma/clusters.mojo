@@ -81,6 +81,9 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
         out.append(everyone^)
         return out^
     var width = rows[0].byte_length()
+    for r in range(n):
+        if rows[r].byte_length() != width:
+            raise Error(t"cluster_rows: row {r} has {rows[r].byte_length()} columns, row 0 {width}: not one MSA")
     var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
     var columns = List[Int]()
     var weights = List[Int]()
