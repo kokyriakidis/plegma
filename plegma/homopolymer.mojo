@@ -116,61 +116,46 @@ struct _Fields:
         self._done(bytes)
 
     def decimal(mut self, bytes: Pointer[UInt8, _]) raises -> Float64:
-        """A decimal number: a sign, digits, a fraction and an exponent, each optional but the digits."""
-        var negative = False
+        """A decimal number: a sign, digits, a fraction and an exponent, each optional but the digits; its value
+        correctly rounded (`atof`, as shasta2's strtod reads it)."""
+        var start = self.at
         if self.at < self.end and (
             bytes[unsafe_offset=self.at] == UInt8(ord("-")) or bytes[unsafe_offset=self.at] == UInt8(ord("+"))
         ):
-            negative = bytes[unsafe_offset=self.at] == UInt8(ord("-"))
             self.at += 1
-        var value = 0.0
-        var digits = 0
-        while (
-            self.at < self.end
-            and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
-            and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
-        ):
-            value = value * 10.0 + Float64(Int(bytes[unsafe_offset=self.at] - UInt8(ord("0"))))
-            self.at += 1
-            digits += 1
+        var digits = self._digits(bytes)
         if self.at < self.end and bytes[unsafe_offset=self.at] == UInt8(ord(".")):
             self.at += 1
-            var scale = 0.1
-            while (
-                self.at < self.end
-                and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
-                and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
-            ):
-                value += scale * Float64(Int(bytes[unsafe_offset=self.at] - UInt8(ord("0"))))
-                scale *= 0.1
-                self.at += 1
-                digits += 1
+            digits += self._digits(bytes)
         if digits == 0:
             raise Error("homopolymer model: a number expected")
         if self.at < self.end and (
             bytes[unsafe_offset=self.at] == UInt8(ord("e")) or bytes[unsafe_offset=self.at] == UInt8(ord("E"))
         ):
             self.at += 1
-            var minus = self.at < self.end and bytes[unsafe_offset=self.at] == UInt8(ord("-"))
             if self.at < self.end and (
                 bytes[unsafe_offset=self.at] == UInt8(ord("-")) or bytes[unsafe_offset=self.at] == UInt8(ord("+"))
             ):
                 self.at += 1
-            var power = 0
-            var power_digits = 0
-            while (
-                self.at < self.end
-                and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
-                and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
-            ):
-                power = min(power * 10 + Int(bytes[unsafe_offset=self.at] - UInt8(ord("0"))), 10000)
-                self.at += 1
-                power_digits += 1
-            if power_digits == 0:
+            if self._digits(bytes) == 0:
                 raise Error("homopolymer model: an exponent without digits")
-            value *= 10.0 ** Float64(-power if minus else power)
+        var text = String()
+        for i in range(start, self.at):
+            text += chr(Int(bytes[unsafe_offset=i]))
         # The line's last field: what follows it (a comma, say) is the caller's to refuse.
-        return -value if negative else value
+        return atof(text)
+
+    def _digits(mut self, bytes: Pointer[UInt8, _]) -> Int:
+        """How many digits from here, stepped over."""
+        var count = 0
+        while (
+            self.at < self.end
+            and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
+            and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
+        ):
+            self.at += 1
+            count += 1
+        return count
 
 
 struct HomopolymerModel(Copyable, Movable):
