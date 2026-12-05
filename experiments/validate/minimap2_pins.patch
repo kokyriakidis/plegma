@@ -1,0 +1,36 @@
+diff --git a/align.c b/align.c
+index 963cd29..eb4b6cd 100644
+--- a/align.c
++++ b/align.c
+@@ -798,6 +798,7 @@ static void mm_align1(void *km, const mm_mapopt_t *opt, const mm_idx_t *mi, int
+ 		mm_seq_rev(qs - qs0, qseq);
+ 	} else rs1 = rs, qs1 = qs;
+ 	re1 = rs, qe1 = qs;
++	if (getenv("MM_PINS")) fprintf(stderr, "PB\t%d\t%d\t%d\n", rev, rs, qs);
+ 	assert(qs1 >= 0 && rs1 >= 0);
+ 
+ 	for (i = is_sr? cnt1 - 1 : 1; i < cnt1; ++i) { // gap filling; for short genomic reads, fill from the first seed to the last
+@@ -809,6 +810,7 @@ static void mm_align1(void *km, const mm_mapopt_t *opt, const mm_idx_t *mi, int
+ 		re1 = re, qe1 = qe;
+ 		if (i == cnt1 - 1 || (a[as1+i].y&MM_SEED_LONG_JOIN) || (qe - qs >= opt->min_ksw_len && re - rs >= opt->min_ksw_len)) { // gap filling
+ 			int j, bw1 = bw_long, zdrop_code;
++			if (getenv("MM_PINS")) fprintf(stderr, "PN\t%d\t%d\n", re, qe);
+ 			if (a[as1+i].y & MM_SEED_LONG_JOIN)
+ 				bw1 = qe - qs > re - rs? qe - qs : re - rs;
+ 			// perform alignment
+@@ -857,6 +859,7 @@ static void mm_align1(void *km, const mm_mapopt_t *opt, const mm_idx_t *mi, int
+ 					if ((int32_t)a[as1 + j].x <= rs + ez->max_t)
+ 						break;
+ 				dropped = 1;
++				if (getenv("MM_PINS")) fprintf(stderr, "PZ\n");
+ 				if (j < 0) j = 0;
+ 				r->p->dp_score += ez->max;
+ 				re1 = rs + (ez->max_t + 1);
+@@ -890,6 +893,7 @@ static void mm_align1(void *km, const mm_mapopt_t *opt, const mm_idx_t *mi, int
+ 	}
+ 	assert(qe1 <= qlen);
+ 
++	if (getenv("MM_PINS")) fprintf(stderr, "PE\t%d\t%d\t%d\t%d\n", rs1, re1, qs1, qe1);
+ 	r->rs = rs1, r->re = re1;
+ 	if (!rev || (opt->flag & MM_F_QSTRAND)) r->qs = qs1, r->qe = qe1;
+ 	else r->qs = qlen - qe1, r->qe = qlen - qs1;
