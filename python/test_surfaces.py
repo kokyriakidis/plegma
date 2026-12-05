@@ -520,5 +520,16 @@ class CApiEdges(unittest.TestCase):
         LIB.plegma_result_free(r)
 
 
+class OptionsInit(unittest.TestCase):
+    def test_the_bare_init_symbol_writes_only_an_older_callers_64_bytes(self):
+        """A binary built against plegma.h of 0.3 and before calls the plegma_options_init symbol with a 64-byte
+        plegma_options (68 at 5c9e457); the symbol fills those 64 bytes and none past them, and its options run."""
+        for old_size in (64, 68):
+            buf = (ctypes.c_uint8 * 96)(*([0xAB] * 96))
+            LIB.plegma_options_init(ctypes.cast(buf, ctypes.POINTER(plegma._Options)))
+            self.assertEqual([i for i in range(64, 96) if buf[i] != 0xAB], [], f"a {old_size}-byte struct overrun")
+            self.assertEqual(int.from_bytes(bytes(buf[0:4]), "little"), 64)
+
+
 if __name__ == "__main__":
     unittest.main()

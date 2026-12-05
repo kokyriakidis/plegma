@@ -117,6 +117,8 @@ comptime _THREADS = _Field(64)
 comptime _BATCH_SIZE = _Field(68)
 comptime _OPTIONS_SIZE = 72
 """sizeof(plegma_options) in this library's plegma.h."""
+comptime _LEGACY_OPTIONS_SIZE = 64
+"""sizeof(plegma_options) in the plegma.h of 0.3 and before: all a caller of the bare plegma_options_init has."""
 
 
 struct _Options:
@@ -183,10 +185,12 @@ def plegma_version() abi("C") -> Pointer[UInt8, ImmStaticOrigin]:
 
 @export
 def plegma_options_init(settings: Settings) abi("C"):
-    """`settings` filled with the defaults (nothing for a null pointer)."""
+    """`settings` filled with the defaults of its first 64 bytes (nothing for a null pointer). Only a binary built
+    against plegma.h before `batch_size` and `threads` calls this symbol (the header now maps the name onto
+    `plegma_options_init_sized` with the caller's size), and its struct has those 64 bytes."""
     if not settings:
         return
-    _options_init_sized(settings.value(), _OPTIONS_SIZE)
+    _options_init_sized(settings.value(), _LEGACY_OPTIONS_SIZE)
 
 
 @export

@@ -71,8 +71,11 @@ typedef struct plegma_options {
                            deterministic snapshot batches, bit-exact across thread counts) */
 } plegma_options;
 
-void plegma_options_init(plegma_options* options);
 void plegma_options_init_sized(plegma_options* options, size_t struct_size);
+/* The defaults for every field of the caller's own plegma_options, never a byte past it. (The library's
+ * plegma_options_init symbol, which binaries built against an older plegma.h call, fills the 64 bytes those had.) */
+void plegma_options_init(plegma_options* options);
+#define plegma_options_init(options) plegma_options_init_sized((options), sizeof(plegma_options))
 
 typedef struct plegma_model plegma_model;
 typedef struct plegma_result plegma_result;
