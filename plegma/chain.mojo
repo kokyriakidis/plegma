@@ -356,8 +356,6 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
         if f[i] >= MIN_CHAIN_SCORE:
             z.append((UInt64(f[i]) << 32) | UInt64(i))
     radix_sort(z)
-    for i in range(n):
-        t[i] = 0
     var scores = List[Int]()
     var k = len(z) - 1
     while k >= 0:

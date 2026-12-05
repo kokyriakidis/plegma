@@ -11,8 +11,7 @@ from .consensus import ConsensusOptions, ConsensusScratch, _check
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
-from .phased import phased_consensus
-from .placement import Clustered, Placement, _aligned, _consensus_of, _placed, alignment_costs
+from .placement import Clustered, _aligned, _consensus_of, _placed, alignment_costs
 from .poa import poa_with_scratch
 from .runs import (
     _align_group_reads,

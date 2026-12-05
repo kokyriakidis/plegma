@@ -12,7 +12,8 @@ from std.memory import Layout, alloc
 
 from karan.common import spread, thread_count
 
-from plegma.clustered import Clustered, clustered_consensus, phased_consensus
+from plegma.clustered import Clustered, clustered_consensus
+from plegma.phased import phased_consensus
 from plegma.consensus import ConsensusOptions, ConsensusScratch, consensus
 from plegma.homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from plegma.kernel import BOTH

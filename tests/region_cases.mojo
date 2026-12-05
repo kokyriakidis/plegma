@@ -1,4 +1,4 @@
-"""region_cases MODEL EXPECTED [--write OUT] [--consensus] [--threads N] FILE...: plegma's region rules
+"""`region_cases MODEL [--write OUT] [--consensus] [--threads N] FILE...`: plegma's region rules
 (`phased_region`, `clustered_region`) on real cases.
 
 A case (experiments/region/README.md) is plegma's exact input for one of pgphase's MSA regions of HG002, in FASTA
@@ -12,8 +12,8 @@ joined; clustered: `thin`, the cluster clustered again or -1, -2 unchecked; `pol
 `homopolymer`), and with `--consensus` the consensus sequences. The errors: the edit distance of the consensus
 sequences to the truth haplotypes, the better pairing of the two (one consensus stands for both haplotypes); -1 when
 plegma made none, -2 for a case without truth haplotypes (the repository's: tests/score_regions.py scores those with
-Aardvark from `--consensus`). With EXPECTED (not `-`), a table of these lines from an earlier run: a case with more
-errors than it had (or none made where it made some) fails the run; fewer are reported.
+Aardvark from `--consensus`, against their expected.tsv). MODEL is shasta2's homopolymer model csv, or `-` for none.
+A case that raises fails the run.
 """
 
 from std.atomic import Atomic
@@ -164,18 +164,9 @@ def _cases(paths: List[String]) raises -> List[List[String]]:
     return out^
 
 
-def _expected(path: String) raises -> Dict[String, Tuple[Int, Int]]:
-    var out = Dict[String, Tuple[Int, Int]]()
-    for line in _lines(read_file(path)):
-        var f = line.split("\t")
-        out[String(f[0])] = (Int(f[2]), Int(f[3]))
-    return out^
-
-
 def main() raises:
     var args = argv()
     var model_path = String()
-    var expected_path = String()
     var write_path = String()
     var consensus = False
     var threads = 10
@@ -193,8 +184,6 @@ def main() raises:
             consensus = True
         elif model_path.byte_length() == 0:
             model_path = a
-        elif expected_path.byte_length() == 0:
-            expected_path = a
         else:
             paths.append(a)
         i += 1
@@ -246,31 +235,5 @@ def main() raises:
             total += e
             exact += 1 if e == 0 else 0
     print(t"{n_cases} cases: {exact} exact, {none} without a consensus, {total} errors in all")
-    if expected_path.byte_length() > 0 and expected_path != "-":
-        var expected = _expected(expected_path)
-        var worse = 0
-        var better = 0
-        for r in results:
-            var f = r.split("\t")
-            if len(f) < 4:
-                continue
-            var name = String(f[0])
-            if name not in expected:
-                print(t"new case {name}: not in the expected table")
-                worse += 1
-                continue
-            var want = expected[name][1]
-            var e = Int(f[3])
-            var got_worse = (e < 0 and want >= 0) or (e >= 0 and want >= 0 and e > want)
-            var got_better = (e >= 0 and want < 0) or (e >= 0 and want >= 0 and e < want)
-            if got_worse:
-                print(t"WORSE {name}: {want} -> {e} errors")
-                worse += 1
-            elif got_better:
-                print(t"better {name}: {want} -> {e} errors")
-                better += 1
-        print(t"against {expected_path}: {worse} worse, {better} better")
-        if worse > 0 or bad > 0:
-            exit(1)
-    elif bad > 0:
+    if bad > 0:
         exit(1)

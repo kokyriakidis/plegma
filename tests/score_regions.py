@@ -1,4 +1,4 @@
-"""score_regions.py DATA RESULTS [--write OUT] [--threads N]: the region cases' consensus (RESULTS: `region_cases MODEL -
+"""score_regions.py DATA RESULTS [--write OUT] [--threads N]: the region cases' consensus (RESULTS: `region_cases MODEL
 --consensus --write RESULTS`) scored against the truth by Aardvark (github.com/PacificBiosciences/aardvark, `aardvark
 compare`), which compares haplotype sequences, not records: an indel the truth writes at one placement in a repeat and
 the reads at another is one variant. Writes the results as `expected.tsv` holds them (name, path, consensus count,

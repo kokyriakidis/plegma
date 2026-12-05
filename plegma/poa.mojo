@@ -26,7 +26,6 @@ from .anchored import (
 from .graph import Graph
 from .join import join_sides
 from .kernel import (
-    BOTH,
     EXTENSION,
     GLOBAL,
     LEFT,
@@ -290,9 +289,6 @@ struct PoaScratch(Movable):
             options.band_f,
             options.band_max,
         )
-
-
-comptime _Aligner = PoaScratch
 
 
 def _align_one_snapshot(

@@ -5,7 +5,7 @@ reads together (`runs`)."""
 
 from std.atomic import Atomic
 
-from karan import Aligner, Alignment, Costs, Mode, Ties
+from karan import Aligner, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .alphabet import encode_base
@@ -25,8 +25,6 @@ from .runs import (
 )
 from .trace import PHASED, Trace
 
-# Re-exported for callers/tests that import `_haplotype_at` from here.
-comptime _haplotype_at = haplotype_at
 
 comptime TO_BOTH = 2
 """`_sides`: a read for both haplotypes, covering no place where the two differ."""

@@ -18,7 +18,7 @@ printf "%s\n" "${names[@]}" | grep -v '^region_cases$' | xargs -P "$cores" -I{} 
     "[ -e build/tests/{}.failed ] || ./build/tests/{} > build/tests/{}.log 2>&1 || echo {} > build/tests/{}.failed"
 if printf "%s\n" "${names[@]}" | grep -q '^region_cases$' && [ ! -e build/tests/region_cases.failed ]; then
     { ./build/tests/region_cases --threads "$cores" --consensus --write build/tests/regions.tsv \
-        $R/hifi_homopolymer_model.csv.gz - $R/cases.fa.gz &&
+        $R/hifi_homopolymer_model.csv.gz $R/cases.fa.gz &&
         python3 -I tests/score_regions.py $R build/tests/regions.tsv --threads "$cores"; } \
         > build/tests/region_cases.log 2>&1 || echo region_cases > build/tests/region_cases.failed
 fi

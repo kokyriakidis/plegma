@@ -14,7 +14,7 @@ from karan.common import spread, thread_count
 
 from .chain import BW, MAX_GAP, MIN_CHAIN_SCORE, primary_chain
 from .cigar import append_pairing_from_cigar
-from .seeds import IGNORE, K, LONG_JOIN, POSITION_BITS, ReferenceIndex, Seed, Sketch, TANDEM, sketch
+from .seeds import IGNORE, K, LONG_JOIN, POSITION_BITS, ReferenceIndex, Seed, TANDEM
 from .trace import PINS, Trace
 
 comptime MIN_KSW_LEN = 200

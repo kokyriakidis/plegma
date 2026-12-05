@@ -7,7 +7,8 @@ from karan import distance
 from karan import Aligner, Costs, Mode, Ties
 from plegma.clustered import clustered_consensus
 from plegma.clusters import cluster_rows
-from plegma.phased import _haplotype_at, phased_consensus
+from plegma.cigar import haplotype_at
+from plegma.phased import phased_consensus
 from plegma.runs import _length_in, _run_pairs
 from plegma.consensus import ConsensusOptions, consensus
 from plegma.homopolymer import HomopolymerModel
@@ -593,14 +594,14 @@ def test_unlabelled_reads_join_haplotypes_of_different_lengths() raises:
 
 
 def test_a_haplotype_inside_a_read_has_each_letters_read_letter() raises:
-    # `_haplotype_at`: a haplotype placed inside a longer read gives each haplotype letter the read letter it stands
+    # `haplotype_at`: a haplotype placed inside a longer read gives each haplotype letter the read letter it stands
     # before; a read letter the haplotype lacks counts before the haplotype letter after it, as `_query_at` counts.
     var haplotype = List[UInt8]("GATTACAGGTCCATTAGC".as_bytes())
     var flanked = List[UInt8]("CCCC".as_bytes())
     flanked.extend(haplotype.copy())
     flanked.extend(List[UInt8]("TTTTT".as_bytes()))
     var aligner = Aligner()
-    var at = _haplotype_at(aligner.align(Span(flanked), Span(haplotype), Costs.edit(), Mode.INFIX, ties=Ties.LEFT))
+    var at = haplotype_at(aligner.align(Span(flanked), Span(haplotype), Costs.edit(), Mode.INFIX, ties=Ties.LEFT))
     assert_equal(len(at), len(haplotype) + 1)
     for p in range(len(haplotype) + 1):
         assert_equal(at[p], 4 + p)
@@ -610,7 +611,7 @@ def test_a_haplotype_inside_a_read_has_each_letters_read_letter() raises:
     longer.append(UInt8(ord("A")))
     longer.extend(List[UInt8](Span(haplotype)[8:]))
     longer.extend(List[UInt8]("TTTTT".as_bytes()))
-    at = _haplotype_at(aligner.align(Span(longer), Span(haplotype), Costs.edit(), Mode.INFIX, ties=Ties.LEFT))
+    at = haplotype_at(aligner.align(Span(longer), Span(haplotype), Costs.edit(), Mode.INFIX, ties=Ties.LEFT))
     for p in range(len(haplotype) + 1):
         assert_equal(at[p], 4 + p + (1 if p >= 8 else 0), String(t"letter {p}"))
 

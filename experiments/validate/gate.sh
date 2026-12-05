@@ -25,7 +25,7 @@ $pixi run -- python3 -I experiments/validate/golden.py "$out/plegma" "$out/libpl
     "$out/model.csv" > "$out/golden.log" 2>&1 || { echo "golden.py failed: $out/golden.log"; exit 1; }
 for c in "${chroms[@]}"; do
     /usr/bin/time -f "$c %e s %M KB" -a -o "$out/time.txt" "$out/region_cases" --threads "$(nproc)" --consensus \
-        --write "$out/runall_$c.tsv" "$out/model.csv" - "$regions/$c/named.fa" > /dev/null 2>&1 ||
+        --write "$out/runall_$c.tsv" "$out/model.csv" "$regions/$c/named.fa" > /dev/null 2>&1 ||
         { echo "region_cases failed on $c"; exit 1; }
 done
 status=0
@@ -35,5 +35,5 @@ for c in "${chroms[@]}"; do
     if cmp -s "$base/runall_$c.tsv" "$out/runall_$c.tsv"; then echo "$c: identical"
     else echo "$c: $(diff "$base/runall_$c.tsv" "$out/runall_$c.tsv" | grep -c '^>') cases differ"; status=1; fi
 done
-paste "$base/time.txt" "$out/time.txt" | awk '{printf "%s  %s s -> %s s, %d -> %d MB\n", $1, $2, $6, $4/1024, $8/1024}'
+paste "$base/time.txt" "$out/time.txt" | awk '{printf "%s  %s s -> %s s, %d -> %d MB\n", $1, $2, $7, $4/1024, $9/1024}'
 exit $status

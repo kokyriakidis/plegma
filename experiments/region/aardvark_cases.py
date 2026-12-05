@@ -1,4 +1,4 @@
-"""aardvark_cases.py ROOT CHROM FLANK OUT: every captured case of CHROM (ROOT/CHROM/runall.tsv, `region_cases MODEL -
+"""aardvark_cases.py ROOT CHROM FLANK OUT: every captured case of CHROM (ROOT/CHROM/runall.tsv, `region_cases MODEL
 --consensus` over ROOT/CHROM/named.fa) scored by Aardvark against the truth as tests/score_regions.py scores the
 repository's cases, and the scoring data it needs per case, as tests/data/regions holds it.
 

@@ -444,7 +444,6 @@ def join_sides(
             var hypotheses = _eval_candidates(aligner, left, right, shift_candidates, threads)
             if len(hypotheses) > 0:
                 return _copy_join(left, right, hypotheses, period, trace)
-            best = _best(placings)
     if best < 0:
         trace.line(
             POA,

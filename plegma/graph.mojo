@@ -7,7 +7,7 @@ own column. An MSA's rows make a graph directly (`from_msa`).
 """
 
 
-from .cigar import DELETION, GAP, INSERTION, MATCH, MISMATCH, Runs, cigar_runs
+from .cigar import DELETION, GAP, INSERTION, Runs, cigar_runs
 
 
 struct Graph(Movable, Sized):

@@ -56,7 +56,8 @@ held-out chromosomes are not.
    - `named.fa` is OUT/cases/* in name order, each `>ref` header with `name=CHROM:<file name less .fa>` added.
    - `truth.py CASES CHROM OUT` appends the truth haplotypes where the truth spells them inside the region alone, for
      `diagnose.mojo`.
-2. `region_cases MODEL - --consensus --write runall.tsv named.fa` runs every case (MODEL `-`: none).
+2. `region_cases MODEL --consensus --write runall.tsv named.fa` runs every case (MODEL: `hifi_homopolymer_model.csv.gz`;
+   `-` for none).
    - `replay.py run1.tsv DEBUG` checks plegma's consensus against pgphase's own dump of the same run (`msa_*.tsv`).
    - Every case matched, except the first pass of a region pgphase computed twice: its dump keeps only the last pass.
 3. `aardvark_cases.py ROOT CHROM 1000 OUT` scores every case of a chromosome (GIAB HG002 Q100 v5.0q on CHM13: the
@@ -108,7 +109,7 @@ held-out cases worse and 2 better (it blocks the plurality's length in noisy rep
 
 ## Changing a region rule
 
-1. Run the full sets before and after the change (`region_cases MODEL - --consensus --write runall.tsv named.fa`, then
+1. Run the full sets before and after the change (`region_cases MODEL --consensus --write runall.tsv named.fa`, then
    `aardvark_cases.py`), all cores.
 2. Judge the change on the held-out chromosomes: tune nothing on HG002 chr18–20 alone.
 3. Run pgphaseMojo's gate and its HiFi benchmark on the new pin.

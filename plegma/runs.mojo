@@ -492,22 +492,6 @@ def _read_lengths_from(
         lengths.append(_length_in(found.cigar, found.reference_start, seqs[r], s, e, consensus[s], consensus))
 
 
-def _read_lengths(
-    mut aligner: Aligner,
-    consensus: List[UInt8],
-    s: Int,
-    e: Int,
-    seqs: List[List[UInt8]],
-    reads: List[Int],
-    anchors: List[Int],
-    mut lengths: List[Int],
-    threads: Int = 1,
-) raises:
-    """The length each of `reads` reports for `consensus`'s run `s ..< e` (-1 for none, see `_length_in`)."""
-    var aligned = _align_group_reads(aligner, consensus, seqs, reads, anchors, threads)
-    _read_lengths_from(aligned, consensus, s, e, seqs, reads, lengths)
-
-
 def _best_length(
     model: HomopolymerModel,
     base: Int,

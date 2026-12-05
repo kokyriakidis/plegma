@@ -460,7 +460,6 @@ def align_pinned(
     var anchor_r: List[Int]
     var anchor_q: List[Int]
     var raw_count: Int
-    var used_precomp = False
     if (
         read_id >= 0
         and read_id < len(scratch.precomp_anchors)
@@ -470,7 +469,6 @@ def align_pinned(
         anchor_r = scratch.precomp_anchors[read_id].anchor_r.copy()
         anchor_q = scratch.precomp_anchors[read_id].anchor_q.copy()
         raw_count = scratch.precomp_anchors[read_id].raw_count
-        used_precomp = True
     else:
         if len(scratch.hp_letters) >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
             var trace_limit = Trace()
@@ -495,8 +493,6 @@ def align_pinned(
 
     var trace = Trace()
     if trace.on(PINS):
-        if used_precomp:
-            pass
         trace.line(
             PINS,
             String(

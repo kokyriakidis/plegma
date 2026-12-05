@@ -361,8 +361,6 @@ def _pick_likely_edit(
             best = gains[x]
             best_x = x
     for b in range(len(block_gain)):
-        if block_copy[b] and block_period[b] == 1 and block_gain[b] < run_gain:
-            continue
         if block_gain[b] > best:
             best = block_gain[b]
             best_x = len(gains) + b
