@@ -6,7 +6,7 @@ usage: python3 -I experiments/validate/golden.py <plegma binary> <libplegma.so> 
        diff -r <before> <after>
 
 The inputs are fuzz.py's cases (reads, repeats, anchored local assemblies, lower case, N, reverse strands) and
-diploid read sets for the clustered and phased calls. Each output is one file named for its case and call, so a
+diploid read sets for the clustered and phased calls, each on 1 thread and 4, and the POA with batches of 1 and 4 (outputs equal across threads for one batch size). Each output is one file named for its case and call, so a
 diff names what changed. With a homopolymer model (shasta2's csv) the calls are run with it as well.
 """
 import os
@@ -32,6 +32,9 @@ POA = {
     "P0": ["-P", "0"],
     "P3": ["-P", "3,2"],
     "B": ["-b", "-1"],
+    "t4": ["-t", "4"],
+    "b4": ["--batch", "4"],
+    "t4b4": ["-t", "4", "--batch", "4"],
 }
 REF = {"default": [], "t3": ["-t", "3"], "F": ["-F"]}
 
@@ -101,7 +104,7 @@ def main():
     # A real local assembly (HG00512 HLA-DRB1, ONT reads anchored at both ends, one or the other).
     real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "data", "hg00512_drb1")
     real = os.path.join(real, "reads.fa")
-    real_options = {"default": [], "N": ["-N"], "d2": ["-d", "2"]}
+    real_options = {"default": [], "N": ["-N"], "d2": ["-d", "2"], "t4": ["-t", "4", "--batch", "4"]}
     if model_path:
         real_options["NH"] = ["-N", "-H", model_path]
     for name, opts in real_options.items():
@@ -113,11 +116,12 @@ def main():
     with open(os.path.join(out, "library"), "w") as f:
         for c, (reads, anchors) in enumerate(library_cases):
             for pinned in (False, True):
-                try:
-                    got = plegma.consensus(reads, anchors=anchors, pinned=pinned)
-                except plegma.Error as e:
-                    got = "error " + str(e)
-                f.write("consensus %d pinned=%s %r\n" % (c, pinned, got))
+                for threads, batch in ((1, 1), (4, 1), (1, 4), (4, 4)):
+                    try:
+                        got = plegma.consensus(reads, anchors=anchors, pinned=pinned, threads=threads, batch_size=batch)
+                    except plegma.Error as e:
+                        got = "error " + str(e)
+                    f.write("consensus %d pinned=%s batch=%d threads=%d %r\n" % (c, pinned, batch, threads, got))
                 if model:
                     strands = [i % 2 for i in range(len(reads))]
                     got = plegma.consensus(reads, anchors=anchors, strands=strands, model=model, pinned=pinned)
@@ -126,10 +130,11 @@ def main():
             reads, labels = diploid(rng)
             for m in [None, model] if model else [None]:
                 tag = "H" if m else "-"
-                two = plegma.clustered_consensus(reads, model=m, pinned=False)
-                f.write("clustered %d %s %r %r %r\n" % (c, tag, two.consensus, two.members, two.placements))
-                two = plegma.phased_consensus(reads, labels, model=m, pinned=False)
-                f.write("phased %d %s %r %r %r\n" % (c, tag, two.consensus, two.members, two.placements))
+                for threads in (1, 4):
+                    two = plegma.clustered_consensus(reads, model=m, pinned=False, threads=threads)
+                    f.write("clustered %d %s %d %r %r %r\n" % (c, tag, threads, two.consensus, two.members, two.placements))
+                    two = plegma.phased_consensus(reads, labels, model=m, pinned=False, threads=threads)
+                    f.write("phased %d %s %d %r %r %r\n" % (c, tag, threads, two.consensus, two.members, two.placements))
     print("%d command runs, %d library cases written to %s" % (len(jobs), cases, out))
 
 
