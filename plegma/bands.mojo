@@ -244,151 +244,68 @@ struct _Paths(Movable):
         var n_uniq = len(uniq_first)
         var unpack_workers = thread_count(threads, n_uniq)
         var stride = self.stride
-        if unpack_workers > 1 and n_uniq >= 8 and length >= 128:
-            var w_discord = List[Int32](length=unpack_workers * stride, fill=0)
-            var w_cover = List[Int32](length=unpack_workers * stride, fill=0)
-            var w_stats = List[Int](length=unpack_workers * 7, fill=0)
-            var enter_p = self.enter.unsafe_ptr()
-            var leave_p = self.leave.unsafe_ptr()
-            var ss_p = self.span_start.unsafe_ptr()
-            var se_p = self.span_end.unsafe_ptr()
-            var wd_p = w_discord.unsafe_ptr()
-            var wc_p = w_cover.unsafe_ptr()
-            var ws_p = w_stats.unsafe_ptr()
-            var taken = Atomic[Int64](0)
+        if n_uniq < 8 or length < 128:
+            unpack_workers = 1  # too little to spread; one worker runs on the caller's thread
+        var w_discord = List[Int32](length=unpack_workers * stride, fill=0)
+        var w_cover = List[Int32](length=unpack_workers * stride, fill=0)
+        var w_stats = List[Int](length=unpack_workers * 7, fill=0)
+        var enter_p = self.enter.unsafe_ptr()
+        var leave_p = self.leave.unsafe_ptr()
+        var ss_p = self.span_start.unsafe_ptr()
+        var se_p = self.span_end.unsafe_ptr()
+        var wd_p = w_discord.unsafe_ptr()
+        var wc_p = w_cover.unsafe_ptr()
+        var ws_p = w_stats.unsafe_ptr()
+        var taken = Atomic[Int64](0)
 
-            def unpack_worker(
-                slot: Int,
-            ) {
-                mut taken,
-                imm n_uniq,
-                imm uniq_first,
-                imm uniq_k,
-                imm uniq_weight,
-                imm realigned,
-                imm sequences,
-                imm consensus,
-                imm length,
-                imm stride,
-                imm enter_p,
-                imm leave_p,
-                imm ss_p,
-                imm se_p,
-                imm wd_p,
-                imm wc_p,
-                imm ws_p,
-            }:
-                var dbase = slot * stride
-                var s_total = 0
-                var s_spanned = 0
-                var s_matched = 0
-                var s_substituted = 0
-                var s_inserted = 0
-                var s_deleted = 0
-                var s_copying = 0
-                while True:
-                    var u = Int(taken.fetch_add(1))
-                    if u >= n_uniq:
-                        break
-                    var first = uniq_first[u]
-                    var k = uniq_k[u]
-                    var w = uniq_weight[u]
-                    ref seq = sequences[first]
-                    ref found = realigned.found[first].value()
-                    s_total += w * found.cost
-                    var base = k * stride
-                    var i = found.reference_start
-                    var j = found.query_start
-                    ss_p[unsafe_offset=k] = i
-                    se_p[unsafe_offset=k] = found.reference_end
-                    s_spanned += w * (found.reference_end - found.reference_start)
-                    for b in range(i + 1):
-                        enter_p[unsafe_offset=base + b] = Int32(j)
-                        leave_p[unsafe_offset=base + b] = Int32(j)
-                    var cigar_bytes = found.cigar.as_bytes()
-                    var run_n = 0
-                    for ci in range(len(cigar_bytes)):
-                        var ch = cigar_bytes[ci]
-                        if ch >= 48 and ch <= 57:
-                            run_n = run_n * 10 + Int(ch - 48)
-                            continue
-                        var n = run_n if run_n > 0 else 1
-                        run_n = 0
-                        if ch == 73:  # 'I'
-                            s_inserted += w * n
-                            for _ in range(n):
-                                if (i > 0 and seq[j] == consensus[i - 1]) or (i < length and seq[j] == consensus[i]):
-                                    s_copying += w
-                                wd_p[unsafe_offset=dbase + i] += Int32(w)
-                                j += 1
-                        elif ch == 68:  # 'D'
-                            s_deleted += w * n
-                            for _ in range(n):
-                                leave_p[unsafe_offset=base + i] = Int32(j)
-                                wd_p[unsafe_offset=dbase + i] += Int32(w)
-                                i += 1
-                                enter_p[unsafe_offset=base + i] = Int32(j)
-                        elif ch == 61 or ch == 77:  # '=' or 'M'
-                            s_matched += w * n
-                            for _ in range(n):
-                                leave_p[unsafe_offset=base + i] = Int32(j)
-                                j += 1
-                                i += 1
-                                enter_p[unsafe_offset=base + i] = Int32(j)
-                        elif ch == 88:  # 'X'
-                            s_substituted += w * n
-                            for _ in range(n):
-                                leave_p[unsafe_offset=base + i] = Int32(j)
-                                wd_p[unsafe_offset=dbase + i] += Int32(w)
-                                j += 1
-                                i += 1
-                                enter_p[unsafe_offset=base + i] = Int32(j)
-                    leave_p[unsafe_offset=base + i] = Int32(j)
-                    for b in range(i + 1, stride):
-                        enter_p[unsafe_offset=base + b] = Int32(j)
-                        leave_p[unsafe_offset=base + b] = Int32(j)
-                    for b in range(found.reference_start, i + 1):
-                        wc_p[unsafe_offset=dbase + b] += Int32(w)
-                var sb = slot * 7
-                ws_p[unsafe_offset=sb] = s_total
-                ws_p[unsafe_offset=sb + 1] = s_spanned
-                ws_p[unsafe_offset=sb + 2] = s_matched
-                ws_p[unsafe_offset=sb + 3] = s_substituted
-                ws_p[unsafe_offset=sb + 4] = s_inserted
-                ws_p[unsafe_offset=sb + 5] = s_deleted
-                ws_p[unsafe_offset=sb + 6] = s_copying
-
-            spread(unpack_worker, unpack_workers, unpack_workers)
-            for slot in range(unpack_workers):
-                var dbase = slot * stride
-                for b in range(stride):
-                    self.discord[b] += w_discord[dbase + b]
-                    self.cover[b] += w_cover[dbase + b]
-                var sb = slot * 7
-                self.total += w_stats[sb]
-                self.spanned += w_stats[sb + 1]
-                self.matched += w_stats[sb + 2]
-                self.substituted += w_stats[sb + 3]
-                self.inserted += w_stats[sb + 4]
-                self.deleted += w_stats[sb + 5]
-                self.copying += w_stats[sb + 6]
-        else:
-            for u in range(n_uniq):
+        def unpack_worker(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_uniq,
+            imm uniq_first,
+            imm uniq_k,
+            imm uniq_weight,
+            imm realigned,
+            imm sequences,
+            imm consensus,
+            imm length,
+            imm stride,
+            imm enter_p,
+            imm leave_p,
+            imm ss_p,
+            imm se_p,
+            imm wd_p,
+            imm wc_p,
+            imm ws_p,
+        }:
+            var dbase = slot * stride
+            var s_total = 0
+            var s_spanned = 0
+            var s_matched = 0
+            var s_substituted = 0
+            var s_inserted = 0
+            var s_deleted = 0
+            var s_copying = 0
+            while True:
+                var u = Int(taken.fetch_add(1))
+                if u >= n_uniq:
+                    break
                 var first = uniq_first[u]
                 var k = uniq_k[u]
                 var w = uniq_weight[u]
                 ref seq = sequences[first]
                 ref found = realigned.found[first].value()
-                self.total += w * found.cost
+                s_total += w * found.cost
                 var base = k * stride
                 var i = found.reference_start
                 var j = found.query_start
-                self.span_start[k] = i
-                self.span_end[k] = found.reference_end
-                self.spanned += w * (found.reference_end - found.reference_start)
+                ss_p[unsafe_offset=k] = i
+                se_p[unsafe_offset=k] = found.reference_end
+                s_spanned += w * (found.reference_end - found.reference_start)
                 for b in range(i + 1):
-                    self.enter[base + b] = Int32(j)
-                    self.leave[base + b] = Int32(j)
+                    enter_p[unsafe_offset=base + b] = Int32(j)
+                    leave_p[unsafe_offset=base + b] = Int32(j)
                 var cigar_bytes = found.cigar.as_bytes()
                 var run_n = 0
                 for ci in range(len(cigar_bytes)):
@@ -399,40 +316,63 @@ struct _Paths(Movable):
                     var n = run_n if run_n > 0 else 1
                     run_n = 0
                     if ch == 73:  # 'I'
-                        self.inserted += w * n
+                        s_inserted += w * n
                         for _ in range(n):
                             if (i > 0 and seq[j] == consensus[i - 1]) or (i < length and seq[j] == consensus[i]):
-                                self.copying += w
-                            self.discord[i] += Int32(w)
+                                s_copying += w
+                            wd_p[unsafe_offset=dbase + i] += Int32(w)
                             j += 1
                     elif ch == 68:  # 'D'
-                        self.deleted += w * n
+                        s_deleted += w * n
                         for _ in range(n):
-                            self.leave[base + i] = Int32(j)
-                            self.discord[i] += Int32(w)
+                            leave_p[unsafe_offset=base + i] = Int32(j)
+                            wd_p[unsafe_offset=dbase + i] += Int32(w)
                             i += 1
-                            self.enter[base + i] = Int32(j)
+                            enter_p[unsafe_offset=base + i] = Int32(j)
                     elif ch == 61 or ch == 77:  # '=' or 'M'
-                        self.matched += w * n
+                        s_matched += w * n
                         for _ in range(n):
-                            self.leave[base + i] = Int32(j)
+                            leave_p[unsafe_offset=base + i] = Int32(j)
                             j += 1
                             i += 1
-                            self.enter[base + i] = Int32(j)
+                            enter_p[unsafe_offset=base + i] = Int32(j)
                     elif ch == 88:  # 'X'
-                        self.substituted += w * n
+                        s_substituted += w * n
                         for _ in range(n):
-                            self.leave[base + i] = Int32(j)
-                            self.discord[i] += Int32(w)
+                            leave_p[unsafe_offset=base + i] = Int32(j)
+                            wd_p[unsafe_offset=dbase + i] += Int32(w)
                             j += 1
                             i += 1
-                            self.enter[base + i] = Int32(j)
-                self.leave[base + i] = Int32(j)
+                            enter_p[unsafe_offset=base + i] = Int32(j)
+                leave_p[unsafe_offset=base + i] = Int32(j)
                 for b in range(i + 1, stride):
-                    self.enter[base + b] = Int32(j)
-                    self.leave[base + b] = Int32(j)
-                for b in range(self.span_start[k], i + 1):
-                    self.cover[b] += Int32(w)
+                    enter_p[unsafe_offset=base + b] = Int32(j)
+                    leave_p[unsafe_offset=base + b] = Int32(j)
+                for b in range(found.reference_start, i + 1):
+                    wc_p[unsafe_offset=dbase + b] += Int32(w)
+            var sb = slot * 7
+            ws_p[unsafe_offset=sb] = s_total
+            ws_p[unsafe_offset=sb + 1] = s_spanned
+            ws_p[unsafe_offset=sb + 2] = s_matched
+            ws_p[unsafe_offset=sb + 3] = s_substituted
+            ws_p[unsafe_offset=sb + 4] = s_inserted
+            ws_p[unsafe_offset=sb + 5] = s_deleted
+            ws_p[unsafe_offset=sb + 6] = s_copying
+
+        spread(unpack_worker, unpack_workers, unpack_workers)
+        for slot in range(unpack_workers):
+            var dbase = slot * stride
+            for b in range(stride):
+                self.discord[b] += w_discord[dbase + b]
+                self.cover[b] += w_cover[dbase + b]
+            var sb = slot * 7
+            self.total += w_stats[sb]
+            self.spanned += w_stats[sb + 1]
+            self.matched += w_stats[sb + 2]
+            self.substituted += w_stats[sb + 3]
+            self.inserted += w_stats[sb + 4]
+            self.deleted += w_stats[sb + 5]
+            self.copying += w_stats[sb + 6]
 
         # Copy unpacked rows to any duplicate members sharing the same alignment.
         if n_uniq < count:
@@ -559,25 +499,10 @@ struct PolishScratch(Movable):
     """Reusable workspace buffers for `polish`, `_lengthen_ties`, `_likely`, and `_runs` across calls."""
 
     var paths: _Paths
-    var bands: _Bands
-    var backward: List[Int32]
-    var forward: List[Int32]
-    var copied: List[Int32]
-    var ahead: List[Int32]
     var gains: List[Int32]
     var site: List[Bool]
     var periods: List[Int]
-    var block_at: List[Int]
-    var block_period: List[Int]
-    var block_copy: List[Bool]
     var block_gain: List[Int32]
-    var likely_forward: List[Float64]
-    var likely_slotted: List[Float64]
-    var likely_backward: List[Float64]
-    var likely_forward_scale: List[Float64]
-    var likely_backward_scale: List[Float64]
-    var likely_copied: List[Float64]
-    var likely_ahead: List[Float64]
     var likely_gains: List[Float64]
     var likely_block_gain: List[Float64]
     var lengths: List[Int]
@@ -588,25 +513,10 @@ struct PolishScratch(Movable):
 
     def __init__(out self):
         self.paths = _Paths()
-        self.bands = _Bands()
-        self.backward = List[Int32]()
-        self.forward = List[Int32]()
-        self.copied = List[Int32]()
-        self.ahead = List[Int32]()
         self.gains = List[Int32]()
         self.site = List[Bool]()
         self.periods = List[Int]()
-        self.block_at = List[Int]()
-        self.block_period = List[Int]()
-        self.block_copy = List[Bool]()
         self.block_gain = List[Int32]()
-        self.likely_forward = List[Float64]()
-        self.likely_slotted = List[Float64]()
-        self.likely_backward = List[Float64]()
-        self.likely_forward_scale = List[Float64]()
-        self.likely_backward_scale = List[Float64]()
-        self.likely_copied = List[Float64]()
-        self.likely_ahead = List[Float64]()
         self.likely_gains = List[Float64]()
         self.likely_block_gain = List[Float64]()
         self.lengths = List[Int]()

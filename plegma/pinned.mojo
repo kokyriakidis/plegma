@@ -318,6 +318,35 @@ def prefetch_pin_anchors(
     spread(seed_worker, workers, workers)
 
 
+def _align_window(
+    graph: Graph,
+    topology: Topology,
+    left: Int,
+    right: Int,
+    letters: Span[UInt8, _],
+    free_start: Bool,
+    free_end: Bool,
+    scoring: Scoring,
+    window_b: Int,
+    mut marks: List[UInt8],
+    mut touched: List[Int],
+    mut stack: List[Int],
+    mut keys: List[Int],
+    mut workspace: Workspace,
+    mut row_of: List[Int],
+) raises -> GraphAlignment:
+    """A window's `letters` aligned in the kernel to the nodes between `left` and `right` (path nodes, or `SOURCE`,
+    `SINK`): `SUFFIX` where its start is free (a read fixed at its right anchor, before its first pin), `PREFIX` where
+    its end is, else `GLOBAL`. With no node between the two, its letters are inserted, scoring the gap unless an end
+    is free."""
+    var nodes = _window_nodes_into(graph, topology.rank, topology.order, left, right, marks, touched, stack, keys)
+    if len(nodes) == 0:
+        var score = 0 if free_start or free_end else -Int(scoring.gap(len(letters)))
+        return GraphAlignment(List[Int](length=len(letters), fill=-1), score, 0, 0)
+    var mode = SUFFIX if free_start else (PREFIX if free_end else GLOBAL)
+    return workspace.align(graph, topology, nodes, left, right, letters, scoring, row_of, mode, window_b, 0.0)
+
+
 def _align_windows_serial(
     graph: Graph,
     topology: Topology,
@@ -348,29 +377,28 @@ def _align_windows_serial(
         var r1 = anchor_r[m] if m < len(anchor_r) else path_len
         var q1 = anchor_q[m] if m < len(anchor_r) else len(query)
         if q1 - q0 > 1:
-            var left = hp_path[r0] if r0 >= 0 else SOURCE
-            var right = hp_path[r1] if r1 < path_len else SINK
-            var nodes = _window_nodes_into(
-                graph, topology.rank, topology.order, left, right, marks, touched, stack, keys
+            var got = _align_window(
+                graph,
+                topology,
+                hp_path[r0] if r0 >= 0 else SOURCE,
+                hp_path[r1] if r1 < path_len else SINK,
+                Span(query)[q0 + 1 : q1],
+                mode == SUFFIX and r0 < 0,
+                mode == PREFIX and r1 >= path_len,
+                scoring,
+                window_b,
+                marks,
+                touched,
+                stack,
+                keys,
+                workspace,
+                row_of,
             )
-            if len(nodes) == 0:
-                if not ((mode == SUFFIX and r0 < 0) or (mode == PREFIX and r1 >= path_len)):
-                    score -= Int(scoring.gap(q1 - q0 - 1))
-            else:
-                var window = Span(query)[q0 + 1 : q1]
-                var window_mode = GLOBAL
-                if mode == SUFFIX and r0 < 0:
-                    window_mode = SUFFIX
-                elif mode == PREFIX and r1 >= path_len:
-                    window_mode = PREFIX
-                var got = workspace.align(
-                    graph, topology, nodes, left, right, window, scoring, row_of, window_mode, window_b, 0.0
-                )
-                for j in range(len(got.nodes)):
-                    aligned[q0 + 1 + j] = got.nodes[j]
-                score += got.score
-                cells += got.cells
-                peak = max(peak, got.peak_bytes)
+            for j in range(len(got.nodes)):
+                aligned[q0 + 1 + j] = got.nodes[j]
+            score += got.score
+            cells += got.cells
+            peak = max(peak, got.peak_bytes)
         elif q1 == q0 + 1 and r1 > r0 + 1:
             var free = (r0 < 0 and mode == SUFFIX) or (r1 >= path_len and mode == PREFIX)
             var joined = r0 >= 0 and r1 < path_len and graph.edge(hp_path[r0], hp_path[r1]) >= 0
@@ -600,24 +628,23 @@ def align_pinned(
                 var wq0 = anchor_q[m - 1] if m > 0 else -1
                 var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
                 var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
-                var left = path_p[unsafe_offset=wr0] if wr0 >= 0 else SOURCE
-                var right = path_p[unsafe_offset=wr1] if wr1 < path_len else SINK
-                var nodes = _window_nodes_into(
-                    graph, topology.rank, topology.order, left, right, w.marks, w.touched, w.stack, w.keys
-                )
-                if len(nodes) == 0:
-                    if not ((mode == SUFFIX and wr0 < 0) or (mode == PREFIX and wr1 >= path_len)):
-                        scores_p[unsafe_offset=m] = -Int(scoring.gap(wq1 - wq0 - 1))
-                    continue
-                var window = Span(query)[wq0 + 1 : wq1]
-                var window_mode = GLOBAL
-                if mode == SUFFIX and wr0 < 0:
-                    window_mode = SUFFIX
-                elif mode == PREFIX and wr1 >= path_len:
-                    window_mode = PREFIX
                 try:
-                    var got = w.workspace.align(
-                        graph, topology, nodes, left, right, window, scoring, w.row_of, window_mode, window_b, 0.0
+                    var got = _align_window(
+                        graph,
+                        topology,
+                        path_p[unsafe_offset=wr0] if wr0 >= 0 else SOURCE,
+                        path_p[unsafe_offset=wr1] if wr1 < path_len else SINK,
+                        Span(query)[wq0 + 1 : wq1],
+                        mode == SUFFIX and wr0 < 0,
+                        mode == PREFIX and wr1 >= path_len,
+                        scoring,
+                        window_b,
+                        w.marks,
+                        w.touched,
+                        w.stack,
+                        w.keys,
+                        w.workspace,
+                        w.row_of,
                     )
                     for j in range(len(got.nodes)):
                         aligned_p[unsafe_offset=wq0 + 1 + j] = got.nodes[j]
@@ -636,17 +663,22 @@ def align_pinned(
                 var wq0 = anchor_q[m - 1] if m > 0 else -1
                 var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
                 var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
-                var left = scratch.hp_path[wr0] if wr0 >= 0 else SOURCE
-                var right = scratch.hp_path[wr1] if wr1 < path_len else SINK
-                var nodes = window_nodes(graph, topology.rank, topology.order, left, right, scratch)
-                var window = Span(query)[wq0 + 1 : wq1]
-                var window_mode = GLOBAL
-                if mode == SUFFIX and wr0 < 0:
-                    window_mode = SUFFIX
-                elif mode == PREFIX and wr1 >= path_len:
-                    window_mode = PREFIX
-                var got = workspace.align(
-                    graph, topology, nodes, left, right, window, scoring, row_of, window_mode, window_b, 0.0
+                var got = _align_window(
+                    graph,
+                    topology,
+                    scratch.hp_path[wr0] if wr0 >= 0 else SOURCE,
+                    scratch.hp_path[wr1] if wr1 < path_len else SINK,
+                    Span(query)[wq0 + 1 : wq1],
+                    mode == SUFFIX and wr0 < 0,
+                    mode == PREFIX and wr1 >= path_len,
+                    scoring,
+                    window_b,
+                    scratch.marks,
+                    scratch.touched,
+                    scratch.stack,
+                    scratch.keys,
+                    workspace,
+                    row_of,
                 )
                 for j in range(len(got.nodes)):
                     aligned[wq0 + 1 + j] = got.nodes[j]
@@ -664,25 +696,26 @@ def align_pinned(
         var wq0 = anchor_q[m - 1] if m > 0 else -1
         var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
         var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
-        var left = scratch.hp_path[wr0] if wr0 >= 0 else SOURCE
-        var right = scratch.hp_path[wr1] if wr1 < path_len else SINK
-        var nodes = window_nodes(graph, topology.rank, topology.order, left, right, scratch)
-        if len(nodes) == 0:
-            if not ((mode == SUFFIX and wr0 < 0) or (mode == PREFIX and wr1 >= path_len)):
-                score -= Int(scoring.gap(wq1 - wq0 - 1))
-        else:
-            var window = Span(query)[wq0 + 1 : wq1]
-            var window_mode = GLOBAL
-            if mode == SUFFIX and wr0 < 0:
-                window_mode = SUFFIX
-            elif mode == PREFIX and wr1 >= path_len:
-                window_mode = PREFIX
-            var got = workspace.align(
-                graph, topology, nodes, left, right, window, scoring, row_of, window_mode, window_b, 0.0
-            )
-            for j in range(len(got.nodes)):
-                aligned[wq0 + 1 + j] = got.nodes[j]
-            score += got.score
-            cells += got.cells
-            peak = max(peak, got.peak_bytes)
+        var got = _align_window(
+            graph,
+            topology,
+            scratch.hp_path[wr0] if wr0 >= 0 else SOURCE,
+            scratch.hp_path[wr1] if wr1 < path_len else SINK,
+            Span(query)[wq0 + 1 : wq1],
+            mode == SUFFIX and wr0 < 0,
+            mode == PREFIX and wr1 >= path_len,
+            scoring,
+            window_b,
+            scratch.marks,
+            scratch.touched,
+            scratch.stack,
+            scratch.keys,
+            workspace,
+            row_of,
+        )
+        for j in range(len(got.nodes)):
+            aligned[wq0 + 1 + j] = got.nodes[j]
+        score += got.score
+        cells += got.cells
+        peak = max(peak, got.peak_bytes)
     return GraphAlignment(aligned^, score, cells, peak)

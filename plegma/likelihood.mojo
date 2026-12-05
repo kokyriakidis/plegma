@@ -410,20 +410,9 @@ def _likely(
     if count == 0 or rounds <= 0 or len(current) == 0:
         return current^
     ref paths = scratch.paths
-    ref bands = scratch.bands
-    ref forward = scratch.likely_forward
-    ref slotted = scratch.likely_slotted
-    ref backward = scratch.likely_backward
-    ref forward_scale = scratch.likely_forward_scale
-    ref backward_scale = scratch.likely_backward_scale
-    ref copied = scratch.likely_copied
-    ref ahead = scratch.likely_ahead
     ref gains = scratch.likely_gains
     ref site = scratch.site
     ref periods = scratch.periods
-    ref block_at = scratch.block_at
-    ref block_period = scratch.block_period
-    ref block_copy = scratch.block_copy
     ref block_gain = scratch.likely_block_gain
     var dirty = List[Bool](length=len(current) + 1, fill=True)
     var before = List[UInt8]()
@@ -482,177 +471,7 @@ def _likely(
         var edit_end = List[Int]()
         var edit_text = List[List[UInt8]]()
         var n_active = len(active)
-        if threads > 1 and n_active >= 2 * threads:
-            # Plenty of active segments: segment-level dispatch with per-segment unique-read deduplication.
-            var seg_workers = thread_count(threads, n_active)
-            while len(scratch.likely_workers) < seg_workers:
-                scratch.likely_workers.append(_LikelyWorker())
-            var seg_order = List[UInt64](capacity=n_active)
-            for idx in range(n_active):
-                var g = active[idx]
-                seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
-            sort(seg_order)
-            seg_order.reverse()
-            var seg_edits = List[_LikelyEdit](length=n_active, fill=_LikelyEdit())
-            var seg_edits_p = seg_edits.unsafe_ptr()
-            var pool = Span(scratch.likely_workers)
-            var taken = Atomic[Int64](0)
-
-            def score_segments(
-                slot: Int,
-            ) {
-                mut taken,
-                imm seg_order,
-                imm active,
-                imm bounds,
-                imm length,
-                imm site,
-                imm current,
-                imm paths,
-                imm sequences,
-                imm members,
-                imm count,
-                imm uniq_k,
-                imm member_to_uniq,
-                imm u_count,
-                imm rates,
-                imm run_gain,
-                imm pool,
-                imm seg_edits_p,
-            }:
-                ref w = pool.unsafe_ptr()[unsafe_offset=slot]
-                while True:
-                    var pos = Int(taken.fetch_add(1))
-                    if pos >= len(seg_order):
-                        return
-                    var idx = Int(seg_order[pos] & 0xFFFFFFFF)
-                    var g = active[idx]
-                    var s = bounds[g]
-                    var e = bounds[g + 1]
-                    var top = e + 1 if e == length else e
-                    var n_gains = (top - s) * SLOTS
-                    w.gains.resize(n_gains, 0.0)
-                    for x in range(n_gains):
-                        w.gains[x] = 0.0
-                    w.block_at.clear()
-                    w.block_period.clear()
-                    w.block_copy.clear()
-                    for i in range(s, top):
-                        if site[i]:
-                            _periods(current, i, s, w.periods)
-                            for p in w.periods:
-                                for copy in range(2):
-                                    w.block_at.append(i)
-                                    w.block_period.append(p)
-                                    w.block_copy.append(copy == 1)
-                    var n_blocks = len(w.block_at)
-                    w.block_gain.resize(n_blocks, 0.0)
-                    for b in range(n_blocks):
-                        w.block_gain[b] = 0.0
-                    if u_count < count:
-                        var active_cols = List[Int]()
-                        for c in range(e - s + 1):
-                            if s + c < top and site[s + c]:
-                                active_cols.append(c)
-                        var gstride = len(active_cols) * SLOTS
-                        var u_gains = List[Float64](length=u_count * gstride, fill=0.0)
-                        var u_blocks = List[Float64](length=u_count * n_blocks, fill=0.0)
-                        for u in range(u_count):
-                            for a_i in range(len(active_cols)):
-                                var row = active_cols[a_i] * SLOTS
-                                for si in range(SLOTS):
-                                    w.gains[row + si] = 0.0
-                            for b in range(n_blocks):
-                                w.block_gain[b] = 0.0
-                            _score_likely_read(
-                                paths,
-                                sequences,
-                                members,
-                                current,
-                                s,
-                                e,
-                                top,
-                                length,
-                                site,
-                                w.block_at,
-                                w.block_period,
-                                w.block_copy,
-                                rates,
-                                uniq_k[u],
-                                w.bands,
-                                w.forward,
-                                w.slotted,
-                                w.backward,
-                                w.forward_scale,
-                                w.backward_scale,
-                                w.copied,
-                                w.ahead,
-                                w.gains,
-                                w.block_gain,
-                            )
-                            var gb = u * gstride
-                            for a_i in range(len(active_cols)):
-                                var row = active_cols[a_i] * SLOTS
-                                for si in range(SLOTS):
-                                    u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
-                            var bb = u * n_blocks
-                            for b in range(n_blocks):
-                                u_blocks[bb + b] = w.block_gain[b]
-                        for a_i in range(len(active_cols)):
-                            var row = active_cols[a_i] * SLOTS
-                            for si in range(SLOTS):
-                                w.gains[row + si] = 0.0
-                        for b in range(n_blocks):
-                            w.block_gain[b] = 0.0
-                        for k in range(count):
-                            var u = member_to_uniq[k]
-                            var gb = u * gstride
-                            for a_i in range(len(active_cols)):
-                                var row = active_cols[a_i] * SLOTS
-                                for si in range(SLOTS):
-                                    w.gains[row + si] += u_gains[gb + a_i * SLOTS + si]
-                            var bb = u * n_blocks
-                            for b in range(n_blocks):
-                                w.block_gain[b] += u_blocks[bb + b]
-                    else:
-                        for k in range(count):
-                            _score_likely_read(
-                                paths,
-                                sequences,
-                                members,
-                                current,
-                                s,
-                                e,
-                                top,
-                                length,
-                                site,
-                                w.block_at,
-                                w.block_period,
-                                w.block_copy,
-                                rates,
-                                k,
-                                w.bands,
-                                w.forward,
-                                w.slotted,
-                                w.backward,
-                                w.forward_scale,
-                                w.backward_scale,
-                                w.copied,
-                                w.ahead,
-                                w.gains,
-                                w.block_gain,
-                            )
-                    seg_edits_p[unsafe_offset=idx] = _pick_likely_edit(
-                        current, s, length, run_gain, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
-                    )
-
-            spread(score_segments, seg_workers, seg_workers)
-            for idx in range(n_active):
-                if seg_edits[idx].has_edit:
-                    edit_start.append(seg_edits[idx].start)
-                    edit_end.append(seg_edits[idx].end)
-                    edit_text.append(seg_edits[idx].text.copy())
-        elif threads > 1 and n_active >= 1 and n_active * u_count >= 4:
+        if threads > 1 and n_active >= 1 and n_active < 2 * threads and n_active * u_count >= 4:
             # Flatten `(active_seg, unique_read)` across all workers so 1..2*threads-1 active segments (including long
             # repeat stragglers) saturate every core. Each segment reduces in exact `0..count-1` member order (bit-exact).
             var total_tasks = n_active * u_count
@@ -847,130 +666,176 @@ def _likely(
                     edit_start.append(chosen.start)
                     edit_end.append(chosen.end)
                     edit_text.append(chosen.text.copy())
-        else:
-            for g in active:
-                var s = bounds[g]
-                var e = bounds[g + 1]
-                var top = e + 1 if e == length else e
-                var n_gains = (top - s) * SLOTS
-                gains.resize(n_gains, 0.0)
-                for x in range(n_gains):
-                    gains[x] = 0.0
-                block_at.clear()
-                block_period.clear()
-                block_copy.clear()
-                for i in range(s, top):
-                    if site[i]:
-                        _periods(current, i, s, periods)
-                        for p in periods:
-                            for copy in range(2):
-                                block_at.append(i)
-                                block_period.append(p)
-                                block_copy.append(copy == 1)
-                var n_blocks = len(block_at)
-                block_gain.resize(n_blocks, 0.0)
-                for b in range(n_blocks):
-                    block_gain[b] = 0.0
-                if u_count < count:
-                    var active_cols = List[Int]()
-                    for c in range(e - s + 1):
-                        if s + c < top and site[s + c]:
-                            active_cols.append(c)
-                    var gstride = len(active_cols) * SLOTS
-                    var u_gains = List[Float64](length=u_count * gstride, fill=0.0)
-                    var u_blocks = List[Float64](length=u_count * n_blocks, fill=0.0)
-                    for u in range(u_count):
-                        for a_i in range(len(active_cols)):
-                            var row = active_cols[a_i] * SLOTS
-                            for si in range(SLOTS):
-                                gains[row + si] = 0.0
-                        for b in range(n_blocks):
-                            block_gain[b] = 0.0
-                        _score_likely_read(
-                            paths,
-                            sequences,
-                            members,
-                            current,
-                            s,
-                            e,
-                            top,
-                            length,
-                            site,
-                            block_at,
-                            block_period,
-                            block_copy,
-                            rates,
-                            uniq_k[u],
-                            bands,
-                            forward,
-                            slotted,
-                            backward,
-                            forward_scale,
-                            backward_scale,
-                            copied,
-                            ahead,
-                            gains,
-                            block_gain,
-                        )
-                        var gb = u * gstride
-                        for a_i in range(len(active_cols)):
-                            var row = active_cols[a_i] * SLOTS
-                            for si in range(SLOTS):
-                                u_gains[gb + a_i * SLOTS + si] = gains[row + si]
-                        var bb = u * n_blocks
-                        for b in range(n_blocks):
-                            u_blocks[bb + b] = block_gain[b]
-                    for a_i in range(len(active_cols)):
-                        var row = active_cols[a_i] * SLOTS
-                        for si in range(SLOTS):
-                            gains[row + si] = 0.0
+        elif n_active > 0:
+            # Segment by segment, each on one worker (one worker: the caller's thread), identical reads scored once.
+            var seg_workers = thread_count(threads, n_active)
+            while len(scratch.likely_workers) < seg_workers:
+                scratch.likely_workers.append(_LikelyWorker())
+            var seg_order = List[UInt64](capacity=n_active)
+            for idx in range(n_active):
+                var g = active[idx]
+                seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
+            sort(seg_order)
+            seg_order.reverse()
+            var seg_edits = List[_LikelyEdit](length=n_active, fill=_LikelyEdit())
+            var seg_edits_p = seg_edits.unsafe_ptr()
+            var pool = Span(scratch.likely_workers)
+            var taken = Atomic[Int64](0)
+
+            def score_segments(
+                slot: Int,
+            ) {
+                mut taken,
+                imm seg_order,
+                imm active,
+                imm bounds,
+                imm length,
+                imm site,
+                imm current,
+                imm paths,
+                imm sequences,
+                imm members,
+                imm count,
+                imm uniq_k,
+                imm member_to_uniq,
+                imm u_count,
+                imm rates,
+                imm run_gain,
+                imm pool,
+                imm seg_edits_p,
+            }:
+                ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+                while True:
+                    var pos = Int(taken.fetch_add(1))
+                    if pos >= len(seg_order):
+                        return
+                    var idx = Int(seg_order[pos] & 0xFFFFFFFF)
+                    var g = active[idx]
+                    var s = bounds[g]
+                    var e = bounds[g + 1]
+                    var top = e + 1 if e == length else e
+                    var n_gains = (top - s) * SLOTS
+                    w.gains.resize(n_gains, 0.0)
+                    for x in range(n_gains):
+                        w.gains[x] = 0.0
+                    w.block_at.clear()
+                    w.block_period.clear()
+                    w.block_copy.clear()
+                    for i in range(s, top):
+                        if site[i]:
+                            _periods(current, i, s, w.periods)
+                            for p in w.periods:
+                                for copy in range(2):
+                                    w.block_at.append(i)
+                                    w.block_period.append(p)
+                                    w.block_copy.append(copy == 1)
+                    var n_blocks = len(w.block_at)
+                    w.block_gain.resize(n_blocks, 0.0)
                     for b in range(n_blocks):
-                        block_gain[b] = 0.0
-                    for k in range(count):
-                        var u = member_to_uniq[k]
-                        var gb = u * gstride
+                        w.block_gain[b] = 0.0
+                    if u_count < count:
+                        var active_cols = List[Int]()
+                        for c in range(e - s + 1):
+                            if s + c < top and site[s + c]:
+                                active_cols.append(c)
+                        var gstride = len(active_cols) * SLOTS
+                        var u_gains = List[Float64](length=u_count * gstride, fill=0.0)
+                        var u_blocks = List[Float64](length=u_count * n_blocks, fill=0.0)
+                        for u in range(u_count):
+                            for a_i in range(len(active_cols)):
+                                var row = active_cols[a_i] * SLOTS
+                                for si in range(SLOTS):
+                                    w.gains[row + si] = 0.0
+                            for b in range(n_blocks):
+                                w.block_gain[b] = 0.0
+                            _score_likely_read(
+                                paths,
+                                sequences,
+                                members,
+                                current,
+                                s,
+                                e,
+                                top,
+                                length,
+                                site,
+                                w.block_at,
+                                w.block_period,
+                                w.block_copy,
+                                rates,
+                                uniq_k[u],
+                                w.bands,
+                                w.forward,
+                                w.slotted,
+                                w.backward,
+                                w.forward_scale,
+                                w.backward_scale,
+                                w.copied,
+                                w.ahead,
+                                w.gains,
+                                w.block_gain,
+                            )
+                            var gb = u * gstride
+                            for a_i in range(len(active_cols)):
+                                var row = active_cols[a_i] * SLOTS
+                                for si in range(SLOTS):
+                                    u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
+                            var bb = u * n_blocks
+                            for b in range(n_blocks):
+                                u_blocks[bb + b] = w.block_gain[b]
                         for a_i in range(len(active_cols)):
                             var row = active_cols[a_i] * SLOTS
                             for si in range(SLOTS):
-                                gains[row + si] += u_gains[gb + a_i * SLOTS + si]
-                        var bb = u * n_blocks
+                                w.gains[row + si] = 0.0
                         for b in range(n_blocks):
-                            block_gain[b] += u_blocks[bb + b]
-                else:
-                    for k in range(count):
-                        _score_likely_read(
-                            paths,
-                            sequences,
-                            members,
-                            current,
-                            s,
-                            e,
-                            top,
-                            length,
-                            site,
-                            block_at,
-                            block_period,
-                            block_copy,
-                            rates,
-                            k,
-                            bands,
-                            forward,
-                            slotted,
-                            backward,
-                            forward_scale,
-                            backward_scale,
-                            copied,
-                            ahead,
-                            gains,
-                            block_gain,
-                        )
-                var chosen = _pick_likely_edit(
-                    current, s, length, run_gain, gains, block_at, block_period, block_copy, block_gain
-                )
-                if chosen.has_edit:
-                    edit_start.append(chosen.start)
-                    edit_end.append(chosen.end)
-                    edit_text.append(chosen.text.copy())
+                            w.block_gain[b] = 0.0
+                        for k in range(count):
+                            var u = member_to_uniq[k]
+                            var gb = u * gstride
+                            for a_i in range(len(active_cols)):
+                                var row = active_cols[a_i] * SLOTS
+                                for si in range(SLOTS):
+                                    w.gains[row + si] += u_gains[gb + a_i * SLOTS + si]
+                            var bb = u * n_blocks
+                            for b in range(n_blocks):
+                                w.block_gain[b] += u_blocks[bb + b]
+                    else:
+                        for k in range(count):
+                            _score_likely_read(
+                                paths,
+                                sequences,
+                                members,
+                                current,
+                                s,
+                                e,
+                                top,
+                                length,
+                                site,
+                                w.block_at,
+                                w.block_period,
+                                w.block_copy,
+                                rates,
+                                k,
+                                w.bands,
+                                w.forward,
+                                w.slotted,
+                                w.backward,
+                                w.forward_scale,
+                                w.backward_scale,
+                                w.copied,
+                                w.ahead,
+                                w.gains,
+                                w.block_gain,
+                            )
+                    seg_edits_p[unsafe_offset=idx] = _pick_likely_edit(
+                        current, s, length, run_gain, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
+                    )
+
+            spread(score_segments, seg_workers, seg_workers)
+            for idx in range(n_active):
+                if seg_edits[idx].has_edit:
+                    edit_start.append(seg_edits[idx].start)
+                    edit_end.append(seg_edits[idx].end)
+                    edit_text.append(seg_edits[idx].text.copy())
 
         if len(edit_start) == 0:
             break

@@ -387,17 +387,9 @@ def polish_with_scratch(
         for r in members:
             if not outlier[realigned.same_as[r]]:
                 voters.append(r)
-    ref bands = scratch.bands
-    ref backward = scratch.backward
-    ref forward = scratch.forward
-    ref copied = scratch.copied
-    ref ahead = scratch.ahead
     ref gains = scratch.gains
     ref site = scratch.site
     ref periods = scratch.periods
-    ref block_at = scratch.block_at
-    ref block_period = scratch.block_period
-    ref block_copy = scratch.block_copy
     ref block_gain = scratch.block_gain
     var dirty = List[Bool](length=len(current) + 1, fill=True)
     var previous = List[UInt8]()
@@ -455,106 +447,7 @@ def polish_with_scratch(
         var edit_end = List[Int]()
         var edit_text = List[List[UInt8]]()
         var n_active = len(active)
-        if threads > 1 and n_active >= 2 * threads:
-            # Plenty of independent segments to saturate all cores without cross-worker reduction.
-            var seg_workers = thread_count(threads, n_active)
-            while len(scratch.edit_workers) < seg_workers:
-                scratch.edit_workers.append(_EditWorker())
-            var seg_order = List[UInt64](capacity=n_active)
-            for idx in range(n_active):
-                var g = active[idx]
-                seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
-            sort(seg_order)
-            seg_order.reverse()
-            var seg_edits = List[_SegmentEdits](length=n_active, fill=_SegmentEdits())
-            var seg_edits_p = seg_edits.unsafe_ptr()
-            var pool = Span(scratch.edit_workers)
-            var taken = Atomic[Int64](0)
-
-            def score_edit_segments(
-                slot: Int,
-            ) {
-                mut taken,
-                imm seg_order,
-                imm active,
-                imm bounds,
-                imm length,
-                imm site,
-                imm current,
-                imm paths,
-                imm sequences,
-                imm unique,
-                imm weight,
-                imm count,
-                imm one_each,
-                imm mask,
-                imm pool,
-                imm seg_edits_p,
-            }:
-                ref w = pool.unsafe_ptr()[unsafe_offset=slot]
-                while True:
-                    var pos = Int(taken.fetch_add(1))
-                    if pos >= len(seg_order):
-                        return
-                    var idx = Int(seg_order[pos] & 0xFFFFFFFF)
-                    var g = active[idx]
-                    var s = bounds[g]
-                    var e = bounds[g + 1]
-                    var top = e + 1 if e == length else e
-                    w.gains.resize((top - s) * SLOTS, 0)
-                    for x in range(len(w.gains)):
-                        w.gains[x] = 0
-                    w.block_at.clear()
-                    w.block_period.clear()
-                    w.block_copy.clear()
-                    for i in range(s, top):
-                        if site[i]:
-                            _periods(current, i, s, w.periods)
-                            for p in w.periods:
-                                for copy in range(2):
-                                    w.block_at.append(i)
-                                    w.block_period.append(p)
-                                    w.block_copy.append(copy == 1)
-                    w.block_gain.resize(len(w.block_at), 0)
-                    for b in range(len(w.block_gain)):
-                        w.block_gain[b] = 0
-                    for k in range(count):
-                        _score_edit_read(
-                            paths,
-                            sequences,
-                            unique,
-                            weight,
-                            current,
-                            s,
-                            e,
-                            top,
-                            length,
-                            site,
-                            w.block_at,
-                            w.block_period,
-                            w.block_copy,
-                            k,
-                            w.bands,
-                            w.forward,
-                            w.backward,
-                            w.copied,
-                            w.ahead,
-                            w.gains,
-                            w.block_gain,
-                        )
-                    var alone = one_each or mask.covers(s, e)
-                    seg_edits_p[unsafe_offset=idx] = _pick_segment_edits(
-                        current, s, alone, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
-                    )
-
-            spread(score_edit_segments, seg_workers, seg_workers)
-            for idx in range(n_active):
-                ref se = seg_edits[idx]
-                for t in range(len(se.starts)):
-                    edit_start.append(se.starts[t])
-                    edit_end.append(se.ends[t])
-                    edit_text.append(se.texts[t].copy())
-        elif threads > 1 and n_active >= 1 and n_active * count >= 4:
+        if threads > 1 and n_active >= 1 and n_active < 2 * threads and n_active * count >= 4:
             # Flatten `(active_seg, read_k)` across all workers so 1..2*threads-1 active segments (including long
             # tandem-repeat stragglers) saturate every core. Exact Int32 reduction is 100% bit-exact.
             var total_tasks = n_active * count
@@ -708,54 +601,101 @@ def polish_with_scratch(
                     edit_start.append(se.starts[t])
                     edit_end.append(se.ends[t])
                     edit_text.append(se.texts[t].copy())
-        else:
-            for g in active:
-                var s = bounds[g]
-                var e = bounds[g + 1]
-                var top = e + 1 if e == length else e
-                gains.resize((top - s) * SLOTS, 0)
-                for x in range(len(gains)):
-                    gains[x] = 0
-                block_at.clear()
-                block_period.clear()
-                block_copy.clear()
-                for i in range(s, top):
-                    if site[i]:
-                        _periods(current, i, s, periods)
-                        for p in periods:
-                            for copy in range(2):
-                                block_at.append(i)
-                                block_period.append(p)
-                                block_copy.append(copy == 1)
-                block_gain.resize(len(block_at), 0)
-                for b in range(len(block_gain)):
-                    block_gain[b] = 0
-                for k in range(count):
-                    _score_edit_read(
-                        paths,
-                        sequences,
-                        unique,
-                        weight,
-                        current,
-                        s,
-                        e,
-                        top,
-                        length,
-                        site,
-                        block_at,
-                        block_period,
-                        block_copy,
-                        k,
-                        bands,
-                        forward,
-                        backward,
-                        copied,
-                        ahead,
-                        gains,
-                        block_gain,
+        elif n_active > 0:
+            # Segment by segment, each on one worker (one worker: the caller's thread).
+            var seg_workers = thread_count(threads, n_active)
+            while len(scratch.edit_workers) < seg_workers:
+                scratch.edit_workers.append(_EditWorker())
+            var seg_order = List[UInt64](capacity=n_active)
+            for idx in range(n_active):
+                var g = active[idx]
+                seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
+            sort(seg_order)
+            seg_order.reverse()
+            var seg_edits = List[_SegmentEdits](length=n_active, fill=_SegmentEdits())
+            var seg_edits_p = seg_edits.unsafe_ptr()
+            var pool = Span(scratch.edit_workers)
+            var taken = Atomic[Int64](0)
+
+            def score_edit_segments(
+                slot: Int,
+            ) {
+                mut taken,
+                imm seg_order,
+                imm active,
+                imm bounds,
+                imm length,
+                imm site,
+                imm current,
+                imm paths,
+                imm sequences,
+                imm unique,
+                imm weight,
+                imm count,
+                imm one_each,
+                imm mask,
+                imm pool,
+                imm seg_edits_p,
+            }:
+                ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+                while True:
+                    var pos = Int(taken.fetch_add(1))
+                    if pos >= len(seg_order):
+                        return
+                    var idx = Int(seg_order[pos] & 0xFFFFFFFF)
+                    var g = active[idx]
+                    var s = bounds[g]
+                    var e = bounds[g + 1]
+                    var top = e + 1 if e == length else e
+                    w.gains.resize((top - s) * SLOTS, 0)
+                    for x in range(len(w.gains)):
+                        w.gains[x] = 0
+                    w.block_at.clear()
+                    w.block_period.clear()
+                    w.block_copy.clear()
+                    for i in range(s, top):
+                        if site[i]:
+                            _periods(current, i, s, w.periods)
+                            for p in w.periods:
+                                for copy in range(2):
+                                    w.block_at.append(i)
+                                    w.block_period.append(p)
+                                    w.block_copy.append(copy == 1)
+                    w.block_gain.resize(len(w.block_at), 0)
+                    for b in range(len(w.block_gain)):
+                        w.block_gain[b] = 0
+                    for k in range(count):
+                        _score_edit_read(
+                            paths,
+                            sequences,
+                            unique,
+                            weight,
+                            current,
+                            s,
+                            e,
+                            top,
+                            length,
+                            site,
+                            w.block_at,
+                            w.block_period,
+                            w.block_copy,
+                            k,
+                            w.bands,
+                            w.forward,
+                            w.backward,
+                            w.copied,
+                            w.ahead,
+                            w.gains,
+                            w.block_gain,
+                        )
+                    var alone = one_each or mask.covers(s, e)
+                    seg_edits_p[unsafe_offset=idx] = _pick_segment_edits(
+                        current, s, alone, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
                     )
-                var alone = one_each or mask.covers(s, e)
-                var se = _pick_segment_edits(current, s, alone, gains, block_at, block_period, block_copy, block_gain)
+
+            spread(score_edit_segments, seg_workers, seg_workers)
+            for idx in range(n_active):
+                ref se = seg_edits[idx]
                 for t in range(len(se.starts)):
                     edit_start.append(se.starts[t])
                     edit_end.append(se.ends[t])
