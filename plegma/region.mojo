@@ -12,6 +12,7 @@ output for output.
 """
 
 from std.collections import Dict, Set
+from std.math import exp, log
 
 from karan import Costs, Mode
 
@@ -342,11 +343,9 @@ def _polish_thin(
 def _pick_costs(options: ConsensusOptions) raises -> Costs:
     """The scoring's penalties as karan's two-piece costs (not doubled: the margins are in these units)."""
     ref s = options.poa.scoring
-    return Costs.two_piece(Int(s.mismatch), Int(s.open1), Int(s.extend1), Int(s.open2), Int(s.extend2))
-
-
-def _gap_cost(n: Int, q: Int, e: Int, q2: Int, e2: Int) -> Int:
-    return min(q + e * n, q2 + e2 * n)
+    if s.convex():
+        return Costs.two_piece(Int(s.mismatch), Int(s.open1), Int(s.extend1), Int(s.open2), Int(s.extend2))
+    return Costs.affine(Int(s.mismatch), Int(s.open1), Int(s.extend1))  # open2 0: affine; open1 0 too: linear
 
 
 def _pick_consensus(
@@ -371,7 +370,7 @@ def _pick_consensus(
     var s_first = scratch.aligner.distance(Span(c1) if swap_order else Span(c0), Span(seq), costs, mode)
     var cap = s_first + AMBIGUITY_MARGIN - 1
     var ov_second = ov0 if swap_order else ov1
-    if ov_second > 0 and _gap_cost(ov_second, Int(s.open1), Int(s.extend1), Int(s.open2), Int(s.extend2)) > cap:
+    if ov_second > 0 and Int(s.gap(ov_second)) > cap:
         return first_idx
     guard case .Some(s_second) = scratch.aligner.distance(
         Span(c0) if swap_order else Span(c1), Span(seq), costs, mode, max_cost=cap
@@ -503,7 +502,8 @@ def _thin_stands(
 
 
 def _binomial_upper_tail(k: Int, n: Int, p: Float64) -> Float64:
-    """P(X >= k) for X binomial(n, p), summed as pgphase sums it (union_internal.hpp)."""
+    """P(X >= k) for X binomial(n, p): one less the terms below k, as pgphase sums them (union_internal.hpp), each
+    term carried as its logarithm, so the first, (1 - p)^n, does not underflow to 0 past n = 1074 at p = 1/2."""
     if k <= 0:
         return 1.0
     if p <= 0.0:
@@ -511,8 +511,8 @@ def _binomial_upper_tail(k: Int, n: Int, p: Float64) -> Float64:
     if p >= 1.0:
         return 1.0
     var below = 0.0
-    var term = (1.0 - p) ** Float64(n)
+    var log_term = Float64(n) * log(1.0 - p)
     for i in range(k):
-        below += term
-        term *= Float64(n - i) / Float64(i + 1) * p / (1.0 - p)
+        below += exp(log_term)
+        log_term += log(Float64(n - i) / Float64(i + 1) * p / (1.0 - p))
     return max(0.0, 1.0 - below)
