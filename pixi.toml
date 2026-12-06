@@ -43,7 +43,7 @@ test-capi = { cmd = "./build/test_capi", depends-on = ["build-test-capi"] }
 build-static = { cmd = "bash capi/build_static.sh", depends-on = ["prepare"] }
 build-test-static = { cmd = "c++ -std=c++17 -O2 -static -Icapi capi/test_capi.cpp build/libplegma.a -pthread -o build/test_capi_static && mojo build --emit object -D ASSERT=none -I . -I deps/sporos -I deps/karan capi/test_static_parallel.mojo -o build/test_static_parallel.o && cc -O2 -static capi/test_static_parallel.c build/test_static_parallel.o build/plegma_static_runtime.o -lm -pthread -o build/test_static_parallel", depends-on = ["build-static"] }
 test-static = { cmd = "./build/test_capi_static && MALLOC_CHECK_=3 ./build/test_static_parallel", depends-on = ["build-test-static"] }
-test-python = { cmd = "python3 python/test_plegma.py && python3 python/test_surfaces.py", depends-on = ["build-capi", "build-cli"] }
+test-python = { cmd = "python3 python/test_plegma.py && python3 python/test_surfaces.py && python3 python/test_cover_surfaces.py", depends-on = ["build-capi", "build-cli"] }
 # Random inputs through every option combination, every output checked: `pixi run fuzz [cases] [seed]`.
 fuzz = { cmd = "python3 -I experiments/validate/fuzz.py build/plegma build/fuzz", depends-on = ["build-cli"] }
 # Everything a release is checked with: the unit tests, the C API (shared and static), Python, and the fuzzer.
