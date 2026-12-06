@@ -106,25 +106,26 @@ def _walk_and_tally(found: Alignment, right_from: Int, first: Int, mut path: Lis
             continue
         var n = run_n if run_n > 0 else 1
         run_n = 0
-        if ch == DELETION:
-            j += n
-            at[min(i, at_last)] += n
-        elif ch == INSERTION:
-            for _ in range(n):
-                path.append(j)
-                at[i] += 1
-                i += 1
-        elif ch == MATCH:
-            for _ in range(n):
-                path.append(j)
-                j += 1
-                i += 1
-        else:
-            for _ in range(n):
-                path.append(j)
-                at[i] += 1
-                j += 1
-                i += 1
+        match ch:
+            case == DELETION:
+                j += n
+                at[min(i, at_last)] += n
+            case == INSERTION:
+                for _ in range(n):
+                    path.append(j)
+                    at[i] += 1
+                    i += 1
+            case == MATCH:
+                for _ in range(n):
+                    path.append(j)
+                    j += 1
+                    i += 1
+            case _:
+                for _ in range(n):
+                    path.append(j)
+                    at[i] += 1
+                    j += 1
+                    i += 1
 
 
 def _placing(
@@ -290,9 +291,9 @@ def repeat_period(seq: List[UInt8], start: Int, end: Int) -> Int:
         if valid < JOIN_PERIOD_K:
             continue
         kmers += 1
-        var seen = last.get(key)
-        if seen and x - seen.value() <= JOIN_MAX_PERIOD:
-            at_distance[x - seen.value()] += 1
+        if case .Some(prev) = last.get(key):
+            if x - prev <= JOIN_MAX_PERIOD:
+                at_distance[x - prev] += 1
         last[key] = x
     var best = 0
     var best_count = 0
@@ -340,17 +341,14 @@ def _versus(a: _Placing, b: _Placing) -> Tuple[Int, Int]:
     return (a.edits_from(start), b.edits_from(start))
 
 
-def join_sides(
-    mut aligner: Aligner,
+def _pin_candidates(
     left: List[UInt8],
     right: List[UInt8],
     left_reach: List[Int],
     right_reach: List[Int],
-    threads: Int = 1,
-) raises -> List[UInt8]:
-    """`left` and `right` (the two sides' consensus sequences) joined where `right`'s start overlaps `left`'s end, by
-    `JOIN_LEAST` letters or more; empty when they do not overlap, or when where they do is not clear."""
-    var trace = Trace()
+    trace_on: Bool,
+) -> List[_Candidate]:
+    """Builds deduplicated, diagonal-grouped join candidates from unique pins between `left` and `right`."""
     var found = pins(left, right)
     var unique = unique_pins(left, right, found)
     var keys = List[UInt64]()
@@ -380,24 +378,29 @@ def join_sides(
                 best = m
                 best_support = support
                 best_off = off
-        candidates.append(
-            _Candidate(
-                found.r[best],
-                found.q[best],
-                String(
-                    "the pin left ",
-                    found.r[best],
-                    " / right ",
-                    found.q[best],
-                    " (",
-                    len(group),
-                    " pins; ",
-                    best_support,
-                    " reads either side)",
-                ),
-            )
-        )
-    # The overlaps of the ends.
+        var how = String(
+            "the pin left ",
+            found.r[best],
+            " / right ",
+            found.q[best],
+            " (",
+            len(group),
+            " pins; ",
+            best_support,
+            " reads either side)",
+        ) if trace_on else String()
+        candidates.append(_Candidate(found.r[best], found.q[best], how^))
+    return candidates^
+
+
+def _end_overlap_candidates(
+    mut aligner: Aligner,
+    left: List[UInt8],
+    right: List[UInt8],
+    mut candidates: List[_Candidate],
+    trace_on: Bool,
+) raises:
+    """Appends non-duplicate join candidates from ends-free alignment of `left`'s suffix and `right`'s prefix."""
     var a_start = max(0, len(left) - JOIN_ENDS)
     var a = Span(left)[a_start:]
     var b = Span(right)[0 : min(len(right), JOIN_ENDS)]
@@ -406,48 +409,51 @@ def join_sides(
         var got = aligner.align(a, b, Costs.linear(edit, edit), mode)
         if got.reference_end != len(a) or got.query_start != 0 or got.query_end - got.query_start < JOIN_LEAST:
             continue
-        candidates.append(
-            _Candidate(
-                len(left),
-                got.query_end,
-                String("an overlap of the ends, ", got.query_end, " letters (edits ", edit, ")"),
-            )
-        )
-    var placings = _eval_candidates(aligner, left, right, candidates, threads)
-    var best = _best(placings)
-    if best >= 0:
-        var at = placings[best].diagonal
-        var period = repeat_period(left, max(0, at), len(left))
-        if period > 0:
-            var cut_left = placings[best].cut_left
-            var cut_right = placings[best].cut_right
-            var from_how = placings[best].how.copy()
-            var shift_candidates = List[_Candidate]()
-            for shift in range(-JOIN_SHIFTS, JOIN_SHIFTS + 1):
-                var meets = cut_right if shift == 0 else _same_phase(
-                    right, cut_right, cut_right - shift * period, period // 2
-                )
-                var diagonal = cut_left - meets
-                if meets < 0 or meets > len(right) or diagonal + len(right) < len(left):
-                    continue
-                if len(left) - max(0, diagonal) < JOIN_LEAST:
-                    continue
-                shift_candidates.append(
-                    _Candidate(
-                        cut_left,
-                        meets,
-                        String("copy shift ", shift, " (period ", period, ") of ", from_how),
-                    )
-                )
-            var hypotheses = _eval_candidates(aligner, left, right, shift_candidates, threads)
-            if len(hypotheses) > 0:
-                return _copy_join(left, right, hypotheses, period, trace)
-    if best < 0:
-        trace.line(
-            POA,
-            t"not joined: {len(placings)} placings, none {JOIN_IDENTITY} alike over {JOIN_LEAST} letters",
-        )
-        return List[UInt8]()
+        var dup = False
+        for c in candidates:
+            if c.cut_left == len(left) and c.cut_right == got.query_end:
+                dup = True
+                break
+        if dup:
+            continue
+        var how = String(
+            "an overlap of the ends, ", got.query_end, " letters (edits ", edit, ")"
+        ) if trace_on else String()
+        candidates.append(_Candidate(len(left), got.query_end, how^))
+
+
+def _tandem_candidates(
+    left: List[UInt8],
+    right: List[UInt8],
+    best_placing: _Placing,
+    period: Int,
+    trace_on: Bool,
+) -> List[_Candidate]:
+    """Generates phase-matched copy-shift join candidates across a tandem repeat overlap."""
+    var cut_left = best_placing.cut_left
+    var cut_right = best_placing.cut_right
+    var shift_candidates = List[_Candidate]()
+    for shift in range(-JOIN_SHIFTS, JOIN_SHIFTS + 1):
+        var meets = cut_right if shift == 0 else _same_phase(right, cut_right, cut_right - shift * period, period // 2)
+        var diagonal = cut_left - meets
+        if meets < 0 or meets > len(right) or diagonal + len(right) < len(left):
+            continue
+        if len(left) - max(0, diagonal) < JOIN_LEAST:
+            continue
+        var how = String("copy shift ", shift, " (period ", period, ") of ", best_placing.how) if trace_on else String()
+        shift_candidates.append(_Candidate(cut_left, meets, how^))
+    return shift_candidates^
+
+
+def _pick_unambiguous(
+    left: List[UInt8],
+    right: List[UInt8],
+    placings: List[_Placing],
+    best: Int,
+    trace: Trace,
+) -> List[UInt8]:
+    """Verifies that the best placement beats all non-trivial off-diagonal alternatives, then joins `left` and
+    `right`."""
     ref chosen = placings[best]
     for c in range(len(placings)):
         ref p = placings[c]
@@ -471,3 +477,38 @@ def join_sides(
     for j in range(chosen.cut_right, len(right)):
         out.append(right[j])
     return out^
+
+
+def join_sides(
+    mut aligner: Aligner,
+    left: List[UInt8],
+    right: List[UInt8],
+    left_reach: List[Int],
+    right_reach: List[Int],
+    threads: Int = 1,
+) raises -> List[UInt8]:
+    """`left` and `right` (the two sides' consensus sequences) joined where `right`'s start overlaps `left`'s end, by
+    `JOIN_LEAST` letters or more; empty when they do not overlap, or when where they do is not clear."""
+    if len(left) < JOIN_LEAST or len(right) < JOIN_LEAST:
+        return List[UInt8]()
+    var trace = Trace()
+    var trace_on = trace.on(POA)
+    var candidates = _pin_candidates(left, right, left_reach, right_reach, trace_on)
+    _end_overlap_candidates(aligner, left, right, candidates, trace_on)
+    var placings = _eval_candidates(aligner, left, right, candidates, threads)
+    var best = _best(placings)
+    if best >= 0:
+        var at = placings[best].diagonal
+        var period = repeat_period(left, max(0, at), len(left))
+        if period > 0:
+            var shift_candidates = _tandem_candidates(left, right, placings[best], period, trace_on)
+            var hypotheses = _eval_candidates(aligner, left, right, shift_candidates, threads)
+            if len(hypotheses) > 0:
+                return _copy_join(left, right, hypotheses, period, trace)
+    if best < 0:
+        trace.line(
+            POA,
+            t"not joined: {len(placings)} placings, none {JOIN_IDENTITY} alike over {JOIN_LEAST} letters",
+        )
+        return List[UInt8]()
+    return _pick_unambiguous(left, right, placings, best, trace)

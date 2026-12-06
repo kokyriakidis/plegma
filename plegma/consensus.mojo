@@ -204,6 +204,28 @@ def polished(
     return [out^]
 
 
+def _run_locus(
+    mut scratch: ConsensusScratch,
+    seqs_batch: List[List[List[UInt8]]],
+    anchors_batch: List[List[Int]],
+    strands_batch: List[List[Int]],
+    idx: Int,
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+) raises -> List[List[UInt8]]:
+    """Runs `consensus` on locus `idx` without copying batch anchor/strand vectors."""
+    var empty = List[Int]()
+    if len(anchors_batch) > 0:
+        if len(strands_batch) > 0:
+            return consensus(
+                scratch, seqs_batch[idx].copy(), anchors_batch[idx], strands_batch[idx], options, homopolymers
+            )
+        return consensus(scratch, seqs_batch[idx].copy(), anchors_batch[idx], empty, options, homopolymers)
+    if len(strands_batch) > 0:
+        return consensus(scratch, seqs_batch[idx].copy(), empty, strands_batch[idx], options, homopolymers)
+    return consensus(scratch, seqs_batch[idx].copy(), empty, empty, options, homopolymers)
+
+
 def consensus_batch(
     seqs_batch: List[List[List[UInt8]]],
     anchors_batch: List[List[Int]] = List[List[Int]](),
@@ -239,8 +261,6 @@ def consensus_batch(
         var out_p = out.unsafe_ptr()
         var failed_p = failed.unsafe_ptr()
         var taken = Atomic[Int64](0)
-        var has_anchors = len(anchors_batch) > 0
-        var has_strands = len(strands_batch) > 0
 
         def batch_worker(
             slot: Int,
@@ -250,8 +270,6 @@ def consensus_batch(
             imm seqs_batch,
             imm anchors_batch,
             imm strands_batch,
-            imm has_anchors,
-            imm has_strands,
             imm sub_options,
             imm homopolymers,
             imm out_p,
@@ -264,39 +282,26 @@ def consensus_batch(
                     return
                 var idx = Int(order[pos] & 0xFFFFFFFF)
                 try:
-                    out_p[unsafe_offset=idx] = consensus(
-                        local_scratch,
-                        seqs_batch[idx].copy(),
-                        anchors_batch[idx].copy() if has_anchors else List[Int](),
-                        strands_batch[idx].copy() if has_strands else List[Int](),
-                        sub_options,
-                        homopolymers,
+                    out_p[unsafe_offset=idx] = _run_locus(
+                        local_scratch, seqs_batch, anchors_batch, strands_batch, idx, sub_options, homopolymers
                     )
                 except:
                     failed_p[unsafe_offset=idx] = True
 
         spread(batch_worker, workers, workers)
-        var scratch = ConsensusScratch()
+        var any_failed = False
         for idx in range(n):
             if failed[idx]:
-                out[idx] = consensus(
-                    scratch,
-                    seqs_batch[idx].copy(),
-                    anchors_batch[idx].copy() if has_anchors else List[Int](),
-                    strands_batch[idx].copy() if has_strands else List[Int](),
-                    options,
-                    homopolymers,
-                )
+                any_failed = True
+                break
+        if any_failed:
+            var scratch = ConsensusScratch()
+            for idx in range(n):
+                if failed[idx]:
+                    out[idx] = _run_locus(scratch, seqs_batch, anchors_batch, strands_batch, idx, options, homopolymers)
         return out^
 
     var scratch = ConsensusScratch()
     for idx in range(n):
-        out[idx] = consensus(
-            scratch,
-            seqs_batch[idx].copy(),
-            anchors_batch[idx].copy() if len(anchors_batch) > 0 else List[Int](),
-            strands_batch[idx].copy() if len(strands_batch) > 0 else List[Int](),
-            options,
-            homopolymers,
-        )
+        out[idx] = _run_locus(scratch, seqs_batch, anchors_batch, strands_batch, idx, options, homopolymers)
     return out^

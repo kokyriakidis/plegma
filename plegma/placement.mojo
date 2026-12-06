@@ -69,13 +69,15 @@ def alignment_costs(scoring: Scoring) raises -> Costs:
 def _mode(anchor: Int) -> Mode:
     """How a read anchored so aligns to a consensus: whole (`BOTH`), from its start (`LEFT`, the consensus's end
     free), to its end (`RIGHT`), or anywhere inside it (`INSIDE`)."""
-    if anchor == LEFT:
-        return Mode.PREFIX
-    if anchor == RIGHT:
-        return Mode.SUFFIX
-    if anchor == INSIDE:
-        return Mode.INFIX
-    return Mode.GLOBAL
+    match anchor:
+        case == LEFT:
+            return Mode.PREFIX
+        case == RIGHT:
+            return Mode.SUFFIX
+        case == INSIDE:
+            return Mode.INFIX
+        case _:
+            return Mode.GLOBAL
 
 
 def _aligned(
@@ -131,9 +133,10 @@ def _consensus_of(
         mine_strands.append(strands[r])
     var parts = consensus(scratch, mine^, mine_anchors, mine_strands, options, homopolymers)
     joined = len(parts) == 1
-    if len(parts) > 1 and len(parts[1]) > len(parts[0]):
-        return parts[1].copy()
-    return parts[0].copy()
+    var best = 1 if len(parts) > 1 and len(parts[1]) > len(parts[0]) else 0
+    var chosen = List[UInt8]()
+    swap(chosen, parts[best])
+    return chosen^
 
 
 def _place_one(

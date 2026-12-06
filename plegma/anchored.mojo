@@ -33,7 +33,7 @@ def _ends_agree(mut aligner: Aligner, a: List[UInt8], b: List[UInt8], at_start: 
     """Whether `a`'s and `b`'s first (`at_start`) or last `END_LETTERS` letters are within `END_EDITS` edits."""
     var x = Span(a)[0:END_LETTERS] if at_start else Span(a)[len(a) - END_LETTERS :]
     var y = Span(b)[0:END_LETTERS] if at_start else Span(b)[len(b) - END_LETTERS :]
-    return aligner.align(x, y, Costs.edit(), Mode.GLOBAL).cost <= END_EDITS
+    return aligner.distance(x, y, Costs.edit(), Mode.GLOBAL) <= END_EDITS
 
 
 def _check_one_spanning(
@@ -189,22 +189,31 @@ def find_foreign(
                 if idx >= len(spanning):
                     return
                 try:
-                    var found = local_aligner.align(Span(core), Span(seqs[spanning[idx]]), Costs.edit(), Mode.GLOBAL)
-                    rates_p[unsafe_offset=idx] = Float64(found.cost) / denom
+                    rates_p[unsafe_offset=idx] = (
+                        Float64(
+                            local_aligner.distance(Span(core), Span(seqs[spanning[idx]]), Costs.edit(), Mode.GLOBAL)
+                        )
+                        / denom
+                    )
                 except:
                     failed_p[unsafe_offset=idx] = True
 
         spread(span_worker, span_workers, span_workers)
         for idx in range(len(spanning)):
             if failed[idx]:
-                var found = aligner.align(Span(core), Span(seqs[spanning[idx]]), Costs.edit(), Mode.GLOBAL)
-                worst = max(worst, Float64(found.cost) / denom)
+                worst = max(
+                    worst,
+                    Float64(aligner.distance(Span(core), Span(seqs[spanning[idx]]), Costs.edit(), Mode.GLOBAL)) / denom,
+                )
             else:
                 worst = max(worst, rates[idx])
     else:
         for r in spanning:
-            var found = aligner.align(Span(core), Span(seqs[r]), Costs.edit(), Mode.GLOBAL)
-            worst = max(worst, Float64(found.cost) / Float64(max(1, len(core))))
+            worst = max(
+                worst,
+                Float64(aligner.distance(Span(core), Span(seqs[r]), Costs.edit(), Mode.GLOBAL))
+                / Float64(max(1, len(core))),
+            )
 
     var total_ones = len(left) + len(right)
     var out = List[Int]()
