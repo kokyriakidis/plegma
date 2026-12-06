@@ -6,7 +6,7 @@ clustered_consensus and phased_consensus (plegma/clustered.mojo, plegma/phased.m
 
 Run: PLEGMA_LIBRARY=build/libplegma.so python3 python/test_cover_surfaces.py (build-cli, build-capi first). All
 pass on the current code; no input here showed a defect of the surfaces (the library's are in
-tests/repro_clusters.mojo)."""
+tests/test_clusters_bugs.mojo)."""
 
 import ctypes
 import os

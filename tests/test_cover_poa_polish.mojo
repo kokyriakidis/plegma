@@ -514,7 +514,7 @@ def test_apart_by_runs_alone_matches_the_run_length_encodings() raises:
     `single`; when one run alone differs, it says yes whenever the encodings do (the only cheapest alignment is that
     run's gap). Where two runs or more differ it may say no though the encodings say yes: its unit-cost alignment takes
     a substitution where one is as cheap (AAC to ACC, a letter dropped and one added, is one substitution), counted
-    here and not checked (and not the same for a pair and its swap: tests/repro_poa_polish.mojo). It never says yes
+    here and not checked (it was not the same for a pair and its swap: tests/test_runs_bugs.mojo). It never says yes
     of equal sequences, nor at `noise_run` 0."""
     var aligner = Aligner(warm=False)
     var yes = 0

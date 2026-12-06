@@ -62,7 +62,8 @@ def _hash64(key: UInt64, mask: UInt64) -> UInt64:
 
 
 def sketch(s: List[UInt8]) -> Sketch:
-    """mm_sketch: the (W, K) minimizers, every k-mer tied for a window's least kept, symmetric k-mers skipped."""
+    """mm_sketch: the (W, K) minimizers, every k-mer tied for a window's least kept (K is odd: no k-mer is its own
+    reverse complement, which mm_sketch would skip)."""
     var out = Sketch()
     comptime shift1 = UInt64(2 * (K - 1))
     comptime mask = (UInt64(1) << UInt64(2 * K)) - 1

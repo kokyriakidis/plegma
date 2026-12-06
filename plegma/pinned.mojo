@@ -100,28 +100,6 @@ struct WindowScratch(Movable):
         self.precomp_letters.clear()
         self.precomp_anchors.clear()
 
-    def prepare_consensus(mut self, graph: Graph, order: List[Int]) -> Bool:
-        """Updates `hp_path`, `hp_letters`, and cached `ReferenceIndex`; returns whether pinning can run."""
-        graph.heaviest_path_into(
-            order,
-            self.hp_starts,
-            self.hp_ends,
-            self.hp_score,
-            self.hp_next,
-            self.hp_path,
-        )
-        self.hp_letters.clear()
-        self.hp_letters.reserve(len(self.hp_path))
-        for node in self.hp_path:
-            self.hp_letters.append(graph.bases[node])
-        if len(self.hp_letters) >= 1 << POSITION_BITS:
-            return False
-        if not self.has_cached_index or self.cached_letters != self.hp_letters:
-            self.cached_letters = self.hp_letters.copy()
-            self.cached_index = ReferenceIndex(self.cached_letters)
-            self.has_cached_index = True
-        return True
-
 
 def _window_nodes_into(
     graph: Graph,

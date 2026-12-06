@@ -2,7 +2,7 @@
 (experiments/validate/coverage.py at e7a04f3), each reached with an input whose outcome is known beforehand: reads
 drawn from haplotypes written here, a CIGAR replayed letter by letter, the batch call against the single calls, one
 thread against four, a reverse-complemented read against its forward twin. All pass on the current code; the inputs
-that show suspected defects are in tests/repro_clusters.mojo."""
+that showed defects, fixed since, are in tests/test_clusters_bugs.mojo."""
 
 from std.math import log10
 from std.random import random_ui64, seed
@@ -422,7 +422,7 @@ def test_one_letter_against_a_run_stays_one_letter_at_noise_run_2() raises:
     other TTT counts as a run they differ by. The model holds no length under 2, so its search would make the T two
     or three letters; the reads of that haplotype, all showing one letter, keep it one. Both calls give T and TTT
     exactly, whichever haplotype comes first. (The haplotypes are letters apart too: apart by this place alone the
-    clusters join, tests/repro_clusters.mojo.)"""
+    clusters join, tests/test_clusters_bugs.mojo.)"""
     seed(427)
     var left = _no_runs(100)
     var right = _no_runs(100)
