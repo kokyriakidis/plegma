@@ -91,6 +91,10 @@ def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int 
     decide, not their places in `seqs` (`_before`: the longer, then the first in letter order), so the order is the
     same however the reads come: abPOA's (the earlier first, ties to the earlier) made a read set's consensus
     depend on its input order. (The pair's more central read first instead cost a simulated set a letter.)"""
+    if k < 1 or k > 31:
+        raise Error(t"guide order: k {k} past 1..31 (a k-mer's 2k bits and a spare in 64)")
+    if w < 1:
+        raise Error(t"guide order: a window of {w} k-mers holds no minimizer")
     var n = len(seqs)
     var order = List[Int]()
     if n <= 2:

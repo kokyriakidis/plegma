@@ -120,5 +120,21 @@ def test_repeat_mask_segments_and_periods() raises:
     assert_equal(periods[0], 15)
 
 
+def test_guide_order_validates_k_and_w_on_small_inputs() raises:
+    var small: List[List[UInt8]] = [_rng_seq(1, 10), _rng_seq(2, 10)]
+    var saw_bad_k = False
+    try:
+        _ = guide_order(small, k=0, w=5)
+    except:
+        saw_bad_k = True
+    assert_true(saw_bad_k)
+    var saw_bad_w = False
+    try:
+        _ = guide_order(small, k=5, w=0)
+    except:
+        saw_bad_w = True
+    assert_true(saw_bad_w)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
