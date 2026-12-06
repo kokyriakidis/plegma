@@ -1,7 +1,7 @@
 # The alignment kernel and the graph
 
 This covers `plegma/alphabet.mojo`, `kernel.mojo`, `kernel_simd.mojo`, `topology.mojo`, `graph.mojo`, `cigar.mojo`,
-`order.mojo` and `trace.mojo` at 24ec422. For each stage it says what the stage does, the invariant it must keep,
+`order.mojo` and `trace.mojo` at 88a8c4a. For each stage it says what the stage does, the invariant it must keep,
 and the test that checks it. Unless a test name says otherwise, it is in `tests/test_verify_kernel_graph.mojo`.
 Defects fixed since the stage review have a regression test in `tests/test_kernel_graph_bugs.mojo` ("Fixed since the
 review", at the end). What is still open is under "Known limitations".
@@ -148,8 +148,9 @@ steps over it) and sits in lists of in- and out-edges in creation order. Each se
 - `add_twin_path` repeats an existing path, adding weight to its edges.
 - `from_msa` makes one column per MSA column and one node per distinct letter in it. Each row's path runs through
   those nodes. Rows of unequal length, or fewer names than rows, raise.
-- `msa` writes each path as a row over `column_order`: Kahn's order of the columns, first in first out, the columns
-  with no incoming edge in index order.
+- `msa` writes each path as a row over `column_order`: Kahn's order of the columns, taking of the ready columns the
+  one made first (a min-heap of column ids, since 081dae3), so columns no path orders keep the order they were made
+  in (`from_msa`'s: the MSA's).
 
 Invariants, checked after every read joins (reads fused along alignments in all five modes, and twins), from the
 paths alone: the nodes and the columns stay acyclic; each path spells its sequence and steps along edges; each
@@ -159,7 +160,9 @@ MSA row spells its sequence (`test_fused_graph_keeps_its_invariants`).
 `from_msa(rows).msa()` keeps every input column (each column's letters by row) and the rows' sequences, in an order
 every row reads left to right. When every pair of consecutive columns shares a row with letters in both, it returns
 the rows themselves (`test_from_msa_then_msa_keeps_every_column`; also `tests/test_graph.mojo`
-`test_from_msa_keeps_the_rows`). Columns no row orders can move (see the limitations).
+`test_from_msa_keeps_the_rows`). Since 081dae3 it also returns them when columns no row orders sit side by side
+(`test_kernel_graph_bugs.mojo` `test_from_msa_then_msa_keeps_an_all_gap_column_in_place`,
+`test_from_msa_then_msa_keeps_unlinked_columns_in_place`).
 
 ### Heaviest bundle
 
@@ -204,7 +207,8 @@ Invariant: for =, X, I and D, the walkers equal the SAM rules applied column by 
 ## Guide order (`order.mojo`)
 
 `guide_order(seqs, k=19, w=10, threads)` keys each sequence by the 2-bit forward k-mers at its sporos minimizer
-positions, as a sorted multiset (`_minimizer_keys`; k outside 1..31 raises). It scores each pair by multiset
+positions, as a sorted multiset (`_minimizer_keys`; k outside 1..31 raises; a sequence of k + w − 1 letters, one
+full window, has its minimizer since 779706f). It scores each pair by multiset
 Jaccard similarity. The most similar pair goes first, then repeatedly the sequence with the highest summed
 similarity to those already placed. Ties, and the order within the first pair, are decided by the sequences
 themselves (`_before`: longer first, then letter order), so the order does not depend on input order. Keys and
@@ -235,21 +239,13 @@ scans the environment). Those numbers are from `docs/design/pins_reference.md`'s
 2. The `EXTENSION` docstring says "as far as it pays". The empty extension is not offered and the best can be below
    0, as in abPOA `-m 2`, so the behaviour is right and the docstring is loose.
    `test_extension_takes_abpoas_best_cell_not_the_empty_extension` (TTTT on AAAA scores -4).
-3. `from_msa(rows).msa()` moves columns no row orders: `AC-G`/`AC-G` comes back as `A-CG`/`A-CG`, and `AC-`/`--G`
-   as `A-C`/`-G-`. The MSA is equivalent but not the input. `plegma poa -i` builds its start graph with `from_msa`
-   and writes rows with `msa`, so its output can reorder such columns. No test in the tree reproduces it;
-   `test_from_msa_then_msa_keeps_every_column` checks only that the columns and sequences are kept.
-4. `_minimizer_keys` returns no keys below k + w letters (29 at the defaults), although k + w − 1 letters hold a
-   full window. Reads of 19–28 letters get similarity 0 to everything in the guide order, and two identical
-   28-letter reads are not placed first. No test in the tree; input: any 28-letter ACGT read at k 19, w 10 gives
-   no keys.
-5. `reverse_complement` turns U into A, although U is no base elsewhere. Only reads holding U under `strand` meet
+3. `reverse_complement` turns U into A, although U is no base elsewhere. Only reads holding U under `strand` meet
    it. No test in the tree.
 
 ## Fixed since the review
 
-All in 24ec422. The first three have a regression test in `tests/test_kernel_graph_bugs.mojo` that failed on
-c7b17d8.
+Items 1–3 and 5–6 have a regression test in `tests/test_kernel_graph_bugs.mojo` that failed on c7b17d8. Items 1–4
+are in 24ec422.
 
 1. `heaviest_path_into` kept `score` and `next` from an earlier call for nodes outside a partial `order`, and walked
    off on them (latent: every caller passes a full order). Both are now reset on every call.
@@ -263,3 +259,13 @@ c7b17d8.
 4. The CIGAR walkers read S, H, N and P as consuming both sequences, and an op without a length as one. The
    contract (karan's CIGARs alone) is now stated in `append_pairing_from_cigar`'s docstring; the code is unchanged,
    so there is no regression test.
+5. 779706f. `_minimizer_keys` returned no keys below k + w letters (29 at the defaults), although k + w − 1 letters
+   hold a full window, so reads of 19–28 letters had similarity 0 to everything in the guide order and two identical
+   28-letter reads were not placed first. It gives keys from k + w − 1 letters now.
+   `test_one_full_window_has_a_minimizer`, `test_guide_order_puts_identical_short_reads_first`.
+6. 081dae3. `column_order` took ready columns first in, first out, so `from_msa(rows).msa()` moved columns no row
+   orders: `AC-G`/`AC-G` came back as `A-CG`/`A-CG`, and `AC-`/`--G` as `A-C`/`-G-`, and `plegma poa -i` could
+   reorder its input MSA's columns. Of the ready columns the first made goes first now. The gate saw the region runs
+   and every consensus unchanged; 527 of `golden.py`'s MSAs (`-r 1`) moved, each the same rows with the same columns
+   in another order. `test_from_msa_then_msa_keeps_an_all_gap_column_in_place`,
+   `test_from_msa_then_msa_keeps_unlinked_columns_in_place`.

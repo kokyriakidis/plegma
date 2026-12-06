@@ -1,7 +1,7 @@
 # Building the POA from reads
 
 This page covers `plegma/poa.mojo`, `plegma/anchored.mojo`, `plegma/join.mojo`, `plegma/placement.mojo` and
-`plegma/consensus.mojo` as they stand at 24ec422 (polishing is a black box here; see `polish.md`). For each stage it
+`plegma/consensus.mojo` as they stand at 88a8c4a (polishing is a black box here; see `polish.md`). For each stage it
 gives what the stage does, the invariant it must keep, and the test that checks it. Tests named `verify:` are in
 `tests/test_verify_poa.mojo`, and tests named `bugs:` are in `tests/test_poa_bugs.mojo`, the regression tests for
 the defects the stage review found (each failed before its fix).
@@ -76,7 +76,7 @@ The spanning reads are ordered by `_ordered`:
 
 - `GUIDE_ORDER` (`-p`, the default): abPOA's minimizer-Jaccard guide order (`order.guide_order`), ties broken by
   read content.
-- `LONGEST_FIRST` (`-L`): `_longest_first`, ties broken by input index.
+- `LONGEST_FIRST` (`-L`): `_longest_first`, ties broken by letter order (`order._before`, since 876ff1c).
 - `INPUT_ORDER` (`-n`).
 
 The first read becomes the graph, unless `start` already has nodes. Each later read is handled as follows:
@@ -109,6 +109,8 @@ Batching is a different algorithm from strict order, so its MSA can differ from 
   - verify: `test_guide_order_gives_one_consensus_for_any_input_order` uses random permutations, a duplicated read,
     batch sizes 1 and 8, pinned and unpinned, unpolished and polished.
   - `tests/test_poa.mojo`: `test_the_consensus_does_not_depend_on_read_order` (reversed and rotated sets).
+  - Since 876ff1c this holds for the one-sided reads too, in any order mode, as `_longest_first` breaks length ties
+    by letter order. bugs: `test_one_sided_reads_give_one_consensus_in_any_input_order`.
 - (b) For any `batch_size`, the result does not depend on `threads`.
   - verify: `test_thread_count_never_changes_the_result` uses threads 2, 3, 4 and 8 against 1, and batch sizes 1, 2,
     3, 8 and 64. It compares the MSA, the unpolished consensus, `foreign`, `reversed` and `anchors`.
@@ -145,7 +147,7 @@ the thread count.
 
 ## Stage 4: one-sided reads into a spanned graph (`_add_anchored`, `_between_into`, `_past_anchor`)
 
-Left reads (`PREFIX`) and right reads (`SUFFIX`) are added longest first (`_longest_first`, ties by input index).
+Left reads (`PREFIX`) and right reads (`SUFFIX`) are added longest first (`_longest_first`, ties by letter order).
 Each read is aligned only to the nodes `_between_into` allows: for a left read, the nodes reachable from the first
 node of a member path; for a right read, the nodes that reach the last node of one. The members are the starting
 rows and the spanning paths.
@@ -206,12 +208,13 @@ Candidates run in parallel (`_eval_candidates`); one whose alignment raises is d
 edit rate among placements of at least 200 letters and at least `JOIN_IDENTITY` (75%) identity, the longer overlap
 on ties.
 
-- **Inside a tandem array.** When left from the best placement's diagonal on is a tandem array
-  (`repeat_period > 0`: 8-mers recurring at one distance, up to 500, for 30% of them), candidates are made by
-  moving the meeting point by whole copies (`_same_phase`), up to `JOIN_SHIFTS` (64) each way. `_copy_join` joins
-  at the best of these only when every other copy number, on the left letters both align, has more than
-  `JOIN_MARGIN` (1.5) × its edits a letter plus `JOIN_MARGIN_FLOOR` (0.002). Hypotheses within half a period of the
-  chosen diagonal, or under 200 letters, are not compared.
+- **Inside a tandem array.** When left from the best placement's diagonal on is a tandem array (`repeat_period > 0`:
+  8-mers recurring at one distance, up to 500, for 30% of them; since a0bae53 the period is the distance inside the
+  winning ±max(1, p // 20) window where most 8-mers recur, the unit's length), candidates are made by moving the meeting
+  point by whole copies (`_same_phase`), up to `JOIN_SHIFTS` (64) each way. `_copy_join` joins at the best of these only
+  when every other copy number, on the left letters both align, has more than `JOIN_MARGIN` (1.5) × its edits a letter
+  plus `JOIN_MARGIN_FLOOR` (0.002). Hypotheses within half a period of the chosen diagonal, or under 200 letters, are
+  not compared.
 - **Otherwise.** The join is declined when a placement that lands right's letters elsewhere (more than 16 letters
   from where the chosen one lands them) is as good within the same margin.
 - **When it declines.** It returns empty, and the two parts are reported unjoined.
@@ -238,9 +241,9 @@ longest right read starts a second path and the other right reads are added `SUF
     `test_read_reach_matches_brute_force_on_noisy_graphs`.
 - `trim_consensus` matches brute force.
   - verify: `test_trim_consensus_matches_brute_force` runs 400 random cases.
-- `repeat_period` returns a period whose tolerance window holds the true unit, and 0 on random sequence.
-  - verify: `test_repeat_period_within_its_tolerance_and_zero_on_random`. It does not return the unit itself (see
-    Known limitations).
+- `repeat_period` returns the unit's length, and 0 on random sequence.
+  - verify: `test_repeat_period_within_its_tolerance_and_zero_on_random` (the unit within its window, 0 on random).
+  - bugs: `test_repeat_period_is_the_unit_length` (the unit itself, since a0bae53).
 - The two sides' builds give at 2, 3, 5, 8 and 16 threads what they give at 1, and return.
   - verify: `test_build_side_threads_agree_and_finish`.
 - When the sides stay apart, the left part is a walk of the final graph. The right part need not be.
@@ -290,9 +293,11 @@ with single calls; that holds because results do not depend on the thread count.
 The global least-cost alignment is then the best-scoring one.
 
 `_place_one` aligns a read to its cluster's consensus with karan (`Ties.LEFT`), in a mode chosen by its anchor
-(`PREFIX`, `SUFFIX`, `INFIX` for `INSIDE`, or `GLOBAL`). If the read has no cluster, it is aligned to each consensus
-and placed in the cheapest (the first on ties), with `margin` the cost gap to the next cheapest. `_placed` does this
-in parallel, heaviest work first; a read whose worker raised is placed again serially.
+(`PREFIX`, `SUFFIX`, `INFIX` for `INSIDE`, or `GLOBAL`). If the read has no cluster, it is aligned to each consensus and
+placed in the cheapest (the first on ties), with `margin` the cost gap to the next cheapest. Under `options.poa.strand`,
+clustered and phased first turn each spanning read to the longest spanning read's strand (`_oriented`, since 208d6d9;
+see `clusters_region_surfaces.md`), and `Placement.reversed` says which were turned. `_placed` does this in parallel,
+heaviest work first; a read whose worker raised is placed again serially.
 
 **Invariant.** A placement's CIGAR spells its read span against its consensus span (`=` letters equal, `X`
 letters differ), its `cost` equals the CIGAR's cost under the doubled scoring, and without a given cluster the
@@ -302,17 +307,6 @@ cluster is the cheapest and `margin` the second cheapest minus it.
 
 ## Known limitations (open)
 
-- **One-sided reads tied on length make the consensus depend on input order.** `_longest_first` breaks ties by input
-  index, and it orders the one-sided reads in every path (`_add_anchored`, `_one_side`, the rebuild after a join).
-  With no spanning read, the stage review found one case in 60 rotated read sets: swapping two 801-letter left reads
-  changed the unpolished consensus. This contradicts `-p`'s help text ("the consensus is the same in any input
-  order"), which holds only for the spanning reads. No test in the tree reproduces it (the review's
-  `tests/repro_poa.mojo` was not kept).
-- **`repeat_period` returns a period within its tolerance window, not the unit length.** It returns the first p
-  whose window, ±max(1, p // 20), holds the most recurrences: p − 1 for units under 40 (2 for a unit of 3), 96 for
-  100, 239 for 250. `_same_phase` searches half a period around each shifted meeting point, so the join fuzz above
-  shows no wrong join from it. Recorded by `test_repeat_period_within_its_tolerance_and_zero_on_random` (whose
-  docstring still names the removed `repro_poa.mojo`).
 - **An unjoined right part need not be a walk of the final graph.** It comes from the right side's own graph; the
   final graph rebuilds the right reads from the longest one. The stage review saw 2 of 6 simulated cases where it is
   not a walk. The CLI's GFA consensus path (`-r 4`) is a path of the final graph (with no spanning read, the backbone,
@@ -320,14 +314,27 @@ cluster is the cheapest and `margin` the second cheapest minus it.
 
 ## Fixed since the review
 
-All four fixed in a2670f7; their regression tests are in `tests/test_poa_bugs.mojo`.
+Their regression tests are in `tests/test_poa_bugs.mojo`; each failed on c7b17d8.
 
-| Defect | Regression test |
-|---|---|
-| `poa` never ran `PoaOptions.check()`: order 99 ran as input order | `test_poa_rejects_options_check_rejects` |
-| More anchors than reads ran silently | `test_poa_rejects_more_anchors_than_reads` |
-| Fewer anchors than reads: `ends_checked` read past `anchors` | `test_poa_with_fewer_anchors_than_reads_raises` |
-| An `INSIDE` read was built as a spanning read | `test_poa_does_not_build_an_inside_read_as_spanning` |
+| Commit | Defect | Regression test |
+|---|---|---|
+| a2670f7 | `poa` skipped `PoaOptions.check()`: order 99 ran as input order | `test_poa_rejects_options_check_rejects` |
+| a2670f7 | More anchors than reads ran silently | `test_poa_rejects_more_anchors_than_reads` |
+| a2670f7 | Fewer anchors than reads: `ends_checked` read past `anchors` | (1) |
+| a2670f7 | An `INSIDE` read was built as a spanning read | `test_poa_does_not_build_an_inside_read_as_spanning` |
+| 876ff1c | One-sided reads tied on length went in input order (2) | (3) |
+| a0bae53 | `repeat_period` gave a period in its window, not the unit (4) | `test_repeat_period_is_the_unit_length` |
+
+1. `test_poa_with_fewer_anchors_than_reads_raises`.
+2. With no spanning read, the stage review found one case in 60 rotated read sets: swapping two 801-letter left
+   reads changed the unpolished consensus, against `-p`'s help text. Ties go by letter order now (`order._before`),
+   in `_add_anchored`, `_one_side`, the rebuild after a join, and `-L`. Gate (with 779706f): consensus outputs
+   identical; MSA and GFA layouts of tied one-sided reads moved; one region moved, chr19:57873332-57881096, outside
+   the benchmark.
+3. `test_one_sided_reads_give_one_consensus_in_any_input_order`.
+4. It returned the first p whose ±max(1, p // 20) window held the most recurrences: p − 1 for units under 40 (2 for a
+   unit of 3), 96 for 100, 239 for 250. No wrong join from it was seen. It now returns the distance inside that window
+   where most 8-mers recur. Gate identical.
 
 The snapshot batch lost its serial and retry copies in 7e99e1e: a failed read's error is kept and raised after its
 batch (`test_a_failing_read_raises_after_its_batch`).

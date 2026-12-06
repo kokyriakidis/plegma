@@ -12,7 +12,7 @@ limitations. The stage reviews in `docs/design/` go deeper:
 | [`polish.md`](design/polish.md) | polishing: edit distance, pair HMM, homopolymer runs |
 | [`clusters_region_surfaces.md`](design/clusters_region_surfaces.md) | clustered, phased, regions, CLI, C API, Python |
 
-The code as described is `main` at aa104c2 (2026-12-05). Numbers the stage reviews measured and that were not
+The code as described is `main` at 88a8c4a (2026-12-05). Numbers the stage reviews measured and that were not
 re-run since are marked with the commit they were measured at.
 
 ## Two commands over one library
@@ -49,50 +49,52 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
 ### 1. Input and alphabet
 
 - **What.** The CLI reads one FASTA or FASTQ file, gzip or not, once (`cli/records.mojo` `Records`, over sporos). It
-  upper-cases every letter (`upper`) and keeps every other byte. Each header's words after the name may set
-  `anchor=both|left|right` and `strand=0|1`. With `-l` the input lists files, each aligned on its own. The C API
-  (`_reads`, `_letter`) keeps A, C, G and T in either case and makes any other byte N. In the library,
+  upper-cases every letter (`upper`). For `plegma poa` any letter other than A, C, G and T then becomes N (`acgt_or_n`,
+  since 811e90b), as the C API reads it; `plegma ref` keeps its letters (a reference's IUPAC codes). Each header's words
+  after the name may set `anchor=both|left|right` and `strand=0|1`. With `-l` the input lists files, each aligned on its
+  own. The C API (`_reads`, `_letter`) keeps A, C, G and T in either case and makes any other byte N. In the library,
   `alphabet.encode_base` (and its 32-wide `encode_into`) and `base_code` map A, C, G and T in either case to 0–3 and
-  every other byte to 4 (`N_CODE`). Since 24ec422 U is another letter there too, not T. `reverse_complement`
-  still turns U (and u) into A.
+  every other byte to 4 (`N_CODE`). Since 24ec422 U is another letter there too, not T. `reverse_complement` still turns
+  U (and u) into A.
 - **Invariant.** Every map matches its table for all 256 bytes, and `encode_into` matches `encode_base` at every
   length around its vector width.
 - **Tests.** `test_verify_kernel_graph.mojo` `test_alphabet_codes_every_byte` (the docstrings' tables);
   `test_alphabet.mojo`; `test_kernel_graph_bugs.mojo` `test_a_letter_the_kernel_matches_lands_on_its_node` (the
-  kernel and `fuse_nodes` agree on U).
-- **Known limitations.** The CLI keeps IUPAC letters (R, Y, U, ...) in the reads and so in the MSA and the
-  consensus; the C API makes them N (no test in the tree; error-free reads with U or R at one place through
-  `plegma poa -r 0` and `plegma_consensus` show it). N scores as a mismatch against everything (stage 4).
-  `reverse_complement` turns U into A, though U is no base elsewhere (met only under `-s`; no test).
+  kernel and `fuse_nodes` agree on U); `python/test_surfaces.py` `Letters.test_non_acgt_letters_read_alike`
+  (`plegma poa -r 0` and the C API give one consensus on reads with U or R; fixed in 811e90b).
+- **Known limitations.** N scores as a mismatch against everything (stage 4). `reverse_complement` turns U into A,
+  though U is no base elsewhere (met only under `-s`; no test).
 
 ### 2. Guide order
 
 - **What.** `guide_order(seqs, k=19, w=10)` keys each sequence by the 2-bit forward k-mers at its sporos minimizer
   positions (`_minimizer_keys`, a sorted multiset) and scores pairs by multiset Jaccard. The most similar pair goes
-  first, then the sequence most similar in sum to those placed. Ties, and the order within the first pair, go by
-  the sequences (longer first, then letter order), so the order does not depend on input order. `poa._ordered`
-  applies `GUIDE_ORDER` (`-p`, the default), `LONGEST_FIRST` (`-L`, ties by input index) or `INPUT_ORDER` (`-n`) to
-  the spanning reads.
+  first, then the sequence most similar in sum to those placed. Ties, and the order within the first pair, go by the
+  sequences (longer first, then letter order), so the order does not depend on input order. `poa._ordered` applies
+  `GUIDE_ORDER` (`-p`, the default), `LONGEST_FIRST` (`-L`, ties by letter order since 876ff1c) or `INPUT_ORDER` (`-n`)
+  to the spanning reads.
 - **Invariant.** A permutation, the same for any input order of the same sequences, and an identical pair first.
 - **Tests.** `test_verify_kernel_graph.mojo` `test_guide_order_is_a_permutation_independent_of_input_order`
   (permutation oracle); `test_order_clusters.mojo` (parallel against serial); `test_kernel_graph_bugs.mojo`
   `test_guide_order_refuses_k_past_31` (fixed in 24ec422: k = 32 shifted a UInt64 by 64).
-- **Known limitations.** `_minimizer_keys` returns no keys below k + w letters, though k + w − 1 letters hold a
-  full window. Reads of 19–28 letters have similarity 0 to everything, so an identical pair of 28-letter reads is
-  not placed first. No test in the tree; any 28-letter ACGT read at k 19, w 10 gives no keys.
+- **Fixed.** Since 779706f `_minimizer_keys` gives keys from k + w − 1 letters (one full window); before, reads of
+  19–28 letters had similarity 0 to everything and an identical pair of them was not placed first.
+  `test_kernel_graph_bugs.mojo` `test_one_full_window_has_a_minimizer`,
+  `test_guide_order_puts_identical_short_reads_first`.
 
 ### 3. Graph and topology
 
-- **What.** `Graph` (`graph.mojo`) is flat arrays: per node a letter and a column, per edge a weight (the path
-  steps over it), in- and out-edge lists in creation order, and each sequence's path. `add` appends a sequence as
-  new nodes; `fuse_nodes` puts letter j on `aligned[j]` when the bytes are equal, else on the node with that byte in
-  its column (made if needed), and an inserted letter on a new column; `add_twin_path` repeats an identical read's
-  path. `from_msa` makes one column per MSA column and a node per distinct letter in it; `msa` writes each path over
-  `column_order`. `Topology` (`topology.mojo`) holds a Kahn order (first in first out), each node's rank and
-  `remaining` (the length of its heaviest out-edge path); `compute_allowed` restricts it to a node subset, and
-  `compute`, `compute_allowed` and `recompute_remaining` work in place on reused buffers (`node_order_into`).
-  `cigar.mojo` holds `cigar_runs` and the zero-allocation walkers `pairing_from_cigar`, `query_at` and
-  `haplotype_at`, which take karan's CIGARs alone (=, X, M, I, D with lengths; stated in 24ec422).
+- **What.** `Graph` (`graph.mojo`) is flat arrays: per node a letter and a column, per edge a weight (the path steps
+  over it), in- and out-edge lists in creation order, and each sequence's path. `add` appends a sequence as new nodes;
+  `fuse_nodes` puts letter j on `aligned[j]` when the bytes are equal, else on the node with that byte in its column
+  (made if needed), and an inserted letter on a new column; `add_twin_path` repeats an identical read's path. `from_msa`
+  makes one column per MSA column and a node per distinct letter in it; `msa` writes each path over `column_order`
+  (Kahn's order of the columns; of the ready ones, the one made first, by a min-heap, since 081dae3). `Topology`
+  (`topology.mojo`) holds a Kahn order (first in first out), each node's rank and `remaining` (the length of its
+  heaviest out-edge path); `compute_allowed` restricts it to a node subset, and `compute`, `compute_allowed` and
+  `recompute_remaining` work in place on reused buffers (`node_order_into`). `cigar.mojo` holds `cigar_runs` and the
+  zero-allocation walkers `pairing_from_cigar`, `query_at` and `haplotype_at`, which take karan's CIGARs alone (=, X, M,
+  I, D with lengths; stated in 24ec422).
 - **Invariant.** After every fuse: nodes and columns acyclic, each path spells its sequence along edges, edge
   weights equal path steps, at most one node per letter in a column, every MSA row spells its sequence. `order` is
   a permutation with every edge forward and `rank` its inverse.
@@ -100,10 +102,10 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   `test_topology_against_brute_force`, `test_from_msa_then_msa_keeps_every_column`,
   `test_cigar_walkers_against_the_columns` (SAM's column rules) and `test_cigar_walkers_agree_with_karans_rows`
   (karan). Also `test_graph.mojo`, `test_topology_simd.mojo`, `test_cigar.mojo`.
-- **Known limitations.** `from_msa(rows).msa()` keeps every column's letters and every row, but moves columns that
-  no row orders: `AC-G`/`AC-G` comes back as `A-CG`/`A-CG`. `plegma poa -i` builds its start graph with `from_msa`,
-  so its MSA may reorder such columns. No test in the tree reproduces it;
-  `test_from_msa_then_msa_keeps_every_column` checks only that columns and rows are kept.
+- **Fixed.** Before 081dae3, `from_msa(rows).msa()` moved columns no row orders (`AC-G`/`AC-G` came back as
+  `A-CG`/`A-CG`), so `plegma poa -i` could reorder its input MSA's columns. It round-trips now:
+  `test_kernel_graph_bugs.mojo` `test_from_msa_then_msa_keeps_an_all_gap_column_in_place`,
+  `test_from_msa_then_msa_keeps_unlinked_columns_in_place`.
 
 ### 4. The alignment kernel
 
@@ -179,10 +181,11 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
 - **Tests.** `test_verify_pins_reference.mojo` `test_align_pinned_against_the_full_dp_on_repeats`,
   `test_threads_1_4_8_give_the_same_pinned_results`, `test_nested_spread_finishes_and_matches`; `test_pinned.mojo`
   (no better than its path or the full DP), `test_parallel_scratch.mojo`.
+- **Fixed.** Before aa104c2, `-B` (`PoaOptions.band_max`) did not reach the pinned windows (each got `b + f·m`
+  uncapped, so reads over 5,400 letters at the defaults ignored the cap under `-S`). The windows' reach is now the
+  whole read's, `_reach(b, f, band_max, m)`: `test_pins_bugs.mojo` `test_band_max_reaches_the_pinned_windows`
+  (`-B 8` computes fewer cells than `-B 64`).
 - **Known limitations.**
-  - Fixed in aa104c2: `-B` (`PoaOptions.band_max`) did not reach the pinned windows (each got `b + f·m` uncapped,
-    so reads over 5,400 letters at the defaults ignored the cap under `-S`). The windows' reach is now the whole
-    read's, `_reach(b, f, band_max, m)`; `test_pins_bugs.mojo` checks that `-B 8` computes fewer cells than `-B 64`.
   - Pinning loses to the full DP on 0–12% of reads in repeats, by up to about 20% of the score
     (`experiments/validate/pinned_dp_loss.mojo`; the unpinned banded kernel reaches the optimum on those reads).
 
@@ -203,7 +206,8 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
      after its batch.
   3. **Other copies' reads** (`anchored.find_foreign`, with 3 or more spanning reads): a one-sided read far from the
      spanning reads' consensus casts no vote.
-  4. **One-sided reads** (`_add_anchored`), longest first (`_longest_first`): left reads in `PREFIX`, right in
+  4. **One-sided reads** (`_add_anchored`), longest first, ties by letter order (`_longest_first`, which uses
+     `order._before` since 876ff1c): left reads in `PREFIX`, right in
      `SUFFIX`, aligned only to the part of the graph between the anchors (`_between_into`); pinned, letters landing
      outside it are inserted (`_past_anchor`); unpinned, the topology is restricted (`compute_allowed`).
   5. **No spanning read**: each side is assembled alone (`_one_side`; the two sides in a 2-worker `spread`,
@@ -216,26 +220,27 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
      joined backbone. One side alone is cut where fewer than `-c` (5) reads reach (`read_reach`,
      `trim_consensus`).
 - **Invariant.** Every read's path spells it along edges and its MSA row spells it; the consensus is a walk of
-  the graph (except an unjoined right part, below); under `GUIDE_ORDER` the result is the same for any input order
-  of the spanning reads; for any batch size the result is the same at any thread count; a join is at the true copy
-  number or declined.
+  the graph (except an unjoined right part, below); the result is the same for any input order of the spanning reads
+  under `GUIDE_ORDER`, and of the one-sided reads in any mode (876ff1c); for any batch size the result is the same at
+  any thread count; a join is at the true copy number or declined.
 - **Tests** (`test_verify_poa.mojo`): `test_rows_spell_reads_and_the_consensus_is_a_walk_for_every_shape`,
   `test_guide_order_gives_one_consensus_for_any_input_order` (permutation oracle),
   `test_thread_count_never_changes_the_result`, `test_large_read_sets_agree_across_threads`,
   `test_strand_check_inside_batches`, `test_a_failing_read_raises_after_its_batch`,
   `test_ends_checked_follows_the_ends_that_agree`, `test_join_sides_recovers_the_truth_or_declines`,
-  `test_join_sides_declines_inside_identical_tandem_copies`, `test_join_sides_never_joins_at_a_wrong_copy` (the
-  truth the sides were cut from), `test_read_reach_*` and `test_trim_consensus_matches_brute_force` (brute force),
-  `test_build_side_threads_agree_and_finish`. Also `test_poa.mojo`, `test_anchored_join.mojo`,
-  `test_poa_bugs.mojo` (the argument checks) and `experiments/validate/anchored_grid.py` (simulated local
+  `test_join_sides_declines_inside_identical_tandem_copies`, `test_join_sides_never_joins_at_a_wrong_copy` (the truth
+  the sides were cut from), `test_read_reach_*` and `test_trim_consensus_matches_brute_force` (brute force),
+  `test_build_side_threads_agree_and_finish`. Also `test_poa.mojo`, `test_anchored_join.mojo`, `test_poa_bugs.mojo` (the
+  argument checks, the tie order, `repeat_period`'s unit) and `experiments/validate/anchored_grid.py` (simulated local
   assemblies against their truth).
+- **Fixed.**
+  - 876ff1c: with no spanning read, one-sided reads tied on length were taken in input order, so the consensus
+    could depend on input order, against `-p`'s help text. Ties now go by letter order:
+    `test_poa_bugs.mojo` `test_one_sided_reads_give_one_consensus_in_any_input_order`.
+  - a0bae53: `repeat_period` returned the first period whose tolerance window (±max(1, p // 20)) won, not the unit
+    (2 for a unit of 3, 96 for 100). It now returns the distance inside that window where most k-mers recur:
+    `test_poa_bugs.mojo` `test_repeat_period_is_the_unit_length`.
 - **Known limitations.**
-  - With no spanning read, one-sided reads tied on length are taken in input order (`_longest_first` breaks ties by
-    index), so the consensus can depend on input order, against `-p`'s help text. The stage review found one case
-    in 60 rotated read sets (two 801-letter left reads swapped, at b335063). No test in the tree.
-  - `repeat_period` returns the first period whose tolerance window (±max(1, p // 20)) holds the most recurrences,
-    not the unit length: 2 for a unit of 3, 96 for 100 (`test_repeat_period_within_its_tolerance_and_zero_on_random`
-    records it). `_same_phase` searches half a period around each shift, and no wrong join from it was seen.
   - When the two sides stay apart, the right part comes from the right side's own graph and need not be a walk of
     the final graph (`test_unjoined_left_part_is_a_walk_and_the_right_part_recorded`). The CLI's `-r 4` path is a
     path of the final graph, so it is unaffected.
@@ -286,11 +291,9 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   `test_runs_change_only_run_lengths`, `test_most_likely_matches_a_brute_force_over_the_csv`,
   `test_periods_mask_and_sites_match_brute_force`, `test_polish_is_the_same_at_every_thread_count`. Also
   `test_polish.mojo`, `test_bands_runs.mojo`, `test_homopolymer.mojo`, and `test_polish_bugs.mojo` for the fixes
-  of 85f6bd7 and 7c9d5d1 (the model's numbers parsed correctly rounded, by `atof`).
+  of 85f6bd7, 7c9d5d1 (the model's numbers parsed correctly rounded, by `atof`) and 88a8c4a (`MAX_RUN` 200, so one
+  csv line with n = m = 1000 no longer allocates gigabytes: `test_b6_one_model_line_stays_small`).
 - **Known limitations.**
-  - The model's table is n by m with `MAX_RUN` 1000, so one csv line with n = m = 1000 allocates gigabytes before
-    the file is refused (the header and `A,0,*,*,1000,1000,1,1,-1` through `HomopolymerModel.parse`; no test in the
-    tree; 1.58 GB peak measured at b335063).
   - The likelihood stage never undoes a round, so a likelihood rise is not guaranteed over several rounds.
   - `polish` checks the lengths of `anchors` and `strands` and the member indices, not their values: an unknown
     anchor aligns `GLOBAL` and an unknown strand counts as unknown (`consensus` checks both).
@@ -316,10 +319,12 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   independent five-state Gotoh DP and the simulated haplotypes), `test_clustered_three_haplotypes_max_clusters_3`,
   `test_phased_against_the_oracles`. Also `test_clustered.mojo`, `test_order_clusters.mojo`, and
   `test_region_bugs.mojo` `test_f_cluster_rows_refuses_rows_of_another_width`.
-- **Known limitations.** With `options.poa.strand` (Mojo only), the POA turns poorly scoring reads and the
-  consensus sequences come out right, but `clustered_consensus` and `phased_consensus` align and place each read in
-  its original orientation: a reverse-complemented read lands at a high cost, whatever its haplotype. No test in
-  the tree; `design/clusters_region_surfaces.md` gives the input.
+- **Strand** (208d6d9). Under `options.poa.strand` (Mojo only), `clustered_consensus` and `phased_consensus` first
+  turn every spanning read to the longest spanning read's strand (`placement._oriented`: the reverse complement is
+  taken where it is nearer by unit edit distance, and the read's strand entry is swapped), then run with the strand
+  check off. `Placement.reversed` records which reads were turned. Before, the reads were placed as given, a
+  reverse-complemented one at a high cost whatever its haplotype: `test_region_bugs.mojo`
+  `test_i_strand_checked_reads_are_placed_on_their_strand`, `test_i_phased_places_strand_checked_reads_as_given`.
 
 ### 11. pgphase's region rules
 
@@ -379,10 +384,10 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
 - **Tests.** `python/test_surfaces.py` (in `pixi run test-python`): `ClusteredInvariants` (placements through the C
   API and Python), `SurfacesAgree` (CLI, C API and Python agree; each flag marshalled; `-t` and `--batch` bit-exact;
   `-d` a partition), `CApiEdges` (`init_sized` at every size, a short struct, batch edge cases, bad arguments),
-  `OptionsInit` and `FloatOptions` (the two fixes). Also `python/test_plegma.py`, `capi/test_capi.cpp`
+  `OptionsInit`, `FloatOptions` and `Letters` (the fixes). Also `python/test_plegma.py`, `capi/test_capi.cpp`
   (`test-capi`, `test-static`) and `experiments/validate/fuzz.py` (`pixi run fuzz`).
-- **Known limitations.** The CLI keeps IUPAC letters the C API makes N (stage 1). The CLI has no phased mode, and
-  `-d` is not `clustered_consensus`.
+- **Known limitations.** The CLI has no phased mode, and `-d` is not `clustered_consensus`. Since 811e90b `plegma poa`
+  reads letters other than ACGT as N, as the C API does (`Letters`, stage 1).
 
 ### 14. Tracing and threads
 
@@ -424,7 +429,7 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   - The oracle files `tests/test_verify_*.mojo`: each stage against an independent check (a plain DP from the
     definitions, brute force, karan, abPOA 1.5.7, minimap2 2.31, a Gotoh DP, an unbanded forward algorithm, the
     simulated truth).
-  - The regression files `tests/test_*_bugs.mojo` (kernel and graph, POA, polishing, region): one test per bug the
+  - The regression files `tests/test_*_bugs.mojo` (kernel and graph, pins, POA, polishing, region): one test per bug the
     stage review found, each failing before its fix.
   - `pixi run test-all`: those, the C API (shared and static), Python (`python/test_plegma.py`,
     `python/test_surfaces.py`) and 300 fuzz cases (`experiments/validate/fuzz.py`).
@@ -443,27 +448,19 @@ Confirmed and not fixed. Each stage's file gives the detail.
 
 | Limitation | Stage | Test or reproducer |
 |---|---|---|
-| `_minimizer_keys` gives no keys for 19–28-letter reads (guide order) | 2 | none; b |
-| No spanning read: one-sided reads tied on length make the consensus depend on input order | 7 | none; c |
-| `repeat_period` returns a period within its tolerance window, not the unit length | 7 | d |
-| `from_msa(rows).msa()` moves columns no row orders (`plegma poa -i`) | 3 | none; e |
-| The CLI keeps IUPAC letters (R, U, ...) where the C API makes them N | 1, 13 | none; f |
-| With `options.poa.strand`, clustered and phased place reversed reads in their original orientation | 10 | none; g |
-| One homopolymer-model line with n = m = 1000 allocates gigabytes | 9 | none; h |
-| N scores as a mismatch where abPOA scores 0 | 4 | `test_n_matches_nothing` |
-| `EXTENSION`'s docstring says "as far as it pays"; it matches abPOA `-m 2`, which can score below 0 | 4 | i |
-| Pinning loses to the full DP on 0–12% of reads in repeats | 6 | j |
+| N scores as a mismatch where abPOA scores 0 (a deviation, by design) | 4 | `test_n_matches_nothing` |
+| `EXTENSION`'s docstring says "as far as it pays"; it matches abPOA `-m 2`, which can score below 0 | 4 | a |
+| Pinning loses to the full DP on 0–12% of reads in repeats | 6 | b |
+| The RMQ chaining's tie rule is unchecked: no parity input makes an exact tie | 5 | c |
+| `reverse_complement` turns U into A, though U is no base elsewhere (met only under `-s`) | 1 | none |
 
-- b. Any 28-letter ACGT read at k 19, w 10 (`design/kernel_graph.md`).
-- c. Two left reads of equal length swapped in the input, no spanning read, `-P 0,0` (`design/poa.md`).
-- d. `test_verify_poa.mojo` `test_repeat_period_within_its_tolerance_and_zero_on_random` records it.
-- e. `from_msa(["AC-G", "AC-G"]).msa()` gives `A-CG`; `test_from_msa_then_msa_keeps_every_column` checks only that
-  columns and rows are kept.
-- f. Error-free reads with U or R at one place through `plegma poa -r 0` and `plegma_consensus`.
-- g. Two haplotypes' reads, some reverse-complemented, `options.poa.strand = True`
-  (`design/clusters_region_surfaces.md`).
-- h. The csv header and `A,0,*,*,1000,1000,1,1,-1` through `HomopolymerModel.parse` (`design/polish.md`).
-- i. `test_verify_kernel_graph.mojo` `test_extension_takes_abpoas_best_cell_not_the_empty_extension` (TTTT on AAAA
+- a. `test_verify_kernel_graph.mojo` `test_extension_takes_abpoas_best_cell_not_the_empty_extension` (TTTT on AAAA
   scores -4, as abPOA does).
-- j. `test_verify_pins_reference.mojo` `test_align_pinned_against_the_full_dp_on_repeats` (the bound) and
+- b. `test_verify_pins_reference.mojo` `test_align_pinned_against_the_full_dp_on_repeats` (the bound) and
   `experiments/validate/pinned_dp_loss.mojo` (the loss, measured at 7e99e1e).
+- c. Mutation M9 in `design/pins_reference.md` (ties to the lower leaf) passes the tests and the 800-case parity run.
+
+Fixed since the stage review, each with its regression test (stage sections above, `docs/refactor.md`): `-B` in the
+pinned windows (aa104c2), the guide order's short reads (779706f), the one-sided tie order (876ff1c), the unit from
+`repeat_period` (a0bae53), `from_msa` round trips (081dae3), the CLI's IUPAC letters (811e90b), strand in clustered
+and phased (208d6d9), and the homopolymer model's size (88a8c4a).

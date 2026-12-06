@@ -12,8 +12,9 @@ gives what it does, the invariant it must keep, and the test that checks the inv
 - `pinned_dp_loss.mojo`: how often and by how much pinning loses to the full DP on repeats.
 
 The parity counts, the repeat-loss table, the trace timings and the mutation table below were measured by the stage
-review at `7e99e1e` and are not re-run. Since then only `24ec422` touched these stages' inputs (U is no longer read
-as T by the kernel); no commit changed `seeds.mojo`, `chain.mojo`, `pins.mojo`, `pinned.mojo` or `reference.mojo`.
+review at `7e99e1e` and are not re-run. Since then `24ec422` changed these stages' inputs (U is no longer read as T
+by the kernel) and `aa104c2` capped the pinned windows' band at `band_max` (below); no commit changed `seeds.mojo`,
+`chain.mojo`, `pins.mojo` or `reference.mojo`.
 
 ## Seeds (`plegma/seeds.mojo`)
 
@@ -280,10 +281,6 @@ still cover the parallel and serial window paths.
 
 ## Known limitations
 
-- **Fixed in aa104c2: `-B`/`band_max` did not reach the pinned windows under `-S`.** Each window's reach was
-  `b + f * len(query)` uncapped, so reads over 5,400 letters at the defaults ignored the cap: on 6,000-letter reads
-  `-B 8` and `-B 64` gave the same cells (692,584) and MSA under `-S`, while `-N` gave 326,026 against 989,780 cells.
-  `tests/test_pins_bugs.mojo` checks that the seeded cap now narrows the windows. The gate moved no captured region.
 - **Pinning loses to the full DP on 0–12% of reads in repeats**, by up to about 20% of a read's score (table
   above). The pins, not the band, cost it. Checked as a bound (never above the full DP) by
   `test_align_pinned_against_the_full_dp_on_repeats`, which prints the per-family loss; measured by
@@ -291,3 +288,12 @@ still cover the parallel and serial window paths.
 - **Seed order and RMQ ties are not checked against minimap2.** Anchor order differs from minimap2's when `x` ties
   (no chain differed); no input in the parity run makes an exact RMQ tie (M9).
 - **U is no base in the seeds**, where minimap2 reads it as T. plegma is DNA only, so this is by design.
+
+## Fixed since the review
+
+- **aa104c2: `-B` (`band_max`) did not reach the pinned windows under `-S`.** Each window's reach was
+  `b + f * len(query)` uncapped, so reads over 5,400 letters at the defaults ignored the cap: on 6,000-letter reads
+  `-B 8` and `-B 64` gave the same cells (692,584) and MSA under `-S`, while `-N` gave 326,026 against 989,780 cells
+  (the review's measurement). The windows' reach is now the whole read's, `_reach(b, f, band_max, m)`. The gate
+  moved no captured region. Test: `tests/test_pins_bugs.mojo` `test_band_max_reaches_the_pinned_windows` (seeded
+  `-B 8` computes fewer cells than `-B 64`).

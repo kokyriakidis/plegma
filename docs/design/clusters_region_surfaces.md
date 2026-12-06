@@ -1,7 +1,8 @@
 # Several consensus sequences, diploid regions, and the surfaces
 
-The stages as the code stands on 2026-12-05, at 7c9d5d1 (354b75d holds the fixes to row widths, hap labels, the
-length guard and three clusters). For each stage: what it does, the invariant it must keep, and the test that checks it.
+The stages as the code stands on 2026-12-05, at 88a8c4a (354b75d holds the fixes to row widths, hap labels, the
+length guard and three clusters; 811e90b the CLI's letters; 208d6d9 strand in clustered and phased). For each
+stage: what it does, the invariant it must keep, and the test that checks it.
 
 Tests:
 
@@ -52,6 +53,13 @@ Invariants and tests:
 
 It checks `options` (`ConsensusOptions.check`), `max_clusters >= 1`, `0 <= min_freq <= 1`, and the anchor and strand
 counts (`consensus._check`).
+
+Under `options.poa.strand` (Mojo only; `plegma_options` has no strand field), since 208d6d9, it first turns every
+spanning read to the longest spanning read's strand (`placement._oriented`): a read's reverse complement is taken
+where it is nearer the longest by unit edit distance, and its `strands` entry (0 or 1) is swapped. One-sided reads
+stay as given, as `poa`'s strand check leaves them. The rest runs with the strand check off, so the moving rounds and
+the placements see every read on one strand. `Placement.reversed` records which reads were turned (the CIGAR is the
+reverse complement's). `phased_consensus` does the same.
 
 1. **First split** (`_first_split`). The builders are the reads not `INSIDE` (every read, as `BOTH`, when all are
    `INSIDE`). With `max_clusters >= 2` and two or more spanning builders, the spanning reads get a POA
@@ -190,7 +198,9 @@ Invariants and tests:
 - `-d N` does not call `clustered_consensus`. It runs `cluster_rows` on the MSA rows, then takes each cluster's
   heaviest path, polished against the cluster's reads. Each header lists the cluster's records. `-d` and `-a` refuse
   reads anchored at one end. The CLI has no phased mode.
-- Records are upper-cased; other bytes are kept (`records.upper`).
+- Records are upper-cased (`records.upper`). For `plegma poa`, any letter other than A, C, G and T then becomes N
+  (`records.acgt_or_n`, since 811e90b), as the C API reads it; `plegma ref` keeps its letters (a reference's IUPAC
+  codes). Test: `Letters.test_non_acgt_letters_read_alike`.
 - `plegma ref` (`_ref`) aligns every record to the first at minimap2's asm5 scores as costs (`on_reference`, `-F`
   flanks), falling back to pgrealign's costs, and builds the graph from the MSA. `test_surfaces.py` does not run it.
 - Tests: `SurfacesAgree.test_cli_flags` (`--version`, `-h`, `-v` to stderr only, bad values exit 1 with
@@ -237,18 +247,6 @@ test asserts which cases move). The scoring fields are also told apart by the pl
 
 ## Known limitations
 
-- **Strand is not kept in placements.** With `options.poa.strand` (Mojo only; `plegma_options` has no strand
-  field), the POA reverse-complements reads that score poorly and the consensus sequences come out right. But
-  `clustered_consensus` and `phased_consensus` place (and, in the moving rounds, assign) each read as given:
-  `_place_one` and `_assign_builder_read` never reverse-complement. The stage review saw every reverse-complemented
-  500-letter read land in cluster 0 at a cost of about 2,970, whatever its haplotype (measured at d4ed78f, not
-  re-run). No test in the tree. Input: two haplotypes' reads, some given reverse-complemented,
-  `options.poa.strand = True`, through `clustered_consensus` or `phased_consensus`; check each reversed read's
-  cluster and cost.
-- **The CLI keeps letters other than ACGT (R, U, ...)** and writes them in its consensus; the C API makes them N
-  before the POA, so the two give different consensus sequences on such reads. Since 24ec422 the kernel treats U
-  as matching nothing, like N, but the CLI still keeps the byte. N and lower-case ACGT agree. No test in the tree.
-  Input: error-free reads with U or R at one place, through `plegma poa -r 0` and `plegma_consensus`.
 - **`cluster_rows` checks row widths only when it clusters.** With `max_clusters < 2`, rows of unequal width
   return one cluster without an error. Read from the code; harmless, as no row is read.
 - **Worker failures are recomputed serially** in `_placed`, the moving rounds, `_made`, `_sides`, `_build_pair`
@@ -279,6 +277,16 @@ test asserts which cases move). The scoring fields are also told apart by the pl
 - **354b75d.** At `max_clusters = 3` the thin rules treated a three-cluster call as two, and a successful polish
   dropped the third cluster's spanning reads (12 of 18 kept). The rules now run only on exactly two clusters. Test:
   `test_g_three_clusters_keep_every_spanning_read`.
+
+- **811e90b.** `plegma poa` kept letters other than ACGT (R, Y, U, ...) in reads, the MSA and the consensus, where
+  the C API, which promises `plegma poa -r 0`'s result, makes them N. They are N now; `plegma ref` keeps its letters.
+  Gate identical. Test: `Letters.test_non_acgt_letters_read_alike`.
+- **208d6d9.** Under `options.poa.strand` the POA turned poorly scoring reads, but clustered's moving rounds and the
+  placements of clustered and phased aligned each read as given: the stage review saw every reverse-complemented
+  500-letter read land in cluster 0 at a cost of about 2,970, whatever its haplotype (at d4ed78f). Spanning reads
+  are turned to one strand first now, and `Placement.reversed` says which. Gate identical. Tests:
+  `test_region_bugs.mojo` `test_i_strand_checked_reads_are_placed_on_their_strand`,
+  `test_i_phased_places_strand_checked_reads_as_given`.
 
 ## Not covered by the oracle tests
 

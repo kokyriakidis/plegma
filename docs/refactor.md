@@ -16,7 +16,7 @@ Each commit is one of three kinds, never mixed:
 |---|---|---|
 | Move, delete, rename, idiom | identical | `experiments/validate/gate.sh BASE OUT`, plus the touched module's tests |
 | New test | identical (no library change) | the test, failing first where it guards a bug |
-| Bug fix | may change | its own commit: a test, the gate's differences explained, region cases on the held-out chromosomes, pgphaseMojo's gate on the new pin |
+| Bug fix | may change | its own commit: a test, the gate's differences explained, held-out region cases, pgphaseMojo's gate |
 
 `gate.sh` builds the CLI, the C API and `region_cases`, writes `golden.py`'s outputs (8,004 command runs and 200
 library cases over fixed random inputs, with shasta2's homopolymer model too) and runs all 345,451 captured HG002
@@ -59,25 +59,35 @@ accepted. Every fix is its own commit with its reproducer as a regression test (
 | Fixed | Commit | Outputs moved |
 |---|---|---|
 | `plegma_options_init` wrote 72 bytes into an older caller's 64 | 81f8283 | none |
-| C API floats (band_f, two_lengths_db, min_freq) read as their float32 | a657788 | C API = `plegma poa -r 0` on 200 of 200 golden cases (199 before) |
+| C API floats (band_f, two_lengths_db, min_freq) read as float32 | a657788 | (5) |
 | region pick costs ignored affine scoring; binomial tail underflow past 1,074 reads | 99fd5d9 | none |
 | `poa` checked no options, anchor counts or INSIDE reads | a2670f7 | none |
-| polish: INSIDE reads aligned whole; no argument checks; likelihood underflow (+1e300 gains); length -1 as 0 | 85f6bd7 | chr20:66206004 loses an AAAA none of its 11 reads carries |
-| U matched T in the kernel, not in the graph; stale `heaviest_path_into` scratch; k = 32 shift | 24ec422 | none |
-| `cluster_rows` row widths; haplotype labels past 2; length guard on the first read alone; third cluster dropped | 354b75d | none |
+| polish: INSIDE aligned whole; no argument checks; likelihood underflow; length -1 as 0 | 85f6bd7 | (3) |
+| U matched T in the kernel, not the graph; stale `heaviest_path_into` scratch; k = 32 shift | 24ec422 | none |
+| `cluster_rows` widths; labels past 2; length guard on the first read; third cluster dropped | 354b75d | none |
 | homopolymer model numbers 1-3 ulp off (not correctly rounded) | 7c9d5d1 | none |
-| `-B` (band_max) did not reach the pinned windows under `-S` (reads past 5,400 letters) | aa104c2 | none captured; such reads' DP narrows |
+| `-B` did not reach the pinned windows under `-S` (reads past 5,400 letters) | aa104c2 | none captured (4) |
+| `_minimizer_keys` gave no keys to 19-28-letter reads | 779706f | (1) |
+| no spanning read: one-sided reads tied on length went in input order | 876ff1c | (1) |
+| `repeat_period` gave a period within its window, not the unit | a0bae53 | none |
+| `from_msa(rows).msa()` moved columns no row orders (`plegma poa -i`) | 081dae3 | 527 golden MSAs reordered (2) |
+| `plegma poa` kept IUPAC letters the C API makes N | 811e90b | none |
+| with `strand`, clustered and phased placed reversed reads as given | 208d6d9 | none |
+| one homopolymer-model line with n = m = 1000 allocated gigabytes (`MAX_RUN` 200 now) | 88a8c4a | none |
 
-Open (confirmed; each changes outputs, so each lands only with its effect measured on the region cases and
-pgphaseMojo's HiFi benchmark):
+1. 779706f and 876ff1c were gated together: golden consensus outputs identical; MSA and GFA layouts of tied reads
+   moved; one region moved, chr19:57873332-57881096, outside the benchmark.
+2. Region runs and every consensus identical; each moved MSA (`-r 1`) has the same rows with the same columns in
+   another order.
+3. chr20:66206004 loses an AAAA none of its 11 reads carries (a likelihood underflow's +1e300 gains gone).
+4. Such reads' DP narrows; no captured read reaches the cap.
+5. The C API's consensus equals `plegma poa -r 0`'s on 200 of 200 golden cases (199 before).
 
-- `_minimizer_keys` gives no keys to 19-28-letter reads, so the guide order does not pair identical short reads.
-- With no spanning read, one-sided reads tied on length make the consensus depend on input order.
-- `repeat_period` returns a period within its tolerance window, not the unit length (no wrong join seen).
-- `from_msa(rows).msa()` moves columns no row orders (`plegma poa -i`).
-- The CLI keeps IUPAC letters the C API makes N.
-- With `strand`, clustered and phased place reverse-complemented reads in their original orientation (Mojo API).
-- One homopolymer-model line with n = m = 1000 allocates gigabytes (MAX_RUN allows it).
+Open (confirmed, not fixed; `docs/design.md`, "Known limitations, all stages"):
+
+- Pinning loses to the full DP on 0-12% of reads in repeats (`experiments/validate/pinned_dp_loss.mojo`).
+- The RMQ chaining's tie rule is unchecked: no parity input makes an exact tie.
+- `reverse_complement` turns U into A, though U is no base elsewhere (met only under `-s`).
 
 Not bugs: EXTENSION scores as abPOA -m 2 does (below 0 when nothing pays; the docstring overstates); N is a
 mismatch (abPOA scores it 0); the CIGAR walkers take karan's CIGARs alone (stated); nested `spread` ran 300 rounds

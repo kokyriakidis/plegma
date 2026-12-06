@@ -2,7 +2,7 @@
 
 `polish` and `polish_with_scratch` (`plegma/polish.mojo`) take a consensus, the sequences, the `members` to polish
 against, and optional per-sequence `anchors` and `strands`. They run up to three stages: edit distance, pair-HMM
-likelihood, and homopolymer run lengths. This file describes each stage as the code is now (7c9d5d1), the invariant
+likelihood, and homopolymer run lengths. This file describes each stage as the code is now (88a8c4a), the invariant
 it must keep, and the test that checks it.
 
 Test files:
@@ -177,7 +177,8 @@ count.
 
 - One header line, then one line per (base, strand, left, right, n, m). Each number is parsed whole and read with
   `atof`, so values are correctly rounded.
-- n and m past `MAX_RUN` (1000) are refused. The table is flat, of size `4 * 2 * 25 * n_count * m_count`.
+- n and m past `MAX_RUN` (200 since 88a8c4a; shasta2's models stop at 50–60) are refused. The table is flat, of
+  size `4 * 2 * 25 * n_count * m_count`.
 - Every row must be whole, every flank row must have its `*` row, and every base and strand must have `*` rows.
   These checks run after the table is allocated.
 - The prior is the `*` rows' counts per n, pooled over bases and strands, plus one for each n present.
@@ -225,11 +226,6 @@ Also `test_parallel_scratch.mojo::test_polish_parallel_single_and_multi_segment_
 
 ## Known limitations
 
-- **One model line with n = m = 1000 allocates gigabytes.** The table is n by m. A csv of the header and one line
-  such as `A,0,*,*,1000,1000,1,1,-1` allocates the whole table before the whole-row check refuses the file. The
-  review measured a 1.58 GB peak for an 86-byte file of that kind, and 3.95 GB for a valid 231 KB model with
-  n = 1000 (`table` 200 M floats, `by_n` 303 M); measured at b335063, not re-run. No test in the tree; the
-  reproducer is `HomopolymerModel.parse` on that text.
 - **`polish` does not check anchor or strand values.** An unknown anchor aligns `GLOBAL`, and an unknown strand
   counts as unknown. `consensus` checks both (`test_polish.mojo::test_consensus_checks_its_arguments`); `polish`
   checks only the lengths and the member indices.
@@ -254,6 +250,11 @@ Each test is in `tests/test_polish_bugs.mojo` and failed before its fix.
 - **B5** (7c9d5d1). `_Fields.decimal` added 0.1^k digit by digit: `-31.6376` read as
   -31.637600000000003, and 29,896 of the HiFi model's 76,092 values were off by up to 3 ulp. Each number is now
   read with `atof`. Test: `test_b5_model_values_are_correctly_rounded`.
+- **B6** (88a8c4a). The table is dense in n and m, and `MAX_RUN` was 1000: a csv of the header and one line such as
+  `A,0,*,*,1000,1000,1,1,-1` allocated the whole table before the whole-row check refused the file. The review
+  measured a 1.58 GB peak for an 86-byte file of that kind, and 3.95 GB for a valid 231 KB model with n = 1000
+  (measured at b335063). `MAX_RUN` is 200 now, which caps a model at about 160 MB. Gate identical. Test:
+  `test_b6_one_model_line_stays_small`.
 
 The refactor 8a4eb9d removed the serial copies of the polish, likelihood and `_Paths.fill` segment loops. Each
 worker body now exists once, and with one thread `spread` runs it on the caller's thread.
