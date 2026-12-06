@@ -781,7 +781,7 @@ def plegma_result_members(
         return 0
     ref members = result.value()[].members[part]
     if reads:
-        reads.value()[] = members.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        reads.value()[] = members.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]() if len(members) > 0 else None
     return len(members)
 
 

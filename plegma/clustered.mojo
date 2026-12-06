@@ -799,6 +799,10 @@ def clustered_consensus_batch(
     """Runs `clustered_consensus` across multiple independent loci in parallel over `options.poa.threads`, reusing
     one `ConsensusScratch` per worker thread."""
     options.check()
+    if max_clusters < 1:
+        raise Error(t"max_clusters {max_clusters}: must be 1 or more")
+    if not (min_freq >= 0.0 and min_freq <= 1.0):
+        raise Error(t"min_freq {min_freq}: must be within 0 and 1")
     var n = len(seqs_batch)
     if len(anchors_batch) != 0 and len(anchors_batch) != n:
         raise Error(t"{len(anchors_batch)} anchor lists for {n} loci")

@@ -426,10 +426,18 @@ int main(int argc, char** argv)
         }
         check(threw, "max_clusters 0 fails");
         plegma_result* plain = plegma_consensus(0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-        const std::int32_t* ids = nullptr;
-        check(plegma_result_members(plain, 0, &ids) == 0 and plegma_result_cigar(plain, 0, nullptr) == nullptr,
+        const std::int32_t* ids = reinterpret_cast<const std::int32_t*>(1);
+        check(plegma_result_members(plain, 0, &ids) == 0 and ids == nullptr and
+                  plegma_result_cigar(plain, 0, nullptr) == nullptr,
               "a plain consensus has no members or placements");
         plegma_result_free(plain);
+        plegma_result* empty_clustered =
+            plegma_clustered_consensus(0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 2, 0.25f);
+        const std::int32_t sentinel = 42;
+        ids = &sentinel;
+        check(plegma_result_members(empty_clustered, 0, &ids) == 0 and ids == nullptr,
+              "empty clustered part sets *reads = NULL");
+        plegma_result_free(empty_clustered);
 
         // Reusable Scratch and internal threads > 1 match fresh 1-thread calls bit-for-bit.
         plegma::Scratch scratch;

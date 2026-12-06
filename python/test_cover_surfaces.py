@@ -738,6 +738,16 @@ class Traces(unittest.TestCase):
         plain = plegma.phased_consensus(reads, haps, anchors=anchors, pinned=0)
         self.assertEqual((consensus, members), (plain.consensus, plain.members))
 
+    def test_handle_of_rejects_non_handle_with_type_error_and_empty_cigar_keeps_cluster(self):
+        with self.assertRaises(TypeError):
+            plegma.consensus(["ACGT"], model=123)
+        with self.assertRaises(TypeError):
+            plegma.consensus(["ACGT"], scratch="not-a-scratch")
+        got = plegma.clustered_consensus(["", ""], max_clusters=2, min_freq=0.25, pinned=0)
+        self.assertEqual(len(got.consensus), 1)
+        self.assertEqual(got.placements[0].cigar, "")
+        self.assertEqual(got.placements[0].cluster, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

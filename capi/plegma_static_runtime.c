@@ -20,6 +20,7 @@
 
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,7 +143,7 @@ static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
 static Task* g_queue_head = NULL;
 static Task* g_queue_tail = NULL;
 static pthread_t g_workers[PLEGMA_MAX_POOL_WORKERS];
-static int g_worker_count = 0;
+static atomic_int g_worker_count = 0;
 static int g_idle_workers = 0;
 static int g_pool_shutdown = 0;
 static __thread int t_is_pool_worker = 0;
@@ -173,7 +174,7 @@ static void atfork_child(void)
     pthread_cond_init(&g_pool_cond, NULL);
     g_queue_head = NULL;
     g_queue_tail = NULL;
-    g_worker_count = 0;
+    atomic_store_explicit(&g_worker_count, 0, memory_order_relaxed);
     g_idle_workers = 0;
     g_pool_shutdown = 0;
     t_is_pool_worker = 0;
@@ -271,18 +272,20 @@ static void ensure_pool_workers(size_t requested)
         max_workers = PLEGMA_MAX_POOL_WORKERS;
     }
     int target = requested > (size_t)max_workers ? max_workers : (int)requested;
-    if (target <= g_worker_count) {
+    if (target <= atomic_load_explicit(&g_worker_count, memory_order_acquire)) {
         return;
     }
     /* Create threads under g_init_mutex (never holding g_pool_mutex across pthread_create). */
     pthread_mutex_lock(&g_init_mutex);
-    if (!g_pool_shutdown && g_worker_count < target) {
-        for (int i = g_worker_count; i < target; i++) {
+    int count = atomic_load_explicit(&g_worker_count, memory_order_relaxed);
+    if (!g_pool_shutdown && count < target) {
+        while (count < target) {
             pthread_t tid;
             if (pthread_create(&tid, NULL, pool_worker, NULL) != 0) {
                 break;
             }
-            g_workers[g_worker_count++] = tid;
+            g_workers[count++] = tid;
+            atomic_store_explicit(&g_worker_count, count, memory_order_release);
         }
     }
     pthread_mutex_unlock(&g_init_mutex);
@@ -295,10 +298,11 @@ __attribute__((destructor)) static void plegma_static_runtime_shutdown(void)
     g_pool_shutdown = 1;
     pthread_cond_broadcast(&g_pool_cond);
     pthread_mutex_unlock(&g_pool_mutex);
-    for (int i = 0; i < g_worker_count; i++) {
+    int count = atomic_load_explicit(&g_worker_count, memory_order_acquire);
+    for (int i = 0; i < count; i++) {
         (void)pthread_join(g_workers[i], NULL);
     }
-    g_worker_count = 0;
+    atomic_store_explicit(&g_worker_count, 0, memory_order_release);
     pthread_mutex_unlock(&g_init_mutex);
 }
 

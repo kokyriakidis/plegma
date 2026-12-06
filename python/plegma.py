@@ -278,6 +278,8 @@ def _int32s(values, what):
 def _handle_of(obj, what):
     if obj is None:
         return None
+    if not hasattr(obj, "_handle"):
+        raise TypeError(f"expected {what} or None, got {type(obj).__name__}")
     if obj._handle is None:
         raise ValueError(f"{what} is closed")
     return obj._handle
@@ -389,9 +391,9 @@ class Clustered:
         for read in range(count):
             raw = _Placement()
             cigar = _lib.plegma_result_cigar(result, read, ctypes.byref(raw))
-            if not cigar:
+            if cigar is None:
                 raw.cluster = -1
-            self.placements.append(Placement(raw, cigar.decode() if cigar else ""))
+            self.placements.append(Placement(raw, cigar.decode() if cigar is not None else ""))
 
     def __repr__(self):
         return f"Clustered({len(self.consensus)} clusters, {[len(m) for m in self.members]} reads)"

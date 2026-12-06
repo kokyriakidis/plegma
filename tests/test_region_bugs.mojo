@@ -3,12 +3,12 @@ each failed before its fix."""
 
 from std.math import lgamma, exp, log
 from std.random import random_ui64, seed
-from std.testing import assert_equal, assert_true, TestSuite
+from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 
 from karan import Mode
 
 from plegma.alphabet import reverse_complement
-from plegma.clustered import clustered_consensus
+from plegma.clustered import clustered_consensus, clustered_consensus_batch
 from plegma.clusters import cluster_rows
 from plegma.consensus import ConsensusOptions, ConsensusScratch
 from plegma.homopolymer import HomopolymerModel
@@ -274,6 +274,20 @@ def test_i_phased_places_strand_checked_reads_as_given() raises:
         phased_worst = max(phased_worst, phased.placements[r].cost)
     assert_true(phased.consensus[0] == one and phased.consensus[1] == two, "phased: the haplotypes")
     assert_equal(phased_worst, 0, String(t"phased: an error-free read placed at cost {phased_worst}"))
+
+
+def test_clustered_consensus_batch_validates_on_empty_batch() raises:
+    var empty = List[List[List[UInt8]]]()
+    with assert_raises():
+        _ = clustered_consensus_batch(empty, max_clusters=0)
+    with assert_raises():
+        _ = clustered_consensus_batch(empty, min_freq=-0.1)
+    with assert_raises():
+        _ = clustered_consensus_batch(empty, min_freq=1.5)
+    var bad_opts = ConsensusOptions()
+    bad_opts.poa.order = 99
+    with assert_raises():
+        _ = clustered_consensus_batch(empty, options=bad_opts)
 
 
 def main() raises:
