@@ -456,6 +456,8 @@ def _pick_unambiguous(
     `right`."""
     ref chosen = placings[best]
     for c in range(len(placings)):
+        if c == best:
+            continue
         ref p = placings[c]
         var at_end = p.cut_left >= len(left)
         var meets = chosen.lands(p.cut_left - 1 if at_end else p.cut_left)

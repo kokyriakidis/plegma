@@ -151,6 +151,8 @@ def polished(
     homopolymers: HomopolymerModel,
 ) raises -> List[List[UInt8]]:
     """As `polished`, reusing `scratch` across calls."""
+    options.check()
+    _check(len(seqs), anchors, strands)
     var strand_of = strands.copy()
     for r in made.reversed:
         if r < len(strand_of) and strand_of[r] != STRAND_UNKNOWN:

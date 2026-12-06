@@ -141,6 +141,8 @@ def poa_with_scratch(
 ) raises -> Poa:
     """As `poa`, reusing `aligner` and `karan_aligner` across calls."""
     options.check()
+    if len(names) != len(seqs):
+        raise Error(t"poa: {len(names)} names for {len(seqs)} sequences")
     if len(anchors) != len(seqs):
         raise Error(t"poa: {len(anchors)} anchors for {len(seqs)} sequences")
     for anchor in anchors:

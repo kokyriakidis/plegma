@@ -4,11 +4,13 @@ fix."""
 from std.random import random_ui64, seed
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 
-from plegma.consensus import ConsensusOptions, consensus
+from plegma.consensus import ConsensusOptions, ConsensusScratch, consensus, polished
 from plegma.graph import Graph
-from plegma.join import repeat_period
+from plegma.homopolymer import HomopolymerModel
+from plegma.join import _Placing, _pick_unambiguous, repeat_period
 from plegma.kernel import BOTH, INSIDE, LEFT, RIGHT
 from plegma.poa import PoaOptions, poa
+from plegma.trace import Trace
 
 
 def _random(length: Int) -> List[UInt8]:
@@ -168,6 +170,48 @@ def test_a_starting_msa_without_a_letter_is_refused() raises:
         names.append(String(t"r{k}"))
     with assert_raises(contains="hold no letter"):
         _ = poa(names, reads, anchors, PoaOptions(), Graph.from_msa(["e"], ["----"]))
+
+
+def test_poa_rejects_mismatched_names_length() raises:
+    var seqs = _three()
+    var names: List[String] = ["a", "b"]
+    with assert_raises():
+        _ = poa(names, seqs, [BOTH, BOTH, BOTH], PoaOptions(), Graph())
+
+
+def test_polished_validates_options_and_lengths() raises:
+    var seqs = _three()
+    var names: List[String] = ["a", "b", "c"]
+    var made = poa(names, seqs, [BOTH, BOTH, BOTH], PoaOptions(), Graph())
+    var scratch = ConsensusScratch()
+    var bad_opts = ConsensusOptions()
+    bad_opts.poa.order = 99
+    with assert_raises():
+        _ = polished(scratch, made, seqs, [BOTH, BOTH, BOTH], List[Int](), bad_opts, HomopolymerModel())
+    with assert_raises():
+        _ = polished(scratch, made, seqs, [BOTH, BOTH], List[Int](), ConsensusOptions(), HomopolymerModel())
+    with assert_raises():
+        _ = polished(scratch, made, seqs, [BOTH, BOTH, BOTH], [0, 1], ConsensusOptions(), HomopolymerModel())
+
+
+def test_pick_unambiguous_skips_best_self_comparison() raises:
+    var left = List[UInt8](length=300, fill=UInt8(ord("A")))
+    var right = List[UInt8](length=300, fill=UInt8(ord("A")))
+    var placings: List[_Placing] = [
+        _Placing(
+            diagonal=-50,
+            cut_left=250,
+            cut_right=250,
+            edits=0,
+            letters=250,
+            how="self",
+            path=List[Int](),
+            path_from=0,
+            edits_after=List[Int](),
+        )
+    ]
+    var joined = _pick_unambiguous(left, right, placings, 0, Trace())
+    assert_equal(len(joined), 300)
 
 
 def main() raises:
