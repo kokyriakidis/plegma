@@ -418,15 +418,32 @@ struct HomopolymerModel(Copyable, Movable):
         """The run length n most likely given the reads' lengths `lengths` (each on `strands`' strand: 0, 1 or
         `STRAND_UNKNOWN`), `base` between `left` and `right` (0..3, or `FLANK_UNKNOWN`): the n that maximizes
         log P(n) plus the sum of log P(m | n, ...), the shorter on ties; -1 when no n is in the model."""
+        var scores = List[Float64]()
+        var cnt = List[Int]()
+        return self.most_likely_with_scratch(base, left, right, lengths, strands, scores, cnt)
+
+    def most_likely_with_scratch(
+        self,
+        base: Int,
+        left: Int,
+        right: Int,
+        lengths: List[Int],
+        strands: List[Int],
+        mut scores: List[Float64],
+        mut cnt: List[Int],
+    ) -> Int:
+        """As `most_likely`, reusing caller-supplied `scores` and `cnt` scratch buffers."""
         if self.n_count == 0 or base < 0 or base > 3 or left < 0 or left >= _FLANKS or right < 0 or right >= _FLANKS:
             return -1
         # Every n at once, a vector at a time, for strands 0, 1, and STRAND_UNKNOWN alike.
         comptime W = simd_width_of[DType.float64]()
         var first = ((base * _FLANKS + left) * _FLANKS + right) * self.n_pad
-        var scores = List[Float64](capacity=self.n_pad)
+        scores.resize(self.n_pad, 0.0)
         for n in range(self.n_pad):
-            scores.append(self.start[first + n])
-        var cnt = List[Int](length=self.n_count, fill=0)
+            scores[n] = self.start[first + n]
+        cnt.resize(self.n_count, 0)
+        for n in range(self.n_count):
+            cnt[n] = 0
         var out = scores.unsafe_ptr()
         var rows = self.by_n.unsafe_ptr()
         for k in range(len(lengths)):

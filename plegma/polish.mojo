@@ -23,12 +23,18 @@ from .bands import (
     _Paths,
     _Realigned,
     _SegmentEdits,
+    _active_segments,
     _applied,
     _backward_column,
     _code,
+    _decode_edit,
+    _edit_span,
     _forward_column,
-    _periods,
+    _longest_first_indices,
+    _mark_dirty,
     _segments,
+    _segment_blocks,
+    _use_flat_tasks,
     past_the_end,
 )
 from .homopolymer import HomopolymerModel
@@ -218,7 +224,6 @@ def _pick_segment_edits(
     block_base: Int = 0,
 ) -> _SegmentEdits:
     """Selects the best non-overlapping (`APART` apart, or single if `alone`) edits for segment starting at `s`."""
-    comptime LETTERS = "ACGT"
     var n_gains = len(gains) if gain_len < 0 else gain_len
     var cur_len = len(current)
     var keys = List[UInt64]()
@@ -239,34 +244,16 @@ def _pick_segment_edits(
     var chosen = List[Int]()
     for key in keys:
         var x = Int(key & 0xFFFFFFFF)
-        var start: Int
-        var end: Int
-        var text = List[UInt8]()
-        if x < n_gains:
-            var slot = x % SLOTS
-            start = s + x // SLOTS
-            end = start if slot < 4 else start + 1
-            if slot < 4:
-                text.append(LETTERS.as_bytes()[slot])
-            elif slot > 4:
-                text.append(LETTERS.as_bytes()[slot - 5])
-        else:
-            var b = x - n_gains
-            var i = block_at[b]
-            var p = block_period[b]
-            if block_copy[b]:
-                start = i
-                end = i
-                for t in range(i - p, i):
-                    text.append(current[t])
-            else:
-                start = i - p
-                end = i
+        var span = _edit_span(s, n_gains, x, block_at, block_period, block_copy)
         var far = True
         for q in chosen:
-            far = far and abs(q - start) >= APART
+            far = far and abs(q - span[0]) >= APART
         if not far:
             continue
+        var start = span[0]
+        var end = span[1]
+        var text = List[UInt8]()
+        _decode_edit(current, s, n_gains, x, block_at, block_period, block_copy, start, end, text)
         chosen.append(start)
         out.starts.append(start)
         out.ends.append(end)
@@ -274,24 +261,6 @@ def _pick_segment_edits(
         if alone:
             break
     return out^
-
-
-def _active(bounds: List[Int], site: List[Bool], dirty: List[Bool], length: Int) -> List[Int]:
-    """The segments of `bounds` a round scores: those holding a site and a letter changed since they were last scored
-    (`dirty`)."""
-    var active = List[Int]()
-    for g in range(len(bounds) - 1):
-        var s = bounds[g]
-        var e = bounds[g + 1]
-        var top = e + 1 if e == length else e
-        var any_site = False
-        var any_dirty = False
-        for i in range(s, top):
-            any_site = any_site or site[i]
-            any_dirty = any_dirty or dirty[i]
-        if any_site and any_dirty:
-            active.append(g)
-    return active^
 
 
 def _edits_by_task(
@@ -346,14 +315,7 @@ def _edits_by_task(
         var bat = List[Int]()
         var bper = List[Int]()
         var bcop = List[Bool]()
-        for i in range(s, top):
-            if site[i]:
-                _periods(current, i, s, periods)
-                for p in periods:
-                    for copy in range(2):
-                        bat.append(i)
-                        bper.append(p)
-                        bcop.append(copy == 1)
+        _segment_blocks(current, s, top, site, periods, bat, bper, bcop)
         block_off.append(block_off[idx] + len(bat))
         seg_block_at.append(bat^)
         seg_block_period.append(bper^)
@@ -361,11 +323,7 @@ def _edits_by_task(
     var total_gains = gain_off[n_active]
     var total_blocks = block_off[n_active]
     # Order segments longest-first so repeat stragglers launch first across all workers.
-    var seg_order = List[UInt64](capacity=n_active)
-    for idx in range(n_active):
-        seg_order.append((UInt64(seg_e[idx] - seg_s[idx]) << 32) | UInt64(idx))
-    sort(seg_order)
-    seg_order.reverse()
+    var seg_order = _longest_first_indices(bounds, active)
     var seg_rank = List[Int](capacity=n_active)
     for pos in range(n_active):
         seg_rank.append(Int(seg_order[pos] & 0xFFFFFFFF))
@@ -497,12 +455,7 @@ def _edits_by_segment(
     var seg_workers = thread_count(threads, n_active)
     while len(scratch.edit_workers) < seg_workers:
         scratch.edit_workers.append(_EditWorker())
-    var seg_order = List[UInt64](capacity=n_active)
-    for idx in range(n_active):
-        var g = active[idx]
-        seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
-    sort(seg_order)
-    seg_order.reverse()
+    var seg_order = _longest_first_indices(bounds, active)
     var seg_edits = List[_SegmentEdits](length=n_active, fill=_SegmentEdits())
     var seg_edits_p = seg_edits.unsafe_ptr()
     var pool = Span(scratch.edit_workers)
@@ -541,17 +494,7 @@ def _edits_by_segment(
             w.gains.resize((top - s) * SLOTS, 0)
             for x in range(len(w.gains)):
                 w.gains[x] = 0
-            w.block_at.clear()
-            w.block_period.clear()
-            w.block_copy.clear()
-            for i in range(s, top):
-                if site[i]:
-                    _periods(current, i, s, w.periods)
-                    for p in w.periods:
-                        for copy in range(2):
-                            w.block_at.append(i)
-                            w.block_period.append(p)
-                            w.block_copy.append(copy == 1)
+            _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
             w.block_gain.resize(len(w.block_at), 0)
             for b in range(len(w.block_gain)):
                 w.block_gain[b] = 0
@@ -751,10 +694,10 @@ def _edit_rounds(
         var mask = RepeatMask(Span(current), REPEAT_K, REPEAT_DISTANCE)
         var bounds = _segments(current, paths.discord, mask)
 
-        var active = _active(bounds, site, dirty, length)
+        var active = _active_segments(bounds, site, dirty, length, paths, count, False)
         var edits = _SegmentEdits()
         var n_active = len(active)
-        if threads > 1 and n_active >= 1 and n_active < 2 * threads and n_active * count >= 4:
+        if _use_flat_tasks(threads, n_active, count):
             _edits_by_task(scratch, sequences, unique, weight, current, bounds, active, mask, one_each, threads, edits)
         elif n_active > 0:
             _edits_by_segment(
@@ -773,10 +716,7 @@ def _edit_rounds(
         previous_dirty = dirty^
         current = next^
         unchecked = True
-        dirty = List[Bool](length=len(current) + 1, fill=False)
-        for m in marks:
-            for q in range(max(0, m - 2 * SEGMENT), min(len(current) + 1, m + 2 * SEGMENT)):
-                dirty[q] = True
+        dirty = _mark_dirty(len(current), marks)
     if unchecked:
         paths.fill(aligner, realigned, current, sequences, unique, anchors, weight, threads=threads)
         if paths.total >= previous_total:
@@ -802,7 +742,7 @@ def polish_with_scratch(
     """As `polish`, reusing `aligner` and `scratch` across calls."""
     _check(sequences, members, anchors, strands)
     var current = consensus.copy()
-    if len(members) == 0:
+    if len(members) == 0 or (rounds == 0 and likely_rounds == 0 and not homopolymers.loaded()):
         return current^
     var unique = List[Int]()
     var weight = List[Int]()

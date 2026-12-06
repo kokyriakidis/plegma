@@ -16,15 +16,19 @@ from .bands import (
     PolishScratch,
     REPEAT_DISTANCE,
     REPEAT_K,
+    SLOTS,
+    RepeatMask,
     _Realigned,
     _SegmentEdits,
+    _active_segments,
     _applied,
-    RepeatMask,
-    SEGMENT,
-    SLOTS,
     _code,
-    _periods,
+    _decode_edit,
+    _longest_first_indices,
+    _mark_dirty,
+    _segment_blocks,
     _segments,
+    _use_flat_tasks,
 )
 
 comptime MAX_COPYING = 0.7
@@ -373,54 +377,8 @@ def _pick_likely_edit(
     if best_x < 0:
         return out^
     out.has_edit = True
-    if best_x < len(gains):
-        var slot = best_x % SLOTS
-        var start = s + best_x // SLOTS
-        out.start = start
-        out.end = start if slot < 4 else start + 1
-        if slot < 4:
-            out.text.append(LETTERS.as_bytes()[slot])
-        elif slot > 4:
-            out.text.append(LETTERS.as_bytes()[slot - 5])
-    else:
-        var b = best_x - len(gains)
-        var i = block_at[b]
-        var p = block_period[b]
-        if block_copy[b]:
-            out.start = i
-            out.end = i
-            for t in range(i - p, i):
-                out.text.append(current[t])
-        else:
-            out.start = i - p
-            out.end = i
+    _decode_edit(current, s, len(gains), best_x, block_at, block_period, block_copy, out.start, out.end, out.text)
     return out^
-
-
-def _whole_active(
-    bounds: List[Int], site: List[Bool], dirty: List[Bool], paths: _Paths, count: Int, length: Int
-) -> List[Int]:
-    """The segments of `bounds` a likelihood round scores: those holding a site and a letter changed since they were
-    last scored (`dirty`), which no read's alignment starts or ends inside."""
-    var active = List[Int]()
-    for g in range(len(bounds) - 1):
-        var s = bounds[g]
-        var e = bounds[g + 1]
-        var top = e + 1 if e == length else e
-        var any_site = False
-        var any_dirty = False
-        for i in range(s, top):
-            any_site = any_site or site[i]
-            any_dirty = any_dirty or dirty[i]
-        if not any_site or not any_dirty:
-            continue
-        var partial = False
-        for k in range(count):
-            var overlaps = paths.span_end[k] > s and paths.span_start[k] < e
-            partial = partial or (overlaps and (paths.span_start[k] > s or paths.span_end[k] < e))
-        if not partial:
-            active.append(g)
-    return active^
 
 
 def _likely_edits_by_task(
@@ -483,14 +441,7 @@ def _likely_edits_by_task(
         var bat = List[Int]()
         var bper = List[Int]()
         var bcop = List[Bool]()
-        for i in range(s, top):
-            if site[i]:
-                _periods(current, i, s, periods)
-                for p in periods:
-                    for copy in range(2):
-                        bat.append(i)
-                        bper.append(p)
-                        bcop.append(copy == 1)
+        _segment_blocks(current, s, top, site, periods, bat, bper, bcop)
         var gs = len(cols) * SLOTS
         var bs = len(bat)
         seg_gstride.append(gs)
@@ -501,11 +452,7 @@ def _likely_edits_by_task(
         seg_block_at.append(bat^)
         seg_block_period.append(bper^)
         seg_block_copy.append(bcop^)
-    var seg_order = List[UInt64](capacity=n_active)
-    for idx in range(n_active):
-        seg_order.append((UInt64(seg_e[idx] - seg_s[idx]) << 32) | UInt64(idx))
-    sort(seg_order)
-    seg_order.reverse()
+    var seg_order = _longest_first_indices(bounds, active)
     var seg_rank = List[Int](capacity=n_active)
     for pos in range(n_active):
         seg_rank.append(Int(seg_order[pos] & 0xFFFFFFFF))
@@ -669,12 +616,7 @@ def _likely_edits_by_segment(
     var seg_workers = thread_count(threads, n_active)
     while len(scratch.likely_workers) < seg_workers:
         scratch.likely_workers.append(_LikelyWorker())
-    var seg_order = List[UInt64](capacity=n_active)
-    for idx in range(n_active):
-        var g = active[idx]
-        seg_order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
-    sort(seg_order)
-    seg_order.reverse()
+    var seg_order = _longest_first_indices(bounds, active)
     var seg_edits = List[_LikelyEdit](length=n_active, fill=_LikelyEdit())
     var seg_edits_p = seg_edits.unsafe_ptr()
     var pool = Span(scratch.likely_workers)
@@ -716,29 +658,24 @@ def _likely_edits_by_segment(
             w.gains.resize(n_gains, 0.0)
             for x in range(n_gains):
                 w.gains[x] = 0.0
-            w.block_at.clear()
-            w.block_period.clear()
-            w.block_copy.clear()
-            for i in range(s, top):
-                if site[i]:
-                    _periods(current, i, s, w.periods)
-                    for p in w.periods:
-                        for copy in range(2):
-                            w.block_at.append(i)
-                            w.block_period.append(p)
-                            w.block_copy.append(copy == 1)
+            _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
             var n_blocks = len(w.block_at)
             w.block_gain.resize(n_blocks, 0.0)
             for b in range(n_blocks):
                 w.block_gain[b] = 0.0
             if u_count < count:
-                var active_cols = List[Int]()
+                w.active_cols.clear()
                 for c in range(e - s + 1):
                     if s + c < top and site[s + c]:
-                        active_cols.append(c)
+                        w.active_cols.append(c)
+                ref active_cols = w.active_cols
                 var gstride = len(active_cols) * SLOTS
-                var u_gains = List[Float64](length=u_count * gstride, fill=0.0)
-                var u_blocks = List[Float64](length=u_count * n_blocks, fill=0.0)
+                w.u_gains.resize(u_count * gstride, 0.0)
+                for x in range(u_count * gstride):
+                    w.u_gains[x] = 0.0
+                w.u_blocks.resize(u_count * n_blocks, 0.0)
+                for x in range(u_count * n_blocks):
+                    w.u_blocks[x] = 0.0
                 for u in range(u_count):
                     for a_i in range(len(active_cols)):
                         var row = active_cols[a_i] * SLOTS
@@ -776,10 +713,10 @@ def _likely_edits_by_segment(
                     for a_i in range(len(active_cols)):
                         var row = active_cols[a_i] * SLOTS
                         for si in range(SLOTS):
-                            u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
+                            w.u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
                     var bb = u * n_blocks
                     for b in range(n_blocks):
-                        u_blocks[bb + b] = w.block_gain[b]
+                        w.u_blocks[bb + b] = w.block_gain[b]
                 for a_i in range(len(active_cols)):
                     var row = active_cols[a_i] * SLOTS
                     for si in range(SLOTS):
@@ -792,10 +729,10 @@ def _likely_edits_by_segment(
                     for a_i in range(len(active_cols)):
                         var row = active_cols[a_i] * SLOTS
                         for si in range(SLOTS):
-                            w.gains[row + si] += u_gains[gb + a_i * SLOTS + si]
+                            w.gains[row + si] += w.u_gains[gb + a_i * SLOTS + si]
                     var bb = u * n_blocks
                     for b in range(n_blocks):
-                        w.block_gain[b] += u_blocks[bb + b]
+                        w.block_gain[b] += w.u_blocks[bb + b]
             else:
                 for k in range(count):
                     _score_likely_read(
@@ -870,7 +807,7 @@ def _likely(
         var mask = RepeatMask(Span(current), REPEAT_K, REPEAT_DISTANCE)
         var bounds = _segments(current, paths.discord, mask)
 
-        var active = _whole_active(bounds, site, dirty, paths, count, length)
+        var active = _active_segments(bounds, site, dirty, length, paths, count, True)
 
         # Deduplicate identical members (same letters and anchor via `realigned.same_as`) so pair-HMM DP runs once
         # per distinct read and accumulates in exact ascending member order (100% Float64 bit-exact).
@@ -889,7 +826,7 @@ def _likely(
 
         var edits = _SegmentEdits()
         var n_active = len(active)
-        if threads > 1 and n_active >= 1 and n_active < 2 * threads and n_active * u_count >= 4:
+        if _use_flat_tasks(threads, n_active, u_count):
             _likely_edits_by_task(
                 scratch, sequences, members, current, bounds, active, uniq_k, member_to_uniq, rates, threads, edits
             )
@@ -905,8 +842,5 @@ def _likely(
             break
         before = current^
         current = next^
-        dirty = List[Bool](length=len(current) + 1, fill=False)
-        for m in marks:
-            for q in range(max(0, m - 2 * SEGMENT), min(len(current) + 1, m + 2 * SEGMENT)):
-                dirty[q] = True
+        dirty = _mark_dirty(len(current), marks)
     return current^

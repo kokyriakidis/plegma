@@ -114,6 +114,18 @@ struct _Paths(Movable):
     var copying: Int
     """Inserted letters the same as a consensus letter beside them."""
     var worker_aligners: List[Aligner]
+    var uniq_first: List[Int]
+    var uniq_k: List[Int]
+    var uniq_weight: List[Int]
+    var member_to_uniq: List[Int]
+    var seen_uniq: List[Int]
+    var missing: List[Int]
+    var align_order: List[UInt64]
+    var align_results: List[Optional[Alignment]]
+    var align_failed: List[Bool]
+    var w_discord: List[Int32]
+    var w_cover: List[Int32]
+    var w_stats: List[Int]
 
     def __init__(out self):
         self.enter = List[Int32]()
@@ -131,6 +143,18 @@ struct _Paths(Movable):
         self.deleted = 0
         self.copying = 0
         self.worker_aligners = List[Aligner]()
+        self.uniq_first = List[Int]()
+        self.uniq_k = List[Int]()
+        self.uniq_weight = List[Int]()
+        self.member_to_uniq = List[Int]()
+        self.seen_uniq = List[Int]()
+        self.missing = List[Int]()
+        self.align_order = List[UInt64]()
+        self.align_results = List[Optional[Alignment]]()
+        self.align_failed = List[Bool]()
+        self.w_discord = List[Int32]()
+        self.w_cover = List[Int32]()
+        self.w_stats = List[Int]()
 
     def fill(
         mut self,
@@ -168,38 +192,40 @@ struct _Paths(Movable):
         self.copying = 0
 
         # Ensure every distinct member alignment exists (in parallel when >= 2 missing).
-        var uniq_first = List[Int](capacity=count)
-        var uniq_k = List[Int](capacity=count)
-        var uniq_weight = List[Int](capacity=count)
-        var member_to_uniq = List[Int](length=count, fill=0)
-        var seen_uniq = List[Int](length=len(sequences), fill=-1)
-        var missing = List[Int]()
+        self.uniq_first.clear()
+        self.uniq_k.clear()
+        self.uniq_weight.clear()
+        self.member_to_uniq.resize(count, 0)
+        self.seen_uniq.resize(len(sequences), -1)
+        for i in range(len(sequences)):
+            self.seen_uniq[i] = -1
+        self.missing.clear()
         for k in range(count):
             var w = weights[k] if len(weights) > 0 else 1
             var first = realigned.same_as[members[k]]
-            var u = seen_uniq[first]
+            var u = self.seen_uniq[first]
             if u < 0:
-                u = len(uniq_first)
-                seen_uniq[first] = u
-                uniq_first.append(first)
-                uniq_k.append(k)
-                uniq_weight.append(w)
+                u = len(self.uniq_first)
+                self.seen_uniq[first] = u
+                self.uniq_first.append(first)
+                self.uniq_k.append(k)
+                self.uniq_weight.append(w)
                 if not realigned.found[first]:
-                    missing.append(first)
+                    self.missing.append(first)
             else:
-                uniq_weight[u] += w
-            member_to_uniq[k] = u
+                self.uniq_weight[u] += w
+            self.member_to_uniq[k] = u
 
-        self._align_missing(aligner, realigned, consensus, sequences, anchors, missing, threads)
-        self._unpack(realigned, consensus, sequences, uniq_first, uniq_k, uniq_weight, threads)
+        self._align_missing(aligner, realigned, consensus, sequences, anchors, threads)
+        self._unpack(realigned, consensus, sequences, threads)
 
         # Copy unpacked rows to any duplicate members sharing the same alignment.
         var stride = self.stride
-        if len(uniq_first) < count:
+        if len(self.uniq_first) < count:
             var enter_p = self.enter.unsafe_ptr()
             var leave_p = self.leave.unsafe_ptr()
             for k in range(count):
-                var src_k = uniq_k[member_to_uniq[k]]
+                var src_k = self.uniq_k[self.member_to_uniq[k]]
                 if src_k == k:
                     continue
                 self.span_start[k] = self.span_start[src_k]
@@ -217,27 +243,32 @@ struct _Paths(Movable):
         consensus: List[UInt8],
         sequences: List[List[UInt8]],
         anchors: List[Int],
-        missing: List[Int],
         threads: Int,
     ) raises:
         """The alignments to `consensus` of the `missing` sequences, into `realigned`: the longest first across the
         workers when there are two or more, a worker's failure redone here (which raises as it would have)."""
-        var n_missing = len(missing)
+        var n_missing = len(self.missing)
         var align_workers = thread_count(threads, n_missing)
         if align_workers > 1 and n_missing >= 2:
             while len(self.worker_aligners) < align_workers:
                 self.worker_aligners.append(Aligner(warm=False))
-            var order = List[UInt64](capacity=n_missing)
+            self.align_order.clear()
+            self.align_order.reserve(n_missing)
             for idx in range(n_missing):
-                order.append((UInt64(len(sequences[missing[idx]])) << 32) | UInt64(idx))
-            sort(order)
-            order.reverse()
-            var results = List[Optional[Alignment]](length=n_missing, fill=None)
-            var failed = List[Bool](length=n_missing, fill=False)
-            var aligners_p = self.worker_aligners.unsafe_ptr()
-            var results_p = results.unsafe_ptr()
-            var failed_p = failed.unsafe_ptr()
+                self.align_order.append((UInt64(len(sequences[self.missing[idx]])) << 32) | UInt64(idx))
+            sort(self.align_order)
+            self.align_order.reverse()
+            self.align_results.resize(n_missing, None)
+            self.align_failed.resize(n_missing, False)
+            for idx in range(n_missing):
+                self.align_results[idx] = None
+                self.align_failed[idx] = False
+            var aligners_p = self.worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            var results_p = self.align_results.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            var failed_p = self.align_failed.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
             var taken = Atomic[Int64](0)
+            ref order = self.align_order
+            ref missing = self.missing
 
             def align_missing(
                 slot: Int,
@@ -267,14 +298,14 @@ struct _Paths(Movable):
 
             spread(align_missing, align_workers, align_workers)
             for idx in range(n_missing):
-                var r = missing[idx]
-                if failed[idx]:
+                var r = self.missing[idx]
+                if self.align_failed[idx]:
                     var anchor = anchors[r] if len(anchors) > 0 else 0
                     realigned.found[r] = _align_one(aligner, consensus, sequences[r], anchor)
                 else:
-                    realigned.found[r] = results[idx].take()
+                    realigned.found[r] = self.align_results[idx].take()
         else:
-            for r in missing:
+            for r in self.missing:
                 var anchor = anchors[r] if len(anchors) > 0 else 0
                 realigned.found[r] = _align_one(aligner, consensus, sequences[r], anchor)
 
@@ -283,36 +314,41 @@ struct _Paths(Movable):
         realigned: _Realigned,
         consensus: List[UInt8],
         sequences: List[List[UInt8]],
-        uniq_first: List[Int],
-        uniq_k: List[Int],
-        uniq_weight: List[Int],
         threads: Int,
     ):
         """Each distinct member's alignment (its sequence `uniq_first[u]`, its row `uniq_k[u]`, standing for
         `uniq_weight[u]` members) walked once into its row of `enter` and `leave`, its span, and the tallies
         (`discord`, `cover` and the totals), across the workers on large inputs."""
         var length = len(consensus)
-        var n_uniq = len(uniq_first)
+        var n_uniq = len(self.uniq_first)
         var unpack_workers = thread_count(threads, n_uniq)
         var stride = self.stride
         if n_uniq < 8 or length < 128:
             unpack_workers = 1  # too little to spread; one worker runs on the caller's thread
         # One worker tallies straight into `discord` and `cover`; several each into a block of its own, summed after.
         var blocks = unpack_workers if unpack_workers > 1 else 0
-        var w_discord = List[Int32](length=blocks * stride, fill=0)
-        var w_cover = List[Int32](length=blocks * stride, fill=0)
-        var w_stats = List[Int](length=unpack_workers * 7, fill=0)
-        var enter_p = self.enter.unsafe_ptr()
-        var leave_p = self.leave.unsafe_ptr()
-        var ss_p = self.span_start.unsafe_ptr()
-        var se_p = self.span_end.unsafe_ptr()
+        self.w_discord.resize(blocks * stride, 0)
+        self.w_cover.resize(blocks * stride, 0)
+        for b in range(blocks * stride):
+            self.w_discord[b] = 0
+            self.w_cover[b] = 0
+        self.w_stats.resize(unpack_workers * 7, 0)
+        for s in range(unpack_workers * 7):
+            self.w_stats[s] = 0
+        var enter_p = self.enter.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var leave_p = self.leave.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var ss_p = self.span_start.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var se_p = self.span_end.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var wd_p = self.discord.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var wc_p = self.cover.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         if blocks > 0:
-            wd_p = w_discord.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-            wc_p = w_cover.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var ws_p = w_stats.unsafe_ptr()
+            wd_p = self.w_discord.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            wc_p = self.w_cover.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var ws_p = self.w_stats.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var taken = Atomic[Int64](0)
+        ref uniq_first = self.uniq_first
+        ref uniq_k = self.uniq_k
+        ref uniq_weight = self.uniq_weight
 
         def unpack_worker(
             slot: Int,
@@ -420,16 +456,16 @@ struct _Paths(Movable):
             var dbase = slot * stride
             if blocks > 0:
                 for b in range(stride):
-                    self.discord[b] += w_discord[dbase + b]
-                    self.cover[b] += w_cover[dbase + b]
+                    self.discord[b] += self.w_discord[dbase + b]
+                    self.cover[b] += self.w_cover[dbase + b]
             var sb = slot * 7
-            self.total += w_stats[sb]
-            self.spanned += w_stats[sb + 1]
-            self.matched += w_stats[sb + 2]
-            self.substituted += w_stats[sb + 3]
-            self.inserted += w_stats[sb + 4]
-            self.deleted += w_stats[sb + 5]
-            self.copying += w_stats[sb + 6]
+            self.total += self.w_stats[sb]
+            self.spanned += self.w_stats[sb + 1]
+            self.matched += self.w_stats[sb + 2]
+            self.substituted += self.w_stats[sb + 3]
+            self.inserted += self.w_stats[sb + 4]
+            self.deleted += self.w_stats[sb + 5]
+            self.copying += self.w_stats[sb + 6]
 
 
 struct _SegmentEdits(Copyable, Movable):
@@ -557,6 +593,9 @@ struct _LikelyWorker(Movable):
     var block_period: List[Int]
     var block_copy: List[Bool]
     var block_gain: List[Float64]
+    var active_cols: List[Int]
+    var u_gains: List[Float64]
+    var u_blocks: List[Float64]
 
     def __init__(out self):
         self.bands = _Bands()
@@ -573,6 +612,9 @@ struct _LikelyWorker(Movable):
         self.block_period = List[Int]()
         self.block_copy = List[Bool]()
         self.block_gain = List[Float64]()
+        self.active_cols = List[Int]()
+        self.u_gains = List[Float64]()
+        self.u_blocks = List[Float64]()
 
 
 struct PolishScratch(Movable):
@@ -588,6 +630,8 @@ struct PolishScratch(Movable):
     var lengths: List[Int]
     var on: List[Int]
     var which: List[Int]
+    var hl_scores: List[Float64]
+    var hl_cnt: List[Int]
     var edit_workers: List[_EditWorker]
     var likely_workers: List[_LikelyWorker]
 
@@ -602,8 +646,152 @@ struct PolishScratch(Movable):
         self.lengths = List[Int]()
         self.on = List[Int]()
         self.which = List[Int]()
+        self.hl_scores = List[Float64]()
+        self.hl_cnt = List[Int]()
         self.edit_workers = List[_EditWorker]()
         self.likely_workers = List[_LikelyWorker]()
+
+
+def _segment_blocks(
+    current: List[UInt8],
+    s: Int,
+    top: Int,
+    site: List[Bool],
+    mut periods: List[Int],
+    mut block_at: List[Int],
+    mut block_period: List[Int],
+    mut block_copy: List[Bool],
+):
+    """Collects repeat-unit copy/delete candidate block descriptors at polymorphic sites inside `s ..< top`."""
+    block_at.clear()
+    block_period.clear()
+    block_copy.clear()
+    for i in range(s, top):
+        if site[i]:
+            _periods(current, i, s, periods)
+            for p in periods:
+                for copy in range(2):
+                    block_at.append(i)
+                    block_period.append(p)
+                    block_copy.append(copy == 1)
+
+
+def _longest_first_indices(bounds: List[Int], active: List[Int]) -> List[UInt64]:
+    """Packed `(seg_len << 32) | active_idx` keys sorted longest-segment first for balanced scheduling."""
+    var n_active = len(active)
+    var order = List[UInt64](capacity=n_active)
+    for idx in range(n_active):
+        var g = active[idx]
+        order.append((UInt64(bounds[g + 1] - bounds[g]) << 32) | UInt64(idx))
+    sort(order)
+    order.reverse()
+    return order^
+
+
+def _edit_span(
+    s: Int,
+    n_gains: Int,
+    x: Int,
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+) -> Tuple[Int, Int]:
+    """The consensus `(start, end)` span replaced by encoded candidate index `x` in segment starting at `s`."""
+    if x < n_gains:
+        var slot = x % SLOTS
+        var start = s + x // SLOTS
+        var end = start if slot < 4 else start + 1
+        return (start, end)
+    var b = x - n_gains
+    var i = block_at[b]
+    if block_copy[b]:
+        return (i, i)
+    return (i - block_period[b], i)
+
+
+def _decode_edit(
+    current: List[UInt8],
+    s: Int,
+    n_gains: Int,
+    x: Int,
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+    mut start: Int,
+    mut end: Int,
+    mut text: List[UInt8],
+):
+    """Decodes edit index `x` in segment starting at `s` into `(start, end, text)`."""
+    comptime LETTERS = "ACGT"
+    text.clear()
+    if x < n_gains:
+        var slot = x % SLOTS
+        start = s + x // SLOTS
+        end = start if slot < 4 else start + 1
+        if slot < 4:
+            text.append(LETTERS.as_bytes()[slot])
+        elif slot > 4:
+            text.append(LETTERS.as_bytes()[slot - 5])
+        return
+    var b = x - n_gains
+    var i = block_at[b]
+    var p = block_period[b]
+    if block_copy[b]:
+        start = i
+        end = i
+        for t in range(i - p, i):
+            text.append(current[t])
+    else:
+        start = i - p
+        end = i
+
+
+def _mark_dirty(length: Int, marks: List[Int]) -> List[Bool]:
+    """Rebuilds `dirty` flags around applied edit start positions `marks`."""
+    var dirty = List[Bool](length=length + 1, fill=False)
+    for m in marks:
+        for q in range(max(0, m - 2 * SEGMENT), min(length + 1, m + 2 * SEGMENT)):
+            dirty[q] = True
+    return dirty^
+
+
+def _active_segments(
+    bounds: List[Int],
+    site: List[Bool],
+    dirty: List[Bool],
+    length: Int,
+    paths: _Paths,
+    count: Int,
+    skip_partial: Bool,
+) -> List[Int]:
+    """Segments holding both a site and a dirty boundary (optionally excluding partial-overlap segments)."""
+    var active = List[Int]()
+    for g in range(len(bounds) - 1):
+        var s = bounds[g]
+        var e = bounds[g + 1]
+        var top = e + 1 if e == length else e
+        var any_site = False
+        var any_dirty = False
+        for i in range(s, top):
+            any_site = any_site or site[i]
+            any_dirty = any_dirty or dirty[i]
+        if not any_site or not any_dirty:
+            continue
+        if skip_partial:
+            var partial = False
+            for k in range(count):
+                var overlaps = paths.span_end[k] > s and paths.span_start[k] < e
+                partial = partial or (overlaps and (paths.span_start[k] > s or paths.span_end[k] < e))
+            if partial:
+                continue
+        active.append(g)
+    return active^
+
+
+@inline(.always)
+def _use_flat_tasks(threads: Int, n_active: Int, u_count: Int) -> Bool:
+    """Whether active segments are few enough that flattening `(segment, read)` tasks exposes more parallelism."""
+    return threads > 1 and n_active >= 1 and n_active < 2 * threads and n_active * u_count >= 4
 
 
 struct RepeatMask(Movable):

@@ -148,7 +148,7 @@ def _runs(
         if reads_say_one(lengths):
             n = 1
         elif len(lengths) > 0 and model.covers(base, _median(lengths)):
-            var best = model.most_likely(base, left, right, lengths, on)
+            var best = model.most_likely_with_scratch(base, left, right, lengths, on, scratch.hl_scores, scratch.hl_cnt)
             if best >= 2:
                 n = best
         for _ in range(n):
@@ -164,6 +164,16 @@ def _median(values: List[Int]) -> Int:
     return sorted_values[(len(sorted_values) - 1) // 2]
 
 
+def _hash_member_seq(anchor: Int, seq: List[UInt8]) -> UInt64:
+    """FNV-1a 64-bit hash over `(anchor, seq)` for allocation-free deduplication in `_groups`."""
+    var h = UInt64(14695981039346656037) ^ UInt64(anchor)
+    h *= 1099511628211
+    for b in seq:
+        h ^= UInt64(b)
+        h *= 1099511628211
+    return h
+
+
 def _groups(
     sequences: List[List[UInt8]],
     members: List[Int],
@@ -176,18 +186,29 @@ def _groups(
     many it stands for in `weight`, and per sequence the first of its group in `same_as` (itself if not a member)."""
     unique.clear()
     weight.clear()
-    var at = Dict[String, Int]()
+    var buckets = Dict[UInt64, Int]()
+    var next_in_bucket = List[Int]()
+    var unique_anchors = List[Int]()
     same_as = List[Int](capacity=len(sequences))
     for r in range(len(sequences)):
         same_as.append(r)
     for r in members:
         var anchor = anchors[r] if len(anchors) > 0 else 0
-        var key = String(anchor) + ":" + String(unsafe_from_utf8=sequences[r])
-        var k = at.get(key, -1)
-        if k < 0:
-            at[key] = len(unique)
+        var h = _hash_member_seq(anchor, sequences[r])
+        var k = buckets.get(h, -1)
+        var found = -1
+        while k >= 0:
+            if unique_anchors[k] == anchor and sequences[unique[k]] == sequences[r]:
+                found = k
+                break
+            k = next_in_bucket[k]
+        if found < 0:
+            var new_idx = len(unique)
+            next_in_bucket.append(buckets.get(h, -1))
+            buckets[h] = new_idx
             unique.append(r)
+            unique_anchors.append(anchor)
             weight.append(1)
         else:
-            weight[k] += 1
-            same_as[r] = unique[k]
+            weight[found] += 1
+            same_as[r] = unique[found]

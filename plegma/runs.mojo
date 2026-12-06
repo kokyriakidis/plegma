@@ -231,26 +231,43 @@ def _length_in(
         if c >= 48 and c <= 57:
             count = count * 10 + Int(c - 48)
             continue
-        for _ in range(count):
+        if c == UInt8(ord("I")):
             if i == s and at_s < 0:
                 at_s = j
-            if c == UInt8(ord("I")):
-                if i >= s and i <= e and letters[j] == letter:
-                    first = j if first < 0 else first
-                    last = j
-                elif i > s and i < e:
-                    return -1
-                j += 1
-            elif c == UInt8(ord("D")):
-                i += 1
+            if i < s or i > e:
+                j += count
             else:
-                if i >= s and i < e:
-                    if letters[j] != letter:
+                for _ in range(count):
+                    if letters[j] == letter:
+                        first = j if first < 0 else first
+                        last = j
+                    elif i > s and i < e:
                         return -1
-                    first = j if first < 0 else first
-                    last = j
-                i += 1
-                j += 1
+                    j += 1
+        elif c == UInt8(ord("D")):
+            if i <= s and i + count > s and at_s < 0:
+                at_s = j
+            i += count
+        else:
+            if i + count <= s or i >= e:
+                i += count
+                j += count
+            else:
+                if i < s:
+                    var skip = s - i
+                    i += skip
+                    j += skip
+                    count -= skip
+                for _ in range(count):
+                    if i == s and at_s < 0:
+                        at_s = j
+                    if i >= s and i < e:
+                        if letters[j] != letter:
+                            return -1
+                        first = j if first < 0 else first
+                        last = j
+                    i += 1
+                    j += 1
         count = 0
     if first < 0:
         if at_s <= 0 or at_s >= len(letters):
