@@ -489,9 +489,10 @@ def join_sides(
 ) raises -> List[UInt8]:
     """`left` and `right` (the two sides' consensus sequences) joined where `right`'s start overlaps `left`'s end, by
     `JOIN_LEAST` letters or more; empty when they do not overlap, or when where they do is not clear."""
-    if len(left) < JOIN_LEAST or len(right) < JOIN_LEAST:
-        return List[UInt8]()
     var trace = Trace()
+    if len(left) < JOIN_LEAST or len(right) < JOIN_LEAST:
+        trace.line(POA, t"not joined: a side of under {JOIN_LEAST} letters ({len(left)} and {len(right)})")
+        return List[UInt8]()
     var trace_on = trace.on(POA)
     var candidates = _pin_candidates(left, right, left_reach, right_reach, trace_on)
     _end_overlap_candidates(aligner, left, right, candidates, trace_on)

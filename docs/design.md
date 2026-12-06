@@ -564,7 +564,7 @@ Both are calls of the library. The public API is what `plegma/__init__.mojo` exp
   working tree, builds the CLI, the C API and `region_cases`, writes `experiments/validate/golden.py`'s outputs and
   runs every captured HG002 case of chr21, chr20, chr18, chr19, chr12 and chr6 (352,922 cases, with the HiFi model,
   `tests/data/regions/hifi_homopolymer_model.csv.gz`). Both are compared byte for byte with BASE, made before the
-  change; the base is now /mnt/sdb/plegma-bench/refactor/w0 (d7b2520). `golden.py` writes every command and library
+  change; the base is now /mnt/sdb/plegma-bench/refactor/w3. `golden.py` writes every command and library
   call over 200 fixed random inputs, the POA at 1 and 4 threads and batches of 1 and 4, the library calls on 1
   thread and 4, without a homopolymer model and with the HiFi one. d7b2520 widened it by what coverage showed the
   gate did not run, from 9,805 command runs to 13,453: further options of both commands, the records gzipped, as

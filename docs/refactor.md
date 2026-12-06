@@ -42,8 +42,9 @@ four library files:
 The files it wrote before the widening are the same bytes (d7b2520). The widening was driven by coverage: the gate
 ran 78% of the blocks before it (2,169 of 2,786 at e7a04f3; "Coverage", below).
 
-The base is /mnt/sdb/plegma-bench/refactor/w0, made at d7b2520 with the widened `golden.py`. Its region runs are
-those of the first base (c7b17d8, /mnt/sdb/plegma-bench/refactor/base) but for the two cases the first round's fixes
+The base is /mnt/sdb/plegma-bench/refactor/w3, made with the widened `golden.py` at the commit that restored
+`join_sides`' reason line (the first widened base, w0 at d7b2520, differs from it in nine trace files). Its region runs
+are those of the first base (c7b17d8, /mnt/sdb/plegma-bench/refactor/base) but for the two cases the first round's fixes
 moved (chr19:57873332 and chr20:66206004, notes 1 and 3 below). The first base reproduced the stored `runall.tsv`
 of every chromosome, `golden.py` run twice gave the same bytes, and chr20 on 1 thread equalled 10. Times of w0's
 region runs (10 threads, one run, other jobs on the machine): chr21 12 s, chr20 7 s, chr18 15 s, chr19 67 s,
@@ -160,6 +161,13 @@ a69b092), and the widened `golden.py` (d7b2520).
 Six of the commits (7582f6e, 65c98b3, 481a791, 9295c99, c1caa14, b030b42) were made outside the session that kept
 this record and verified afterwards: the gate was identical at b030b42, and the three unit tests they left failing
 pass since the fixes below.
+
+The splits were gated on the narrower `golden.py` of the time, so the widened one was run afterwards on the builds
+of 956d444, of the session's last split (1e2c4ac with `cluster_rows`' split) and of b030b42: the first two are
+identical file for file; b030b42 differs in nine trace files and nothing else. `join_sides` there returns before
+its pins when a side is under `JOIN_LEAST` letters, so the two lines that said why (the chain's seeds; "not joined:
+0 placings") were gone. The result is the same; the trace now says "not joined: a side of under 200 letters", and
+the base was made again with it.
 
 ### Fixed
 
