@@ -154,5 +154,21 @@ def test_repeat_period_is_the_unit_length() raises:
         assert_equal(repeat_period(array, 0, len(array)), p, String(t"unit {p}"))
 
 
+def test_a_starting_msa_without_a_letter_is_refused() raises:
+    """`poa` into a graph made of an MSA whose rows hold no letter (`from_msa(["e"], ["----"])`: columns and a path,
+    no node) took the branch for a graph with paths, where one-sided reads are aligned between the paths' ends: there
+    are none, every node a read aligned to was dropped, and three exact left and three exact right reads of one
+    200-letter sequence gave an empty consensus over 404 columns. It is refused now."""
+    var reads = List[List[UInt8]]()
+    var anchors = List[Int]()
+    var names = List[String]()
+    for k in range(6):
+        reads.append(List[UInt8](length=200, fill=UInt8(ord("A")) + UInt8(k % 2)))
+        anchors.append(LEFT if k < 3 else RIGHT)
+        names.append(String(t"r{k}"))
+    with assert_raises(contains="hold no letter"):
+        _ = poa(names, reads, anchors, PoaOptions(), Graph.from_msa(["e"], ["----"]))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

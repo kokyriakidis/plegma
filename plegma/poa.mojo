@@ -149,6 +149,8 @@ def poa_with_scratch(
                 t"poa: a read anchored {anchor}: only BOTH, LEFT or RIGHT reads build a POA (consensus leaves INSIDE"
                 t" reads out)"
             )
+    if len(start.paths) > 0 and len(start) == 0:
+        raise Error(t"poa: the starting MSA's {len(start.paths)} rows hold no letter")
     if len(seqs) == 0 and len(start.paths) == 0:
         return Poa(start^, List[Int](), List[Int]())
     var anchor_of = ends_checked(karan_aligner, seqs, anchors, options.threads)
