@@ -35,6 +35,13 @@ enum { PLEGMA_ANCHOR_BOTH = 0, PLEGMA_ANCHOR_LEFT = 1, PLEGMA_ANCHOR_RIGHT = 2, 
  * (both strands' probabilities weigh half each). */
 enum { PLEGMA_STRAND_FORWARD = 0, PLEGMA_STRAND_REVERSE = 1, PLEGMA_STRAND_UNKNOWN = 2 };
 
+/* Order in which spanning reads are added to the POA graph: input order, progressive guide-tree order (default), or
+ * longest first. */
+enum { PLEGMA_ORDER_INPUT = 0, PLEGMA_ORDER_GUIDE = 1, PLEGMA_ORDER_LONGEST = 2 };
+
+/* Kernel alignment mode for spanning reads: global (default), local, or extension. */
+enum { PLEGMA_MODE_GLOBAL = 0, PLEGMA_MODE_LOCAL = 1, PLEGMA_MODE_EXTENSION = 2 };
+
 /* How plegma_consensus runs: plegma poa's options. Set them with plegma_options_init first (plegma poa's defaults,
  * and `size`), then change what you need.
  *
@@ -70,6 +77,9 @@ typedef struct plegma_options {
     int32_t threads; /* worker threads for parallel stages (1: caller's thread only; >= 1; bit-exact across counts) */
     int32_t batch_size; /* snapshot mini-batch size for parallel single-locus POA (1: strict sequential; > 1:
                            deterministic snapshot batches, bit-exact across thread counts) */
+    int32_t strand; /* try reverse-complementing spanning reads that score poorly (0 off, 1 on; 0 default) */
+    int32_t order;  /* spanning-read addition order: PLEGMA_ORDER_* (PLEGMA_ORDER_GUIDE default) */
+    int32_t mode;   /* spanning-read alignment mode: PLEGMA_MODE_* (PLEGMA_MODE_GLOBAL default) */
 } plegma_options;
 
 void plegma_options_init_sized(plegma_options* options, size_t struct_size);
@@ -161,6 +171,29 @@ void plegma_clustered_consensus_batch(size_t batch_size, const plegma_locus* loc
 void plegma_phased_consensus_batch(size_t batch_size, const plegma_locus* loci, const plegma_model* model,
                                    const plegma_options* options, plegma_result** results);
 
+/* Partial-order multiple sequence alignment (`plegma poa -r 1`): requires PLEGMA_ANCHOR_BOTH, LEFT or RIGHT. Result
+ * holds one equal-length aligned row ('-' in skipped columns) per input read (plegma_result_parts == count). */
+plegma_result* plegma_msa(size_t count, const uint8_t* const* sequences, const size_t* lengths, const int32_t* anchors,
+                          const plegma_options* options);
+plegma_result* plegma_msa_with_scratch(plegma_scratch* scratch, size_t count, const uint8_t* const* sequences,
+                                       const size_t* lengths, const int32_t* anchors, const plegma_options* options);
+
+/* Partial-order graph as GFA 1.0 (`plegma poa -r 3` / `-r 4`): requires PLEGMA_ANCHOR_BOTH, LEFT or RIGHT. When
+ * include_consensus != 0, adds the heaviest / consensus P-line (`Consensus_sequence`). Result holds one part: the GFA
+ * 1.0 text. */
+plegma_result* plegma_gfa(size_t count, const uint8_t* const* sequences, const size_t* lengths, const int32_t* anchors,
+                          int32_t include_consensus, const plegma_options* options);
+plegma_result* plegma_gfa_with_scratch(plegma_scratch* scratch, size_t count, const uint8_t* const* sequences,
+                                       const size_t* lengths, const int32_t* anchors, int32_t include_consensus,
+                                       const plegma_options* options);
+
+/* Reference-anchored MSA (`plegma ref`): aligns sequences[1..] to sequences[0] at asm5 costs (with pgrealign
+ * fallback when unpinned) or pinned between left_flank and right_flank (pass both NULL with length 0 for unpinned).
+ * Uses options->threads (options NULL: 1 thread). Result holds one aligned row per input sequence. */
+plegma_result* plegma_ref_msa(size_t count, const uint8_t* const* sequences, const size_t* lengths,
+                              const uint8_t* left_flank, size_t left_flank_length, const uint8_t* right_flank,
+                              size_t right_flank_length, const plegma_options* options);
+
 /* A read's alignment to its cluster's consensus: the cluster (a part), the alignment's cost, and the spans it
  * covers, consensus letters consensus_start ..< consensus_end and read letters read_start ..< read_end. */
 typedef struct plegma_placement {
@@ -178,12 +211,18 @@ size_t plegma_result_parts(const plegma_result* result);
 const uint8_t* plegma_result_sequence(const plegma_result* result, size_t part, size_t* length);
 const char* plegma_result_error(const plegma_result* result);
 
-/* Of a plegma_clustered_consensus result: part i's reads (input indices, ascending; valid until the result is
- * freed) and their count; read r's alignment to its cluster's consensus as a CIGAR (=, X, I a letter the read has
- * and the consensus not, D one the consensus has and the read not; NUL-ended), its placement in *placement when
- * given. 0 reads and NULL for a plegma_consensus result, or a part or read out of range. */
+/* Of a plegma_clustered_consensus or plegma_phased_consensus result: part i's reads (input indices, ascending; valid
+ * until the result is freed) and their count; read r's alignment to its cluster's consensus as a CIGAR (=, X, I a letter
+ * the read has and the consensus not, D one the consensus has and the read not; NUL-ended), its placement in
+ * *placement when given. 0 reads and NULL for a plegma_consensus result, or a part or read out of range.
+ * plegma_result_joined returns 1 if cluster `part` was joined (0 otherwise); plegma_result_margin returns read r's
+ * cost margin to the next best cluster; plegma_result_reversed returns 1 if read r was reverse-complemented under
+ * options.strand (0 otherwise). */
 size_t plegma_result_members(const plegma_result* result, size_t part, const int32_t** reads);
 const char* plegma_result_cigar(const plegma_result* result, size_t read, plegma_placement* placement);
+int32_t plegma_result_joined(const plegma_result* result, size_t part);
+int64_t plegma_result_margin(const plegma_result* result, size_t read);
+int32_t plegma_result_reversed(const plegma_result* result, size_t read);
 void plegma_result_free(plegma_result* result);
 
 #ifdef __cplusplus

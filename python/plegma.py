@@ -24,6 +24,9 @@ __all__ = [
     "consensus",
     "clustered_consensus",
     "phased_consensus",
+    "msa",
+    "gfa",
+    "ref_msa",
     "consensus_batch",
     "clustered_consensus_batch",
     "phased_consensus_batch",
@@ -35,10 +38,18 @@ __all__ = [
     "FORWARD",
     "REVERSE",
     "UNKNOWN",
+    "ORDER_INPUT",
+    "ORDER_GUIDE",
+    "ORDER_LONGEST",
+    "MODE_GLOBAL",
+    "MODE_LOCAL",
+    "MODE_EXTENSION",
 ]
 
 BOTH, LEFT, RIGHT, INSIDE = 0, 1, 2, 3
 FORWARD, REVERSE, UNKNOWN = 0, 1, 2
+ORDER_INPUT, ORDER_GUIDE, ORDER_LONGEST = 0, 1, 2
+MODE_GLOBAL, MODE_LOCAL, MODE_EXTENSION = 0, 1, 2
 _ANCHORS = {"both": BOTH, "left": LEFT, "right": RIGHT, "inside": INSIDE}
 
 
@@ -68,6 +79,9 @@ class _Options(ctypes.Structure):
         ("two_lengths_db", ctypes.c_float),
         ("threads", ctypes.c_int32),
         ("batch_size", ctypes.c_int32),
+        ("strand", ctypes.c_int32),
+        ("order", ctypes.c_int32),
+        ("mode", ctypes.c_int32),
     ]
 
 
@@ -102,9 +116,10 @@ class _Locus(ctypes.Structure):
 
 
 def _library():
-    path = os.environ.get("PLEGMA_LIBRARY") or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "build", "libplegma.so"
-    )
+    path = os.environ.get("PLEGMA_LIBRARY")
+    if not path:
+        bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "libplegma.so")
+        path = bundled if os.path.exists(bundled) else "libplegma.so"
     lib = ctypes.CDLL(path)
     p = ctypes.c_void_p
     lib.plegma_version.restype = ctypes.c_char_p
@@ -174,8 +189,44 @@ def _library():
     ]
     lib.plegma_result_members.restype = ctypes.c_size_t
     lib.plegma_result_members.argtypes = [p, ctypes.c_size_t, ctypes.POINTER(ctypes.POINTER(ctypes.c_int32))]
+    lib.plegma_msa_with_scratch.restype = p
+    lib.plegma_msa_with_scratch.argtypes = [
+        p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(_Options),
+    ]
+    lib.plegma_gfa_with_scratch.restype = p
+    lib.plegma_gfa_with_scratch.argtypes = [
+        p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_int32,
+        ctypes.POINTER(_Options),
+    ]
+    lib.plegma_ref_msa.restype = p
+    lib.plegma_ref_msa.argtypes = [
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(_Options),
+    ]
     lib.plegma_result_cigar.restype = ctypes.c_char_p
     lib.plegma_result_cigar.argtypes = [p, ctypes.c_size_t, ctypes.POINTER(_Placement)]
+    lib.plegma_result_joined.restype = ctypes.c_int32
+    lib.plegma_result_joined.argtypes = [p, ctypes.c_size_t]
+    lib.plegma_result_margin.restype = ctypes.c_int64
+    lib.plegma_result_margin.argtypes = [p, ctypes.c_size_t]
+    lib.plegma_result_reversed.restype = ctypes.c_int32
+    lib.plegma_result_reversed.argtypes = [p, ctypes.c_size_t]
     lib.plegma_result_parts.restype = ctypes.c_size_t
     lib.plegma_result_parts.argtypes = [p]
     lib.plegma_result_sequence.restype = ctypes.POINTER(ctypes.c_char)
@@ -291,7 +342,7 @@ def _build_settings(options, caller):
     for name, value in options.items():
         if name not in _OPTION_NAMES:
             raise TypeError(f"{caller}() got an unexpected option {name!r}")
-        value = int(value) if name == "pinned" else value
+        value = int(value) if name in ("pinned", "strand") else value
         if name in _INT_OPTION_NAMES and isinstance(value, int):
             _int32(value, name)
         setattr(settings, name, value)
@@ -356,9 +407,19 @@ class Placement:
     read_start ..< read_end it covers, and its CIGAR (=, X, I a letter the read has and the consensus not, D one the
     consensus has and the read not)."""
 
-    __slots__ = ("cluster", "cost", "consensus_start", "consensus_end", "read_start", "read_end", "cigar")
+    __slots__ = (
+        "cluster",
+        "cost",
+        "consensus_start",
+        "consensus_end",
+        "read_start",
+        "read_end",
+        "cigar",
+        "margin",
+        "reversed",
+    )
 
-    def __init__(self, raw, cigar):
+    def __init__(self, raw, cigar, margin=0, reversed=False):
         self.cluster = raw.cluster
         self.cost = raw.cost
         self.consensus_start = raw.consensus_start
@@ -366,6 +427,8 @@ class Placement:
         self.read_start = raw.read_start
         self.read_end = raw.read_end
         self.cigar = cigar
+        self.margin = margin
+        self.reversed = reversed
 
     def __repr__(self):
         return (
@@ -378,22 +441,26 @@ class Clustered:
     """Several consensus sequences of one read set: `consensus` (one per cluster), `members` (each cluster's reads,
     input indices, ascending) and `placements` (one Placement per read, in input order)."""
 
-    __slots__ = ("consensus", "members", "placements")
+    __slots__ = ("consensus", "members", "joined", "placements")
 
     def __init__(self, result, count):
         self.consensus = _parts(result)
         self.members = []
+        self.joined = []
         for part in range(len(self.consensus)):
             ids = ctypes.POINTER(ctypes.c_int32)()
             n = _lib.plegma_result_members(result, part, ctypes.byref(ids))
             self.members.append(list(ids[:n]) if n > 0 else [])
+            self.joined.append(bool(_lib.plegma_result_joined(result, part)))
         self.placements = []
         for read in range(count):
             raw = _Placement()
             cigar = _lib.plegma_result_cigar(result, read, ctypes.byref(raw))
             if cigar is None:
                 raw.cluster = -1
-            self.placements.append(Placement(raw, cigar.decode() if cigar is not None else ""))
+            margin = _lib.plegma_result_margin(result, read)
+            rev = bool(_lib.plegma_result_reversed(result, read))
+            self.placements.append(Placement(raw, cigar.decode() if cigar is not None else "", margin, rev))
 
     def __repr__(self):
         return f"Clustered({len(self.consensus)} clusters, {[len(m) for m in self.members]} reads)"
@@ -521,3 +588,64 @@ def phased_consensus_batch(
         for i in range(n):
             if raw[i]:
                 _lib.plegma_result_free(raw[i])
+
+
+
+def msa(reads, anchors=None, scratch=None, **options):
+    """Partial-order multiple sequence alignment (`plegma poa -r 1`): requires anchors in ("both", "left", "right").
+    Returns one equal-length aligned row ('-' in skipped columns) per read."""
+    given = _Reads(reads, anchors, None, None, options, "msa")
+    scratch_h = _handle_of(scratch, "Scratch")
+    result = _lib.plegma_msa_with_scratch(
+        scratch_h, given.count, given.sequences, given.lengths, given.anchors, ctypes.byref(given.settings)
+    )
+    try:
+        return _parts(result)
+    finally:
+        _lib.plegma_result_free(result)
+
+
+def gfa(reads, anchors=None, include_consensus=False, scratch=None, **options):
+    """Partial-order graph as GFA 1.0 text (`plegma poa -r 3` / `-r 4`): requires anchors in ("both", "left", "right")."""
+    given = _Reads(reads, anchors, None, None, options, "gfa")
+    scratch_h = _handle_of(scratch, "Scratch")
+    result = _lib.plegma_gfa_with_scratch(
+        scratch_h,
+        given.count,
+        given.sequences,
+        given.lengths,
+        given.anchors,
+        int(bool(include_consensus)),
+        ctypes.byref(given.settings),
+    )
+    try:
+        parts = _parts(result)
+        return parts[0] if parts else ""
+    finally:
+        _lib.plegma_result_free(result)
+
+
+def ref_msa(sequences, flanks=None, **options):
+    """Reference-anchored MSA (`plegma ref`): aligns `sequences[1:]` to `sequences[0]` at asm5 costs (with pgrealign
+    fallback when unpinned) or pinned between `(left_flank, right_flank)`. Uses `threads` option."""
+    letters = [s.encode() if isinstance(s, str) else bytes(s) for s in sequences]
+    count = len(letters)
+    settings = _build_settings(options, "ref_msa")
+    seqs = (ctypes.c_char_p * count)(*letters)
+    lens = (ctypes.c_size_t * count)(*[len(s) for s in letters])
+    left_p, left_len, right_p, right_len = None, 0, None, 0
+    if flanks is not None:
+        flank_pair = list(flanks)
+        if len(flank_pair) != 2:
+            raise ValueError(f"expected 2 flanks (left, right), got {len(flank_pair)}")
+        lb = flank_pair[0].encode() if isinstance(flank_pair[0], str) else bytes(flank_pair[0])
+        rb = flank_pair[1].encode() if isinstance(flank_pair[1], str) else bytes(flank_pair[1])
+        left_p, left_len = ctypes.c_char_p(lb), len(lb)
+        right_p, right_len = ctypes.c_char_p(rb), len(rb)
+    result = _lib.plegma_ref_msa(
+        count, seqs, lens, left_p, left_len, right_p, right_len, ctypes.byref(settings)
+    )
+    try:
+        return _parts(result)
+    finally:
+        _lib.plegma_result_free(result)

@@ -445,10 +445,10 @@ class SurfacesAgree(unittest.TestCase):
 
 class CApiEdges(unittest.TestCase):
     def test_init_sized_writes_only_its_size(self):
-        for size in (4, 8, 20, 48, 52, 64, 68, 72, 100):
+        for size in (4, 8, 20, 48, 52, 64, 68, 72, 84, 100):
             buf = (ctypes.c_uint8 * 128)(*([0xAB] * 128))
             LIB.plegma_options_init_sized(ctypes.cast(buf, ctypes.POINTER(plegma._Options)), size)
-            written = min(size, 72)
+            written = min(size, 84)
             self.assertEqual(int.from_bytes(bytes(buf[:4]), "little"), written, f"size {size}")
             self.assertTrue(all(b == 0xAB for b in buf[written:]), f"init_sized({size}) wrote past {written}")
         # Below 4 bytes nothing is written.

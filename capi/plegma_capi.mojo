@@ -10,13 +10,18 @@ one; every call is re-entrant.
 from std.atomic import Atomic
 from std.memory import Layout, alloc
 
+from karan import Costs
 from karan.common import spread, thread_count
 
 from plegma.clustered import Clustered, clustered_consensus
-from plegma.phased import phased_consensus
 from plegma.consensus import ConsensusOptions, ConsensusScratch, consensus
+from plegma.gfa import write_gfa
+from plegma.graph import Graph
 from plegma.homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from plegma.kernel import BOTH
+from plegma.phased import phased_consensus
+from plegma.poa import Poa, poa, poa_with_scratch
+from plegma.reference import on_reference
 from plegma.version import VERSION
 
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
@@ -37,6 +42,9 @@ struct Result(Movable):
     var members: List[List[Int32]]
     var cigars: List[List[UInt8]]
     var placements: List[Int64]
+    var joined: List[UInt8]
+    var margins: List[Int64]
+    var reversed: List[UInt8]
 
     def __init__(out self):
         self.parts = List[List[UInt8]]()
@@ -44,6 +52,9 @@ struct Result(Movable):
         self.members = List[List[Int32]]()
         self.cigars = List[List[UInt8]]()
         self.placements = List[Int64]()
+        self.joined = List[UInt8]()
+        self.margins = List[Int64]()
+        self.reversed = List[UInt8]()
 
 
 def _box[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
@@ -106,7 +117,10 @@ comptime _NOISE_RUN = _Field(56)
 comptime _TWO_LENGTHS_DB = _Field(60)
 comptime _THREADS = _Field(64)
 comptime _BATCH_SIZE = _Field(68)
-comptime _OPTIONS_SIZE = 72
+comptime _STRAND = _Field(72)
+comptime _ORDER = _Field(76)
+comptime _MODE = _Field(80)
+comptime _OPTIONS_SIZE = 84
 """sizeof(plegma_options) in this library's plegma.h."""
 comptime _LEGACY_OPTIONS_SIZE = 64
 """sizeof(plegma_options) in the plegma.h of 0.3 and before: all a caller of the bare plegma_options_init has."""
@@ -165,6 +179,9 @@ def _settings(at: Bytes) raises -> ConsensusOptions:
     options.two_lengths_db = given.float(_TWO_LENGTHS_DB, options.two_lengths_db)
     options.poa.threads = given.int(_THREADS, options.poa.threads)
     options.poa.batch_size = given.int(_BATCH_SIZE, options.poa.batch_size)
+    options.poa.strand = given.int(_STRAND, 1 if options.poa.strand else 0) != 0
+    options.poa.order = given.int(_ORDER, options.poa.order)
+    options.poa.mode = given.int(_MODE, options.poa.mode)
     options.check()
     return options^
 
@@ -245,6 +262,12 @@ def _options_init_sized(settings: Bytes, struct_size: Int):
         _set_int(settings, _THREADS, defaults.poa.threads)
     if _BATCH_SIZE.offset + 4 <= written:
         _set_int(settings, _BATCH_SIZE, defaults.poa.batch_size)
+    if _STRAND.offset + 4 <= written:
+        _set_int(settings, _STRAND, 1 if defaults.poa.strand else 0)
+    if _ORDER.offset + 4 <= written:
+        _set_int(settings, _ORDER, defaults.poa.order)
+    if _MODE.offset + 4 <= written:
+        _set_int(settings, _MODE, defaults.poa.mode)
 
 
 @export
@@ -531,6 +554,8 @@ def _phased(
 def _held(var got: Clustered, mut result: Result):
     """A clustered or phased call's outcome moved into `result`."""
     swap(result.parts, got.consensus)
+    for j in got.joined:
+        result.joined.append(UInt8(1) if j else UInt8(0))
     for m in got.members:
         var reads = List[Int32](capacity=len(m))
         for r in m:
@@ -546,6 +571,8 @@ def _held(var got: Clustered, mut result: Result):
         result.placements.append(Int64(p.consensus_end))
         result.placements.append(Int64(p.read_start))
         result.placements.append(Int64(p.read_end))
+        result.margins.append(Int64(p.margin))
+        result.reversed.append(UInt8(1) if p.reversed else UInt8(0))
 
 
 @export
@@ -801,6 +828,27 @@ def plegma_result_cigar(
 
 
 @export
+def plegma_result_joined(result: Optional[Pointer[Result, MutUntrackedOrigin]], part: Int) abi("C") -> Int32:
+    if not result or part < 0 or part >= len(result.value()[].joined):
+        return 0
+    return Int32(result.value()[].joined[part])
+
+
+@export
+def plegma_result_margin(result: Optional[Pointer[Result, MutUntrackedOrigin]], index: Int) abi("C") -> Int64:
+    if not result or index < 0 or index >= len(result.value()[].margins):
+        return 0
+    return result.value()[].margins[index]
+
+
+@export
+def plegma_result_reversed(result: Optional[Pointer[Result, MutUntrackedOrigin]], index: Int) abi("C") -> Int32:
+    if not result or index < 0 or index >= len(result.value()[].reversed):
+        return 0
+    return Int32(result.value()[].reversed[index])
+
+
+@export
 def plegma_result_parts(result: Optional[Pointer[Result, MutUntrackedOrigin]]) abi("C") -> Int:
     return len(result.value()[].parts) if result else 0
 
@@ -838,3 +886,193 @@ def plegma_result_error(
 @export
 def plegma_result_free(result: Optional[Pointer[Result, MutUntrackedOrigin]]) abi("C"):
     _unbox(result)
+
+
+def _upper_letter(c: UInt8) -> UInt8:
+    """Uppercases ASCII `a..z`, keeping IUPAC codes intact for `on_reference`."""
+    return c - 32 if c >= 0x61 and c <= 0x7A else c
+
+
+def _raw_reads(count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]]) raises:
+    if count < 0 or count >= _TOO_MANY:
+        raise Error(t"count {count}: must be 0 or more, and fewer than {_TOO_MANY}")
+    if count > 0 and (not sequences or not lengths):
+        raise Error("sequences and lengths must be given for count > 0")
+    for r in range(count):
+        var n = lengths.value()[unsafe_offset=r]
+        var source = sequences.value()[unsafe_offset=r]
+        if n < 0 or n >= _TOO_MANY:
+            raise Error(t"read {r}: length {n}: must be 0 or more, and fewer than {_TOO_MANY}")
+        if n > 0 and not source:
+            raise Error(t"read {r}: no letters for length {n}")
+        var seq = List[UInt8](capacity=n)
+        for i in range(n):
+            seq.append(_upper_letter(source.value()[unsafe_offset=i]))
+        seqs.append(seq^)
+
+
+def _flank(ptr: Optional[Pointer[UInt8, MutUntrackedOrigin]], length: Int, side: String) raises -> List[UInt8]:
+    if length < 0 or length >= _TOO_MANY:
+        raise Error(t"{side} flank: length {length}: must be 0 or more, and fewer than {_TOO_MANY}")
+    if length > 0 and not ptr:
+        raise Error(t"{side} flank: no letters for length {length}")
+    var seq = List[UInt8](capacity=length)
+    if length > 0:
+        var p = ptr.value()
+        for i in range(length):
+            seq.append(_upper_letter(p[unsafe_offset=i]))
+    return seq^
+
+
+def _poa_graph(
+    scratch: Optional[Pointer[ConsensusScratch, MutUntrackedOrigin]],
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    settings: Settings,
+    mut anchor_of: List[Int],
+) raises -> Poa:
+    var seqs = List[List[UInt8]]()
+    var strand_of = List[Int]()
+    _reads(count, sequences, lengths, anchors, None, seqs, anchor_of, strand_of)
+    var options = _settings(settings.value()) if settings else ConsensusOptions()
+    var names = List[String](capacity=len(seqs))
+    for r in range(len(seqs)):
+        names.append("read_" + String(r))
+    if scratch:
+        ref s = scratch.value()[]
+        return poa_with_scratch(names, seqs, anchor_of, options.poa, Graph(), s.poa, s.aligner)
+    return poa(names, seqs, anchor_of, options.poa, Graph())
+
+
+@export
+def plegma_msa_with_scratch(
+    scratch: Optional[Pointer[ConsensusScratch, MutUntrackedOrigin]],
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    settings: Settings,
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    var result = Result()
+    try:
+        var anchor_of = List[Int]()
+        var made = _poa_graph(scratch, count, sequences, lengths, anchors, settings, anchor_of)
+        var by_path = made.graph.msa()
+        result.parts = List[List[UInt8]](capacity=len(made.shown))
+        for p in made.shown:
+            result.parts.append(List[UInt8](by_path[p].as_bytes()))
+    except e:
+        result.parts.clear()
+        result.error = List[UInt8](String(e).as_bytes())
+        result.error.append(0)
+    return _box(result^)
+
+
+@export
+def plegma_msa(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    settings: Settings,
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    return plegma_msa_with_scratch(None, count, sequences, lengths, anchors, settings)
+
+
+@export
+def plegma_gfa_with_scratch(
+    scratch: Optional[Pointer[ConsensusScratch, MutUntrackedOrigin]],
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    include_consensus: Int32,
+    settings: Settings,
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    var result = Result()
+    try:
+        var anchor_of = List[Int]()
+        var made = _poa_graph(scratch, count, sequences, lengths, anchors, settings, anchor_of)
+        var consensus_path = List[Int]()
+        if include_consensus != 0 and len(made.graph) > 0:
+            var rank = made.graph.node_order()
+            var graph_order = List[Int](length=len(rank), fill=0)
+            for node in range(len(rank)):
+                graph_order[rank[node]] = node
+            if len(made.consensus) == 0:
+                consensus_path = made.graph.heaviest_path(graph_order, made.shown)
+            else:
+                var built_anchors = made.anchors.copy() if len(made.anchors) == len(anchor_of) else anchor_of.copy()
+                var spanning = List[Int]()
+                var f = 0
+                for r in range(len(made.shown)):
+                    if f < len(made.foreign) and made.foreign[f] == r:
+                        f += 1
+                        continue
+                    if built_anchors[r] == BOTH:
+                        spanning.append(made.shown[r])
+                if len(spanning) > 0:
+                    consensus_path = made.graph.heaviest_path_spanning(graph_order, spanning)
+                elif len(made.graph.paths) > 0:
+                    for node in made.graph.paths[0]:
+                        consensus_path.append(Int(node))
+        var text = String()
+        write_gfa(made.graph, made.shown, consensus_path, text)
+        result.parts.append(List[UInt8](text.as_bytes()))
+    except e:
+        result.parts.clear()
+        result.error = List[UInt8](String(e).as_bytes())
+        result.error.append(0)
+    return _box(result^)
+
+
+@export
+def plegma_gfa(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    include_consensus: Int32,
+    settings: Settings,
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    return plegma_gfa_with_scratch(None, count, sequences, lengths, anchors, include_consensus, settings)
+
+
+@export
+def plegma_ref_msa(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    left_flank: Optional[Pointer[UInt8, MutUntrackedOrigin]],
+    left_flank_length: Int,
+    right_flank: Optional[Pointer[UInt8, MutUntrackedOrigin]],
+    right_flank_length: Int,
+    settings: Settings,
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    var result = Result()
+    try:
+        var seqs = List[List[UInt8]]()
+        _raw_reads(count, sequences, lengths, seqs)
+        var options = _settings(settings.value()) if settings else ConsensusOptions()
+        var flanks = List[List[UInt8]]()
+        var has_left = True if (left_flank or left_flank_length != 0) else False
+        var has_right = True if (right_flank or right_flank_length != 0) else False
+        if has_left != has_right:
+            raise Error("plegma_ref_msa: both left_flank and right_flank must be given, or neither")
+        if has_left:
+            flanks.append(_flank(left_flank, left_flank_length, "left"))
+            flanks.append(_flank(right_flank, right_flank_length, "right"))
+        result.parts = on_reference(
+            seqs,
+            Costs.two_piece(40, 78, 7, 162, 3),
+            options.poa.threads,
+            Costs.two_piece(24, 16, 12, 96, 5),
+            flanks,
+        )
+    except e:
+        result.parts.clear()
+        result.error = List[UInt8](String(e).as_bytes())
+        result.error.append(0)
+    return _box(result^)
