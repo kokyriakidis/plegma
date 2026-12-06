@@ -357,8 +357,12 @@ class Placement:
     __slots__ = ("cluster", "cost", "consensus_start", "consensus_end", "read_start", "read_end", "cigar")
 
     def __init__(self, raw, cigar):
-        for name in self.__slots__[:-1]:
-            setattr(self, name, getattr(raw, name))
+        self.cluster = raw.cluster
+        self.cost = raw.cost
+        self.consensus_start = raw.consensus_start
+        self.consensus_end = raw.consensus_end
+        self.read_start = raw.read_start
+        self.read_end = raw.read_end
         self.cigar = cigar
 
     def __repr__(self):

@@ -52,19 +52,10 @@ def _box[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
     return allocation^.unsafe_leak()
 
 
-def _free_model(pointer: Model):
-    _ = pointer.unsafe_take_pointee()
-    pointer.unsafe_free()
-
-
-def _free_result(pointer: Pointer[Result, MutUntrackedOrigin]):
-    _ = pointer.unsafe_take_pointee()
-    pointer.unsafe_free()
-
-
-def _free_scratch(pointer: Scratch):
-    _ = pointer.unsafe_take_pointee()
-    pointer.unsafe_free()
+def _unbox[T: Movable & Deinitable](pointer: Optional[Pointer[T, MutUntrackedOrigin]]):
+    if case .Some(p) = pointer:
+        _ = p.unsafe_take_pointee()
+        p.unsafe_free()
 
 
 def _text(pointer: Bytes, length: Int) -> String:
@@ -294,8 +285,7 @@ def plegma_model_parse(
 
 @export
 def plegma_model_free(model: Optional[Pointer[HomopolymerModel, MutUntrackedOrigin]]) abi("C"):
-    if model:
-        _free_model(model.value())
+    _unbox(model)
 
 
 @export
@@ -305,8 +295,7 @@ def plegma_scratch_create() abi("C") -> Scratch:
 
 @export
 def plegma_scratch_free(scratch: Optional[Pointer[ConsensusScratch, MutUntrackedOrigin]]) abi("C"):
-    if scratch:
-        _free_scratch(scratch.value())
+    _unbox(scratch)
 
 
 def _letter(c: UInt8) -> UInt8:
@@ -414,7 +403,7 @@ def _clustered(
         got = clustered_consensus(seqs^, anchor_of, strand_of, max_clusters, min_freq, options, model.value()[])
     else:
         got = clustered_consensus(seqs^, anchor_of, strand_of, max_clusters, min_freq, options)
-    _held(got, result)
+    _held(got^, result)
 
 
 @export
@@ -536,12 +525,12 @@ def _phased(
         got = phased_consensus(seqs^, haps, anchor_of, strand_of, options, model.value()[])
     else:
         got = phased_consensus(seqs^, haps, anchor_of, strand_of, options)
-    _held(got, result)
+    _held(got^, result)
 
 
-def _held(got: Clustered, mut result: Result):
-    """A clustered or phased call's outcome into `result`."""
-    result.parts = got.consensus.copy()
+def _held(var got: Clustered, mut result: Result):
+    """A clustered or phased call's outcome moved into `result`."""
+    swap(result.parts, got.consensus)
     for m in got.members:
         var reads = List[Int32](capacity=len(m))
         for r in m:
@@ -723,7 +712,7 @@ def _run_batch(
                         got = clustered_consensus(
                             scratch, seqs^, anchor_of, strand_of, max_clusters, min_freq, sub_options
                         )
-                    _held(got, result)
+                    _held(got^, result)
                 else:
                     if locus.count > 0 and not locus.haplotypes:
                         raise Error("haplotypes must be given for count > 0")
@@ -735,7 +724,7 @@ def _run_batch(
                         got = phased_consensus(scratch, seqs^, haps, anchor_of, strand_of, sub_options, model.value()[])
                     else:
                         got = phased_consensus(scratch, seqs^, haps, anchor_of, strand_of, sub_options)
-                    _held(got, result)
+                    _held(got^, result)
             except e:
                 result = Result()
                 result.error = List[UInt8](String(e).as_bytes())
@@ -848,5 +837,4 @@ def plegma_result_error(
 
 @export
 def plegma_result_free(result: Optional[Pointer[Result, MutUntrackedOrigin]]) abi("C"):
-    if result:
-        _free_result(result.value())
+    _unbox(result)

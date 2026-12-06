@@ -109,11 +109,12 @@ def _assign_builder_read(
     moving: Costs,
 ) raises -> Tuple[Int, Bool]:
     """Assigns one builder read to its cheapest cluster in `against`, returning `(best_cluster, is_telling)`."""
-    var best = current_label if current_label >= 0 else 0
+    var start = current_label if current_label >= 0 else 0
+    var best = start
     var best_cost = _aligned(aligner, against[best], seq, anchor, moving).cost
     var is_telling = False
     for k in range(len(against)):
-        if k == best:
+        if k == start:
             continue
         var found = _aligned(aligner, against[k], seq, anchor, moving)
         var cost = found.cost
@@ -206,6 +207,270 @@ def _nearest_cluster_for_read(
             best = k
             best_cost = cost
     return best
+
+
+def _place_dropped(
+    mut aligner: Aligner,
+    made: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    builders: List[Int],
+    build_anchor: List[Int],
+    side: Int,
+    moving: Costs,
+    threads: Int,
+    mut groups: List[List[Int]],
+) raises:
+    """Assigns any builder reads from a dropped cluster to their nearest surviving cluster consensus."""
+    var n = len(seqs)
+    var placed = List[Bool](length=n, fill=False)
+    for g in groups:
+        for r in g:
+            placed[r] = True
+    var unplaced = List[Int]()
+    for r in builders:
+        if not placed[r]:
+            unplaced.append(r)
+    if len(unplaced) == 0:
+        return
+    var against = _cut(aligner, made, side)
+    var drop_workers = thread_count(threads, len(unplaced))
+    if drop_workers > 1 and len(unplaced) >= 2:
+        var bests = List[Int](length=len(unplaced), fill=0)
+        var failed = List[Bool](length=len(unplaced), fill=False)
+        var bests_p = bests.unsafe_ptr()
+        var failed_p = failed.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+        var n_unplaced = len(unplaced)
+
+        def place_dropped(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_unplaced,
+            imm unplaced,
+            imm against,
+            imm seqs,
+            imm build_anchor,
+            imm moving,
+            imm bests_p,
+            imm failed_p,
+        }:
+            var local_aligner = Aligner(warm=False)
+            while True:
+                var idx = Int(taken.fetch_add(1))
+                if idx >= n_unplaced:
+                    return
+                var r = unplaced[idx]
+                try:
+                    bests_p[unsafe_offset=idx] = _nearest_cluster_for_read(
+                        local_aligner, against, seqs[r], build_anchor[r], moving
+                    )
+                except:
+                    failed_p[unsafe_offset=idx] = True
+
+        spread(place_dropped, drop_workers, drop_workers)
+        for idx in range(len(unplaced)):
+            var r = unplaced[idx]
+            var best = _nearest_cluster_for_read(aligner, against, seqs[r], build_anchor[r], moving) if failed[
+                idx
+            ] else bests[idx]
+            groups[best].append(r)
+    else:
+        for r in unplaced:
+            groups[_nearest_cluster_for_read(aligner, against, seqs[r], build_anchor[r], moving)].append(r)
+
+
+def _reconcile_and_merge_pairs(
+    mut scratch: ConsensusScratch,
+    mut made: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    groups: List[List[Int]],
+    builders: List[Int],
+    build_anchor: List[Int],
+    strand_of: List[Int],
+    side: Int,
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    telling: List[Bool],
+    threads: Int,
+    trace: Trace,
+    mut root: List[Int],
+) raises:
+    """Checks all pairs of clusters for equality, minor repeat-unit divergence, or homopolymer-run artifacts."""
+    var runs = List[Int]()
+    var single = True
+    for a in range(len(groups)):
+        for b in range(a + 1, len(groups)):
+            var cut = _cut(scratch.aligner, [made[a].copy(), made[b].copy()], side)
+            if cut[0] == cut[1]:
+                _join(root, a, b)
+                trace.line(CLUSTERED, t"clusters {a} and {b} one: the same consensus")
+            elif _one_unit_apart(cut[0], cut[1]) and Float64(
+                min(_telling(groups[a], telling), _telling(groups[b], telling))
+            ) < MIN_UNIT_SPLIT_FREQ * Float64(_telling(builders, telling)):
+                _join(root, a, b)
+                trace.line(
+                    CLUSTERED,
+                    t"clusters {a} and {b} one: a repeat unit apart, the smaller under {MIN_UNIT_SPLIT_FREQ}",
+                )
+            else:
+                if not homopolymers.loaded():
+                    if (
+                        _apart_by_runs_alone(scratch.aligner, cut[0], cut[1], options.noise_run, runs, single)
+                        and single
+                    ):
+                        _join(root, a, b)
+                        trace.line(
+                            CLUSTERED,
+                            t"clusters {a} and {b} one: apart by single letters in runs of {options.noise_run} or more",
+                        )
+                    else:
+                        trace.line(CLUSTERED, t"clusters {a} and {b} apart")
+                    continue
+                var runs_a = List[Int]()
+                var runs_b = List[Int]()
+                var only_runs = _run_pairs(scratch.aligner, cut[0], cut[1], options.noise_run, runs_a, runs_b)
+                var two = False
+                if len(runs_a) > 0:
+                    var set_a = List[Int]()
+                    var set_b = List[Int]()
+                    var pair = List[List[UInt8]]()
+                    pair.append(cut[0].copy())
+                    pair.append(cut[1].copy())
+                    var pair_groups = List[List[Int]]()
+                    pair_groups.append(groups[a].copy())
+                    pair_groups.append(groups[b].copy())
+                    # Align each cluster's reads once against its consensus and reuse across all differing runs.
+                    var aligned_a = _align_group_reads(
+                        scratch.aligner, pair[0], seqs, pair_groups[0], build_anchor, threads
+                    )
+                    var aligned_b = _align_group_reads(
+                        scratch.aligner, pair[1], seqs, pair_groups[1], build_anchor, threads
+                    )
+                    for k in range(len(runs_a)):
+                        var len_a = _run_at(cut[0], runs_a[k])
+                        var len_b = _run_at(cut[1], runs_b[k])
+                        var n1 = 0
+                        var n2 = 0
+                        var one = -1
+                        var said = List[List[Int]]()
+                        var starts: List[Int] = [runs_a[k], runs_b[k]]
+                        var gain = _two_lengths_from(
+                            pair,
+                            starts,
+                            pair_groups,
+                            aligned_a,
+                            aligned_b,
+                            seqs,
+                            strand_of,
+                            homopolymers,
+                            n1,
+                            n2,
+                            one,
+                            said,
+                        )
+                        if gain > options.two_lengths_db:
+                            two = True
+                            set_a.append(n1 if len_a < len_b else n2)
+                            set_b.append(n2 if len_a < len_b else n1)
+                        elif one > 0:
+                            set_a.append(one)
+                            set_b.append(one)
+                        else:
+                            set_a.append(len_a)
+                            set_b.append(len_b)
+                        if len(said) == 2 and reads_say_one(said[0]):
+                            set_a[k] = 1
+                        if len(said) == 2 and reads_say_one(said[1]):
+                            set_b[k] = 1
+                    made[a] = _set_runs(
+                        made[a].copy(), _shifted(runs_a, len(made[a]) - len(cut[0]) if side == RIGHT else 0), set_a
+                    )
+                    made[b] = _set_runs(
+                        made[b].copy(), _shifted(runs_b, len(made[b]) - len(cut[1]) if side == RIGHT else 0), set_b
+                    )
+                    cut = _cut(scratch.aligner, [made[a].copy(), made[b].copy()], side)
+                if (only_runs and not two) or cut[0] == cut[1]:
+                    _join(root, a, b)
+                if trace.on(CLUSTERED):
+                    trace.line(
+                        CLUSTERED,
+                        String(
+                            "clusters ",
+                            a,
+                            " and ",
+                            b,
+                            ": ",
+                            len(runs_a),
+                            " runs apart, ",
+                            "two lengths at one" if two else "one length at each",
+                            "; one" if _root(root, a) == _root(root, b) else "; apart",
+                        ),
+                    )
+
+
+def _compact_clusters(
+    mut scratch: ConsensusScratch,
+    seqs: List[List[UInt8]],
+    builders: List[Int],
+    build_anchor: List[Int],
+    strand_of: List[Int],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    root: List[Int],
+    mut groups: List[List[Int]],
+    mut made: List[List[UInt8]],
+    mut joined: List[Bool],
+) raises:
+    """Rebuilds merged clusters into `groups`, `made`, and `joined` according to union-find `root`."""
+    var num_roots = 0
+    for k in range(len(groups)):
+        if _root(root, k) == k:
+            num_roots += 1
+    if len(groups) <= 1 or num_roots <= 1:
+        groups = [builders.copy()]
+        made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
+        return
+    var merged = List[List[Int]]()
+    var merged_parts = List[Int]()
+    var merged_src = List[Int]()
+    var rebuild_groups = List[List[Int]]()
+    var rebuild_slot = List[Int]()
+    for k in range(len(groups)):
+        if _root(root, k) != k:
+            continue
+        var members = List[Int]()
+        var parts = 0
+        for j in range(len(groups)):
+            if _root(root, j) == k:
+                members.extend(groups[j].copy())
+                parts += 1
+        var m_idx = len(merged)
+        merged_parts.append(parts)
+        merged_src.append(k)
+        if parts > 1:
+            rebuild_groups.append(members.copy())
+            rebuild_slot.append(m_idx)
+        merged.append(members^)
+    var made_merged = List[List[UInt8]](length=len(merged), fill=List[UInt8]())
+    var joined_merged = List[Bool](length=len(merged), fill=True)
+    for m_idx in range(len(merged)):
+        if merged_parts[m_idx] == 1:
+            var src = merged_src[m_idx]
+            made_merged[m_idx] = made[src].copy()
+            joined_merged[m_idx] = joined[src]
+    if len(rebuild_groups) > 0:
+        var rebuilt_joined = List[Bool]()
+        var rebuilt = _made(
+            scratch, seqs, rebuild_groups, build_anchor, strand_of, options, homopolymers, rebuilt_joined
+        )
+        for r_idx in range(len(rebuild_slot)):
+            var m_idx = rebuild_slot[r_idx]
+            made_merged[m_idx] = rebuilt[r_idx].copy()
+            joined_merged[m_idx] = rebuilt_joined[r_idx]
+    groups = merged^
+    made = made_merged^
+    joined = joined_merged^
 
 
 def clustered_consensus(
@@ -343,227 +608,29 @@ def clustered_consensus(
             made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
         # A read of a cluster dropped in the last round joins the consensus it differs from least.
         if len(groups) >= 2:
-            var placed = List[Bool](length=n, fill=False)
-            for g in groups:
-                for r in g:
-                    placed[r] = True
-            var unplaced = List[Int]()
-            for r in builders:
-                if not placed[r]:
-                    unplaced.append(r)
-            if len(unplaced) > 0:
-                var against = _cut(scratch.aligner, made, side)
-                var drop_workers = thread_count(threads, len(unplaced))
-                if drop_workers > 1 and len(unplaced) >= 2:
-                    var bests = List[Int](length=len(unplaced), fill=0)
-                    var failed = List[Bool](length=len(unplaced), fill=False)
-                    var bests_p = bests.unsafe_ptr()
-                    var failed_p = failed.unsafe_ptr()
-                    var taken = Atomic[Int64](0)
-                    var n_unplaced = len(unplaced)
-
-                    def place_dropped(
-                        slot: Int,
-                    ) {
-                        mut taken,
-                        imm n_unplaced,
-                        imm unplaced,
-                        imm against,
-                        imm seqs,
-                        imm build_anchor,
-                        imm moving,
-                        imm bests_p,
-                        imm failed_p,
-                    }:
-                        var local_aligner = Aligner(warm=False)
-                        while True:
-                            var idx = Int(taken.fetch_add(1))
-                            if idx >= n_unplaced:
-                                return
-                            var r = unplaced[idx]
-                            try:
-                                bests_p[unsafe_offset=idx] = _nearest_cluster_for_read(
-                                    local_aligner, against, seqs[r], build_anchor[r], moving
-                                )
-                            except:
-                                failed_p[unsafe_offset=idx] = True
-
-                    spread(place_dropped, drop_workers, drop_workers)
-                    for idx in range(len(unplaced)):
-                        var r = unplaced[idx]
-                        var best = _nearest_cluster_for_read(
-                            scratch.aligner, against, seqs[r], build_anchor[r], moving
-                        ) if failed[idx] else bests[idx]
-                        groups[best].append(r)
-                else:
-                    for r in unplaced:
-                        groups[
-                            _nearest_cluster_for_read(scratch.aligner, against, seqs[r], build_anchor[r], moving)
-                        ].append(r)
+            _place_dropped(scratch.aligner, made, seqs, builders, build_anchor, side, moving, threads, groups)
         var root = List[Int]()
         for k in range(len(groups)):
             root.append(k)
-        var runs = List[Int]()
-        var single = True
-        for a in range(len(groups)):
-            for b in range(a + 1, len(groups)):
-                var cut = _cut(scratch.aligner, [made[a].copy(), made[b].copy()], side)
-                if cut[0] == cut[1]:
-                    _join(root, a, b)
-                    trace.line(CLUSTERED, t"clusters {a} and {b} one: the same consensus")
-                elif _one_unit_apart(cut[0], cut[1]) and Float64(
-                    min(_telling(groups[a], telling), _telling(groups[b], telling))
-                ) < MIN_UNIT_SPLIT_FREQ * Float64(_telling(builders, telling)):
-                    _join(root, a, b)
-                    trace.line(
-                        CLUSTERED,
-                        t"clusters {a} and {b} one: a repeat unit apart, the smaller under {MIN_UNIT_SPLIT_FREQ}",
-                    )
-                else:
-                    if not homopolymers.loaded():
-                        if (
-                            _apart_by_runs_alone(scratch.aligner, cut[0], cut[1], options.noise_run, runs, single)
-                            and single
-                        ):
-                            _join(root, a, b)
-                            trace.line(
-                                CLUSTERED,
-                                (
-                                    t"clusters {a} and {b} one: apart by single letters in runs of"
-                                    t" {options.noise_run} or more"
-                                ),
-                            )
-                        else:
-                            trace.line(CLUSTERED, t"clusters {a} and {b} apart")
-                        continue
-                    var runs_a = List[Int]()
-                    var runs_b = List[Int]()
-                    var only_runs = _run_pairs(scratch.aligner, cut[0], cut[1], options.noise_run, runs_a, runs_b)
-                    var set_a = List[Int]()
-                    var set_b = List[Int]()
-                    var two = False
-                    if len(runs_a) > 0:
-                        var pair = List[List[UInt8]]()
-                        pair.append(cut[0].copy())
-                        pair.append(cut[1].copy())
-                        var pair_groups = List[List[Int]]()
-                        pair_groups.append(groups[a].copy())
-                        pair_groups.append(groups[b].copy())
-                        # Align each cluster's reads once against its consensus and reuse across all differing runs.
-                        var aligned_a = _align_group_reads(
-                            scratch.aligner, pair[0], seqs, pair_groups[0], build_anchor, threads
-                        )
-                        var aligned_b = _align_group_reads(
-                            scratch.aligner, pair[1], seqs, pair_groups[1], build_anchor, threads
-                        )
-                        for k in range(len(runs_a)):
-                            var len_a = _run_at(cut[0], runs_a[k])
-                            var len_b = _run_at(cut[1], runs_b[k])
-                            var n1 = 0
-                            var n2 = 0
-                            var one = -1
-                            var said = List[List[Int]]()
-                            var starts: List[Int] = [runs_a[k], runs_b[k]]
-                            var gain = _two_lengths_from(
-                                pair,
-                                starts,
-                                pair_groups,
-                                aligned_a,
-                                aligned_b,
-                                seqs,
-                                strand_of,
-                                homopolymers,
-                                n1,
-                                n2,
-                                one,
-                                said,
-                            )
-                            if gain > options.two_lengths_db:
-                                two = True
-                                set_a.append(n1 if len_a < len_b else n2)
-                                set_b.append(n2 if len_a < len_b else n1)
-                            elif one > 0:
-                                set_a.append(one)
-                                set_b.append(one)
-                            else:
-                                set_a.append(len_a)
-                                set_b.append(len_b)
-                            if len(said) == 2 and reads_say_one(said[0]):
-                                set_a[k] = 1
-                            if len(said) == 2 and reads_say_one(said[1]):
-                                set_b[k] = 1
-                    made[a] = _set_runs(
-                        made[a].copy(), _shifted(runs_a, len(made[a]) - len(cut[0]) if side == RIGHT else 0), set_a
-                    )
-                    made[b] = _set_runs(
-                        made[b].copy(), _shifted(runs_b, len(made[b]) - len(cut[1]) if side == RIGHT else 0), set_b
-                    )
-                    cut = _cut(scratch.aligner, [made[a].copy(), made[b].copy()], side)
-                    if (only_runs and not two) or cut[0] == cut[1]:
-                        _join(root, a, b)
-                    if trace.on(CLUSTERED):
-                        trace.line(
-                            CLUSTERED,
-                            String(
-                                "clusters ",
-                                a,
-                                " and ",
-                                b,
-                                ": ",
-                                len(runs_a),
-                                " runs apart, ",
-                                "two lengths at one" if two else "one length at each",
-                                "; one" if _root(root, a) == _root(root, b) else "; apart",
-                            ),
-                        )
-        var num_roots = 0
-        for k in range(len(groups)):
-            if _root(root, k) == k:
-                num_roots += 1
-        if len(groups) <= 1 or num_roots <= 1:
-            groups = [builders.copy()]
-            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
-        else:
-            var merged = List[List[Int]]()
-            var merged_parts = List[Int]()
-            var merged_src = List[Int]()
-            var rebuild_groups = List[List[Int]]()
-            var rebuild_slot = List[Int]()
-            for k in range(len(groups)):
-                if _root(root, k) != k:
-                    continue
-                var members = List[Int]()
-                var parts = 0
-                for j in range(len(groups)):
-                    if _root(root, j) == k:
-                        members.extend(groups[j].copy())
-                        parts += 1
-                var m_idx = len(merged)
-                merged_parts.append(parts)
-                merged_src.append(k)
-                if parts > 1:
-                    rebuild_groups.append(members.copy())
-                    rebuild_slot.append(m_idx)
-                merged.append(members^)
-            var made_merged = List[List[UInt8]](length=len(merged), fill=List[UInt8]())
-            var joined_merged = List[Bool](length=len(merged), fill=True)
-            for m_idx in range(len(merged)):
-                if merged_parts[m_idx] == 1:
-                    var src = merged_src[m_idx]
-                    made_merged[m_idx] = made[src].copy()
-                    joined_merged[m_idx] = joined[src]
-            if len(rebuild_groups) > 0:
-                var rebuilt_joined = List[Bool]()
-                var rebuilt = _made(
-                    scratch, seqs, rebuild_groups, build_anchor, strand_of, options, homopolymers, rebuilt_joined
-                )
-                for r_idx in range(len(rebuild_slot)):
-                    var m_idx = rebuild_slot[r_idx]
-                    made_merged[m_idx] = rebuilt[r_idx].copy()
-                    joined_merged[m_idx] = rebuilt_joined[r_idx]
-            groups = merged^
-            made = made_merged^
-            joined = joined_merged^
+        _reconcile_and_merge_pairs(
+            scratch,
+            made,
+            seqs,
+            groups,
+            builders,
+            build_anchor,
+            strand_of,
+            side,
+            options,
+            homopolymers,
+            telling,
+            threads,
+            trace,
+            root,
+        )
+        _compact_clusters(
+            scratch, seqs, builders, build_anchor, strand_of, options, homopolymers, root, groups, made, joined
+        )
     var cluster_of = List[Int](length=n, fill=-1)
     for k in range(len(groups)):
         for r in groups[k]:

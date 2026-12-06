@@ -233,6 +233,93 @@ def _consensus(
     return String(unsafe_from_utf8=polished)
 
 
+def _write_clustered_fasta(
+    aligned: Aligned,
+    rows: List[String],
+    clusters: List[List[Int]],
+    seqs: List[List[UInt8]],
+    options: Options,
+    run_threads: Int,
+    graph_order: List[Int],
+    mut text: String,
+) raises:
+    """Formats `-d > 1` multi-cluster consensus sequences in parallel over `run_threads`, preserving cluster order."""
+    var cons_list = List[String](length=len(clusters), fill=String())
+    var workers = thread_count(run_threads, len(clusters))
+    if workers > 1 and len(clusters) >= 2:
+        var sub_threads = max(1, run_threads // workers)
+        var failed = List[Bool](length=len(clusters), fill=False)
+        var cons_p = cons_list.unsafe_ptr()
+        var failed_p = failed.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+        var n_clusters = len(clusters)
+
+        def polish_cluster(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_clusters,
+            imm aligned,
+            imm rows,
+            imm clusters,
+            imm seqs,
+            imm options,
+            imm sub_threads,
+            imm graph_order,
+            imm cons_p,
+            imm failed_p,
+        }:
+            while True:
+                var k = Int(taken.fetch_add(1))
+                if k >= n_clusters:
+                    return
+                try:
+                    cons_p[unsafe_offset=k] = _consensus(
+                        aligned, rows, clusters[k], seqs, options, sub_threads, graph_order
+                    )
+                except:
+                    failed_p[unsafe_offset=k] = True
+
+        spread(polish_cluster, workers, workers)
+        for k in range(len(clusters)):
+            if failed[k]:
+                cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
+    else:
+        for k in range(len(clusters)):
+            cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
+    for k in range(len(clusters)):
+        var ids = String()
+        for i in range(len(clusters[k])):
+            if i > 0:
+                ids += ","
+            ids += String(clusters[k][i])
+        text.write(">Consensus_sequence_", k + 1, " ", ids, "\n", cons_list[k], "\n")
+
+
+def _write_gfa_output(
+    aligned: Aligned,
+    first: Int,
+    result: Int,
+    graph_order: List[Int],
+    mut text: String,
+) raises:
+    """Appends GFA representation (`-r 3` or `-r 4` with heaviest consensus path)."""
+    var consensus_path = List[Int]()
+    if result == 4 and len(aligned.assembled) == 0:
+        consensus_path = aligned.graph.heaviest_path(graph_order, aligned.shown)
+    elif result == 4:
+        var spanning = List[Int]()
+        for r in aligned.polish_with:
+            if len(aligned.anchors) == 0 or aligned.anchors[r] == BOTH:
+                spanning.append(aligned.shown[first + r])
+        if len(spanning) > 0:
+            consensus_path = aligned.graph.heaviest_path_spanning(graph_order, spanning)
+        elif len(aligned.graph.paths) > 0:
+            for node in aligned.graph.paths[0]:
+                consensus_path.append(Int(node))
+    write_gfa(aligned.graph, aligned.shown, consensus_path, text)
+
+
 def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_threads: Int) raises -> String:
     """The outputs `-r` asks for: consensus FASTA (one per cluster with `-d`), MSA FASTA, GFA."""
     var result = options.result
@@ -276,77 +363,12 @@ def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_
                 "\n",
             )
         else:
-            var cons_list = List[String](length=len(clusters), fill=String())
-            var workers = thread_count(run_threads, len(clusters))
-            if workers > 1 and len(clusters) >= 2:
-                var sub_threads = max(1, run_threads // workers)
-                var failed = List[Bool](length=len(clusters), fill=False)
-                var cons_p = cons_list.unsafe_ptr()
-                var failed_p = failed.unsafe_ptr()
-                var taken = Atomic[Int64](0)
-                var n_clusters = len(clusters)
-
-                def polish_cluster(
-                    slot: Int,
-                ) {
-                    mut taken,
-                    imm n_clusters,
-                    imm aligned,
-                    imm rows,
-                    imm clusters,
-                    imm seqs,
-                    imm options,
-                    imm sub_threads,
-                    imm graph_order,
-                    imm cons_p,
-                    imm failed_p,
-                }:
-                    while True:
-                        var k = Int(taken.fetch_add(1))
-                        if k >= n_clusters:
-                            return
-                        try:
-                            cons_p[unsafe_offset=k] = _consensus(
-                                aligned, rows, clusters[k], seqs, options, sub_threads, graph_order
-                            )
-                        except:
-                            failed_p[unsafe_offset=k] = True
-
-                spread(polish_cluster, workers, workers)
-                for k in range(len(clusters)):
-                    if failed[k]:
-                        cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
-            else:
-                for k in range(len(clusters)):
-                    cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
-            for k in range(len(clusters)):
-                var ids = String()
-                for i in range(len(clusters[k])):
-                    if i > 0:
-                        ids += ","
-                    ids += String(clusters[k][i])
-                text.write(">Consensus_sequence_", k + 1, " ", ids, "\n", cons_list[k], "\n")
+            _write_clustered_fasta(aligned, rows, clusters, seqs, options, run_threads, graph_order, text)
     if result == 1 or result == 2:
         for k in range(len(aligned.shown)):
             text.write(">", aligned.graph.names[aligned.shown[k]], "\n", rows[k], "\n")
     if result == 3 or result == 4:
-        var consensus_path = List[Int]()
-        if result == 4 and len(aligned.assembled) == 0:
-            # The graph's consensus path is the heaviest bundle, whichever consensus the FASTA output used.
-            consensus_path = aligned.graph.heaviest_path(graph_order, aligned.shown)
-        elif result == 4:
-            # Reads anchored at one end: the bundle between the spanning reads' ends; with none, the assembled
-            # sequence the reads were aligned to (its path the graph's first, not shown).
-            var spanning = List[Int]()
-            for r in aligned.polish_with:
-                if len(aligned.anchors) == 0 or aligned.anchors[r] == BOTH:
-                    spanning.append(aligned.shown[first + r])
-            if len(spanning) > 0:
-                consensus_path = aligned.graph.heaviest_path_spanning(graph_order, spanning)
-            elif len(aligned.graph.paths) > 0:
-                for node in aligned.graph.paths[0]:
-                    consensus_path.append(Int(node))
-        write_gfa(aligned.graph, aligned.shown, consensus_path, text)
+        _write_gfa_output(aligned, first, result, graph_order, text)
     return text^
 
 

@@ -120,46 +120,62 @@ def _first_mode(letters: List[List[UInt8]], weights: List[Int], threads: Int, mu
     """The row nearest every other (least summed distance, the first of equals), and in `sharing` how many rows hold
     each row's letters."""
     var n = len(letters)
-    var first_mode = 0
-    var least = Int.MAX
+    var totals = List[Int](length=n, fill=0)
+    for i in range(n):
+        sharing[i] = 1
     var workers = thread_count(threads, n)
     if workers > 1 and n >= 32 and len(weights) >= 4:
-        var totals = List[Int](length=n, fill=0)
-        var totals_p = totals.unsafe_ptr()
-        var sharing_p = sharing.unsafe_ptr()
+        var w_totals = List[Int](length=workers * n, fill=0)
+        var w_sharing = List[Int](length=workers * n, fill=0)
+        var wt_p = w_totals.unsafe_ptr()
+        var ws_p = w_sharing.unsafe_ptr()
         var taken = Atomic[Int64](0)
 
-        def row_distances(slot: Int) {mut taken, imm n, imm letters, imm weights, imm totals_p, imm sharing_p}:
+        def row_distances(slot: Int) {mut taken, imm n, imm letters, imm weights, imm wt_p, imm ws_p}:
+            var base = slot * n
             while True:
                 var i = Int(taken.fetch_add(1))
                 if i >= n:
                     return
-                var total = 0
-                var shared = 0
-                for j in range(n):
-                    var d = _hamming(letters[i], letters[j], weights)
-                    total += d
-                    shared += Int(d == 0)
-                totals_p[unsafe_offset=i] = total
-                sharing_p[unsafe_offset=i] = shared
+                var row_total = 0
+                var row_shared = 0
+                ref li = letters[i]
+                for j in range(i + 1, n):
+                    var d = _hamming(li, letters[j], weights)
+                    row_total += d
+                    wt_p[unsafe_offset=base + j] += d
+                    if d == 0:
+                        row_shared += 1
+                        ws_p[unsafe_offset=base + j] += 1
+                wt_p[unsafe_offset=base + i] += row_total
+                ws_p[unsafe_offset=base + i] += row_shared
 
         spread(row_distances, workers, workers)
-        for i in range(n):
-            if totals[i] < least:
-                least = totals[i]
-                first_mode = i
+        for slot in range(workers):
+            var base = slot * n
+            for i in range(n):
+                totals[i] += w_totals[base + i]
+                sharing[i] += w_sharing[base + i]
     else:
         for i in range(n):
-            var total = 0
-            var shared = 0
-            for j in range(n):
-                var d = _hamming(letters[i], letters[j], weights)
-                total += d
-                shared += Int(d == 0)
-            sharing[i] = shared
-            if total < least:
-                least = total
-                first_mode = i
+            ref li = letters[i]
+            var row_total = 0
+            var row_shared = 0
+            for j in range(i + 1, n):
+                var d = _hamming(li, letters[j], weights)
+                row_total += d
+                totals[j] += d
+                if d == 0:
+                    row_shared += 1
+                    sharing[j] += 1
+            totals[i] += row_total
+            sharing[i] += row_shared
+    var first_mode = 0
+    var least = Int.MAX
+    for i in range(n):
+        if totals[i] < least:
+            least = totals[i]
+            first_mode = i
     return first_mode
 
 
@@ -171,19 +187,23 @@ def _modes(
     var n = len(letters)
     var modes = List[List[UInt8]]()
     modes.append(letters[first_mode].copy())
+    var min_dist = List[Int](capacity=n)
+    for i in range(n):
+        min_dist.append(_hamming(letters[i], modes[0], weights))
     while len(modes) < max_clusters:
         var furthest = -1
         var far = 0
         for i in range(n):
-            var near = Int.MAX
-            for m in modes:
-                near = min(near, _hamming(letters[i], m, weights))
-            if near * sharing[i] > far:
-                far = near * sharing[i]
+            if min_dist[i] * sharing[i] > far:
+                far = min_dist[i] * sharing[i]
                 furthest = i
         if furthest < 0:
             break
         modes.append(letters[furthest].copy())
+        if len(modes) < max_clusters:
+            ref added = modes[len(modes) - 1]
+            for i in range(n):
+                min_dist[i] = min(min_dist[i], _hamming(letters[i], added, weights))
     return modes^
 
 

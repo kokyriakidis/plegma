@@ -14,15 +14,7 @@ from .consensus import ConsensusOptions, ConsensusScratch, _check
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE
 from .placement import Clustered, _consensus_of, _oriented, _placed, alignment_costs
-from .runs import (
-    _align_group_reads,
-    _best_length,
-    _best_shared_length,
-    _flanks,
-    _read_lengths_from,
-    _run_pairs,
-    _set_runs,
-)
+from .runs import _align_group_reads, _flanks, _read_lengths_from, _run_pairs, _set_runs
 from .trace import PHASED, Trace
 
 
@@ -158,31 +150,21 @@ def _spell_one_builder(
     return row^
 
 
-def _sides(
+def _spell_all_builders(
     mut aligner: Aligner,
     made: List[List[UInt8]],
     seqs: List[List[UInt8]],
     builders: List[Int],
-    reads: List[Int],
+    long_index: Int,
+    short_index: Int,
+    sites: List[_Site],
     costs: Costs,
-    labels: List[Int] = List[Int](),
-    threads: Int = 1,
-) raises -> List[Int]:
-    """For each of `reads`, the haplotype of `made` whose letters it carries where the two differ."""
-    var out = List[Int](length=len(reads), fill=TO_BOTH)
-    var long_index = (
-        0 if len(made[0]) > len(made[1]) or (len(made[0]) == len(made[1]) and _first(made[0], made[1])) else 1
-    )
-    var short_index = 1 - long_index
-    ref longer = made[long_index]
-    var sites = _differences(aligner, longer, made[short_index], costs)
-    if len(sites) == 0:
-        return out^
+    labels: List[Int],
+    threads: Int,
+) raises -> List[List[Int]]:
+    """Spells each builder read across `sites` in parallel over `threads`."""
     var n_builders = len(builders)
     var spelt = List[List[Int]](length=n_builders, fill=List[Int]())
-    var row_of = List[Int](length=len(seqs), fill=-1)
-    for b in range(n_builders):
-        row_of[builders[b]] = b
     var workers = thread_count(threads, n_builders)
     if workers > 1 and n_builders >= 2:
         var order = List[UInt64](capacity=n_builders)
@@ -237,9 +219,23 @@ def _sides(
             var r = builders[b]
             var h = labels[r] if len(labels) > 0 else -1
             spelt[b] = _spell_one_builder(aligner, made, seqs[r], h, long_index, short_index, sites, costs)
+    return spelt^
 
-    var counted = List[Bool](length=len(sites), fill=False)
-    for k in range(len(sites)):
+
+def _vote_by_sites(
+    spelt: List[List[Int]],
+    builders: List[Int],
+    reads: List[Int],
+    row_of: List[Int],
+    long_index: Int,
+    short_index: Int,
+    n_sites: Int,
+    labels: List[Int],
+) -> List[Int]:
+    """Selects haplotype-telling sites from `spelt` and votes each read in `reads`."""
+    var out = List[Int](length=len(reads), fill=TO_BOTH)
+    var counted = List[Bool](length=n_sites, fill=False)
+    for k in range(n_sites):
         var carriers = [0, 0]
         var own = List[Int](length=4, fill=0)
         for b in range(len(spelt)):
@@ -266,7 +262,7 @@ def _sides(
     for i in range(len(reads)):
         var votes = [0, 0]
         ref row = spelt[row_of[reads[i]]]
-        for k in range(len(sites)):
+        for k in range(n_sites):
             if counted[k] and row[k] >= 0:
                 votes[long_index if row[k] == 0 else 1 - long_index] += 1
         if votes[0] > votes[1]:
@@ -276,6 +272,34 @@ def _sides(
         elif votes[0] > 0:
             out[i] = -1
     return out^
+
+
+def _sides(
+    mut aligner: Aligner,
+    made: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    builders: List[Int],
+    reads: List[Int],
+    costs: Costs,
+    labels: List[Int] = List[Int](),
+    threads: Int = 1,
+) raises -> List[Int]:
+    """For each of `reads`, the haplotype of `made` whose letters it carries where the two differ."""
+    var long_index = (
+        0 if len(made[0]) > len(made[1]) or (len(made[0]) == len(made[1]) and _first(made[0], made[1])) else 1
+    )
+    var short_index = 1 - long_index
+    ref longer = made[long_index]
+    var sites = _differences(aligner, longer, made[short_index], costs)
+    if len(sites) == 0:
+        return List[Int](length=len(reads), fill=TO_BOTH)
+    var spelt = _spell_all_builders(
+        aligner, made, seqs, builders, long_index, short_index, sites, costs, labels, threads
+    )
+    var row_of = List[Int](length=len(seqs), fill=-1)
+    for b in range(len(builders)):
+        row_of[builders[b]] = b
+    return _vote_by_sites(spelt, builders, reads, row_of, long_index, short_index, len(sites), labels)
 
 
 def _any_builds(anchor_of: List[Int]) -> Bool:
@@ -366,6 +390,147 @@ def _build_pair(
     for k in range(2):
         if build_mask[k]:
             made[k] = _consensus_of(scratch, seqs, groups[k], build_anchor, strand_of, options, homopolymers, joined[k])
+
+
+def _score_run_lengths(
+    model: HomopolymerModel,
+    base: Int,
+    flanks0: Tuple[Int, Int],
+    flanks1: Tuple[Int, Int],
+    lengths0: List[Int],
+    lengths1: List[Int],
+    strands: List[Int],
+    reads0: List[Int],
+    reads1: List[Int],
+    low: Int,
+    high: Int,
+    mut shared_score: Float64,
+    mut score0: Float64,
+    mut score1: Float64,
+) -> Tuple[Int, Int, Int]:
+    """Finds best shared and per-haplotype run lengths in one pass over `low ..= high`, preserving exact summation
+    order for `shared_score`, `score0`, and `score1`."""
+    var shared = -1
+    var own0 = -1
+    var own1 = -1
+    shared_score = -Float64.MAX
+    score0 = -Float64.MAX
+    score1 = -Float64.MAX
+    for n in range(low, high + 1):
+        if not model.covers(base, n):
+            continue
+        var t0 = 0.0
+        var any0 = False
+        for k in range(len(reads0)):
+            if lengths0[k] >= 0:
+                any0 = True
+                t0 += model.log_probability(base, flanks0[0], flanks0[1], n, lengths0[k], strands[reads0[k]])
+        var total_shared = t0
+        var t1 = 0.0
+        var any1 = False
+        for k in range(len(reads1)):
+            if lengths1[k] >= 0:
+                any1 = True
+                var lp = model.log_probability(base, flanks1[0], flanks1[1], n, lengths1[k], strands[reads1[k]])
+                total_shared += lp
+                t1 += lp
+        if (any0 or any1) and total_shared >= shared_score:
+            shared_score = total_shared
+            shared = n
+        if any0 and t0 >= score0:
+            score0 = t0
+            own0 = n
+        if any1 and t1 >= score1:
+            score1 = t1
+            own1 = n
+    return (shared, own0, own1)
+
+
+def _reconcile_phased_runs(
+    mut aligner: Aligner,
+    mut made: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    groups: List[List[Int]],
+    anchor_of: List[Int],
+    strand_of: List[Int],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    threads: Int,
+) raises:
+    """Reconciles homopolymer run lengths between the two haplotypes under `homopolymers`."""
+    var runs0 = List[Int]()
+    var runs1 = List[Int]()
+    if not (homopolymers.loaded() and made[0] != made[1]):
+        return
+    _ = _run_pairs(aligner, made[0], made[1], max(options.noise_run, 2), runs0, runs1)
+    if len(runs0) == 0:
+        return
+    var aligned0 = _align_group_reads(aligner, made[0], seqs, groups[0], anchor_of, threads)
+    var aligned1 = _align_group_reads(aligner, made[1], seqs, groups[1], anchor_of, threads)
+    var first = List[Int]()
+    var second = List[Int]()
+    var lengths0 = List[Int]()
+    var lengths1 = List[Int]()
+    for k in range(len(runs0)):
+        var s = runs0[k]
+        var e = s
+        while e < len(made[0]) and made[0][e] == made[0][s]:
+            e += 1
+        var s1 = runs1[k]
+        var e1 = s1
+        while e1 < len(made[1]) and made[1][e1] == made[1][s1]:
+            e1 += 1
+        var base = Int(encode_base(made[0][s]))
+        var flanks0 = _flanks(made[0], s, e)
+        var flanks1 = _flanks(made[1], s1, e1)
+        var low = max(2, min(e - s, e1 - s1) - 4)
+        var high = max(e - s, e1 - s1) + 4
+        if not homopolymers.covers(base, high):
+            first.append(e - s)
+            second.append(e1 - s1)
+            continue
+        _read_lengths_from(aligned0, made[0], s, e, seqs, groups[0], lengths0)
+        _read_lengths_from(aligned1, made[1], s1, e1, seqs, groups[1], lengths1)
+        var shared_score = 0.0
+        var score0 = 0.0
+        var score1 = 0.0
+        var bests = _score_run_lengths(
+            homopolymers,
+            base,
+            flanks0,
+            flanks1,
+            lengths0,
+            lengths1,
+            strand_of,
+            groups[0],
+            groups[1],
+            low,
+            high,
+            shared_score,
+            score0,
+            score1,
+        )
+        var shared = bests[0]
+        var own0 = bests[1]
+        var own1 = bests[2]
+        if shared < 0 or own0 < 0 or own1 < 0:
+            first.append(e - s)
+            second.append(e1 - s1)
+            continue
+        if score0 + score1 - shared_score > options.two_lengths_db:
+            first.append(own0)
+            second.append(own1)
+        else:
+            first.append(shared)
+            second.append(shared)
+        if reads_say_one(lengths0):
+            first[k] = 1
+        if reads_say_one(lengths1):
+            second[k] = 1
+    var a = made[0].copy()
+    var b = made[1].copy()
+    made[0] = _set_runs(a, runs0, first)
+    made[1] = _set_runs(b, runs1, second)
 
 
 def phased_consensus(
@@ -470,78 +635,7 @@ def phased_consensus(
                     groups[k].append(unlabelled[i])
                     grew[k] = True
         _build_pair(scratch, seqs, groups, grew, build_anchor, strand_of, options, homopolymers, made, joined)
-    var runs0 = List[Int]()
-    var runs1 = List[Int]()
-    if homopolymers.loaded() and made[0] != made[1]:
-        _ = _run_pairs(scratch.aligner, made[0], made[1], max(options.noise_run, 2), runs0, runs1)
-    if len(runs0) > 0:
-        var aligned0 = _align_group_reads(scratch.aligner, made[0], seqs, groups[0], anchor_of, threads)
-        var aligned1 = _align_group_reads(scratch.aligner, made[1], seqs, groups[1], anchor_of, threads)
-        var first = List[Int]()
-        var second = List[Int]()
-        var lengths0 = List[Int]()
-        var lengths1 = List[Int]()
-        for k in range(len(runs0)):
-            var s = runs0[k]
-            var e = s
-            while e < len(made[0]) and made[0][e] == made[0][s]:
-                e += 1
-            var s1 = runs1[k]
-            var e1 = s1
-            while e1 < len(made[1]) and made[1][e1] == made[1][s1]:
-                e1 += 1
-            var base = Int(encode_base(made[0][s]))
-            var flanks0 = _flanks(made[0], s, e)
-            var flanks1 = _flanks(made[1], s1, e1)
-            var low = max(2, min(e - s, e1 - s1) - 4)
-            var high = max(e - s, e1 - s1) + 4
-            if not homopolymers.covers(base, high):
-                first.append(e - s)
-                second.append(e1 - s1)
-                continue
-            _read_lengths_from(aligned0, made[0], s, e, seqs, groups[0], lengths0)
-            _read_lengths_from(aligned1, made[1], s1, e1, seqs, groups[1], lengths1)
-            var shared_score = 0.0
-            var score0 = 0.0
-            var score1 = 0.0
-            var shared = _best_shared_length(
-                homopolymers,
-                base,
-                flanks0,
-                flanks1,
-                lengths0,
-                lengths1,
-                strand_of,
-                groups[0],
-                groups[1],
-                low,
-                high,
-                shared_score,
-            )
-            var own0 = _best_length(
-                homopolymers, base, flanks0[0], flanks0[1], lengths0, strand_of, groups[0], low, high, score0
-            )
-            var own1 = _best_length(
-                homopolymers, base, flanks1[0], flanks1[1], lengths1, strand_of, groups[1], low, high, score1
-            )
-            if shared < 0 or own0 < 0 or own1 < 0:
-                first.append(e - s)
-                second.append(e1 - s1)
-                continue
-            if score0 + score1 - shared_score > options.two_lengths_db:
-                first.append(own0)
-                second.append(own1)
-            else:
-                first.append(shared)
-                second.append(shared)
-            if reads_say_one(lengths0):
-                first[k] = 1
-            if reads_say_one(lengths1):
-                second[k] = 1
-        var a = made[0].copy()
-        var b = made[1].copy()
-        made[0] = _set_runs(a, runs0, first)
-        made[1] = _set_runs(b, runs1, second)
+    _reconcile_phased_runs(scratch.aligner, made, seqs, groups, anchor_of, strand_of, options, homopolymers, threads)
     return _placed(
         scratch.aligner, made^, joined^, seqs, cluster_of, anchor_of, alignment_costs(options.poa.scoring), threads
     )

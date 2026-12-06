@@ -384,6 +384,25 @@ def _pick_consensus(
     return first_idx if s_first < s_second else second_idx
 
 
+def _tally_dominant_phase_set(
+    lab_cluster: List[Int],
+    lab_hap: List[Int],
+    lab_ps: List[Int64],
+    mut labels: List[Int],
+):
+    """Tallies labels from only the dominant phase set (`best_ps`) into `labels`."""
+    var ps_count = Dict[Int64, Int]()
+    var best_ps = Int64(-1)
+    for x in range(len(lab_ps)):
+        var k = ps_count.get(lab_ps[x], 0) + 1
+        ps_count[lab_ps[x]] = k
+        if best_ps < 0 or k > ps_count.get(best_ps, 0):
+            best_ps = lab_ps[x]
+    for x in range(len(lab_ps)):
+        if lab_ps[x] == best_ps:
+            labels[2 * lab_cluster[x] + lab_hap[x] - 1] += 1
+
+
 def _thin_unheld(
     mut scratch: ConsensusScratch,
     reads: RegionReads,
@@ -441,16 +460,7 @@ def _thin_unheld(
             lab_hap.append(reads.haps[i])
             lab_ps.append(reads.phase_sets[i])
     # Labels from one phase set only (another's haplotype numbers say nothing of this one's): the one most voted in.
-    var ps_count = Dict[Int64, Int]()
-    var best_ps = Int64(-1)
-    for x in range(len(lab_ps)):
-        var k = ps_count.get(lab_ps[x], 0) + 1
-        ps_count[lab_ps[x]] = k
-        if best_ps < 0 or k > ps_count.get(best_ps, 0):
-            best_ps = lab_ps[x]
-    for x in range(len(lab_ps)):
-        if lab_ps[x] == best_ps:
-            check.labels[2 * lab_cluster[x] + lab_hap[x] - 1] += 1
+    _tally_dominant_phase_set(lab_cluster, lab_hap, lab_ps, check.labels)
     check.checked = True
     check.sizes[0] = len(members[0])
     check.sizes[1] = len(members[1])

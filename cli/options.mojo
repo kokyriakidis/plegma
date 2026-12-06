@@ -184,84 +184,84 @@ def parse(args: List[String]) raises -> Options:
     while i < len(args):
         var a = args[i]
         var takes_value = True
-        # poa's own.
-        if a == "-m" and not reference:
-            poa.mode = _int(args, i)
-        elif a == "-M" and not reference:
-            poa.scoring.match_score = _int32(args, i, _int(args, i))
-        elif a == "-X" and not reference:
-            poa.scoring.mismatch = _int32(args, i, _int(args, i))
-        elif a == "-O" and not reference:
-            var o = _pair(args, i)
-            poa.scoring.open1 = _int32(args, i, o[0])
-            if o[1]:
-                poa.scoring.open2 = _int32(args, i, o[2])
-        elif a == "-E" and not reference:
-            var e = _pair(args, i)
-            poa.scoring.extend1 = _int32(args, i, e[0])
-            if e[1]:
-                poa.scoring.extend2 = _int32(args, i, e[2])
-        elif a == "-b" and not reference:
-            poa.band_b = _int(args, i)
-        elif a == "-f" and not reference:
-            poa.band_f = _float(args, i)
-        elif a == "-B" and not reference:
-            poa.band_max = _int(args, i)
-        elif a == "-c" and not reference:
-            poa.min_cover = _int(args, i)
-        elif a == "-i" and not reference:
-            options.start_msa = _value(args, i)
-        elif a == "-H" and not reference:
-            options.homopolymers = HomopolymerModel.load(_value(args, i))
-        # ref's own.
-        elif a == "-F" and reference:
-            options.flanks = _value(args, i)
-        # Both.
-        elif a == "-t":
-            options.threads = _int(args, i)
-            poa.threads = options.threads
-        elif a == "--batch" and not reference:
-            poa.batch_size = _int(args, i)
-        elif a == "-o":
-            options.output = _value(args, i)
-        elif a == "-r":
-            options.result = _int(args, i)
-        elif a == "-a":
-            options.consensus_rule = _int(args, i)
-        elif a == "-P":
-            var both = _pair(args, i)
-            options.consensus.polish_rounds = both[0]
-            if both[1]:
-                options.consensus.likely_rounds = both[2]
-        elif a == "-d":
-            options.max_consensus = _int(args, i)
-        elif a == "-q":
-            options.min_freq = _float(args, i)
-        else:
-            takes_value = False
-            # Flags: the last of -p, -L and -n wins.
-            if a == "-p" and not reference:
-                poa.order = GUIDE_ORDER
-            elif a == "-L" and not reference:
-                poa.order = LONGEST_FIRST
-            elif a == "-n" and not reference:
-                poa.order = INPUT_ORDER
-            elif a == "-s" and not reference:
-                poa.strand = True
-            elif a == "-S" and not reference:
-                poa.seeded = True
-            elif a == "-N" and not reference:
-                poa.seeded = False
-            elif a == "-l":
-                options.listed = True
-            elif a == "-v":
-                options.verbose = True
-            elif a.startswith("-") and a.byte_length() > 1:
-                raise Error(t"{args[0]}: unknown option {a} (plegma -h for help)")
-            elif options.input.byte_length() > 0:
-                raise Error(t"{args[0]}: one input file, not '{options.input}' and '{a}'")
-            else:
-                options.input = a
+        match a:
+            case "-m" if not reference:
+                poa.mode = _int(args, i)
+            case "-M" if not reference:
+                poa.scoring.match_score = _int32(args, i, _int(args, i))
+            case "-X" if not reference:
+                poa.scoring.mismatch = _int32(args, i, _int(args, i))
+            case "-O" if not reference:
+                var o = _pair(args, i)
+                poa.scoring.open1 = _int32(args, i, o[0])
+                if o[1]:
+                    poa.scoring.open2 = _int32(args, i, o[2])
+            case "-E" if not reference:
+                var e = _pair(args, i)
+                poa.scoring.extend1 = _int32(args, i, e[0])
+                if e[1]:
+                    poa.scoring.extend2 = _int32(args, i, e[2])
+            case "-b" if not reference:
+                poa.band_b = _int(args, i)
+            case "-f" if not reference:
+                poa.band_f = _float(args, i)
+            case "-B" if not reference:
+                poa.band_max = _int(args, i)
+            case "-c" if not reference:
+                poa.min_cover = _int(args, i)
+            case "-i" if not reference:
+                options.start_msa = _value(args, i)
+            case "-H" if not reference:
+                options.homopolymers = HomopolymerModel.load(_value(args, i))
+            case "-F" if reference:
+                options.flanks = _value(args, i)
+            case "-t":
+                options.threads = _int(args, i)
+                poa.threads = options.threads
+            case "--batch" if not reference:
+                poa.batch_size = _int(args, i)
+            case "-o":
+                options.output = _value(args, i)
+            case "-r":
+                options.result = _int(args, i)
+            case "-a":
+                options.consensus_rule = _int(args, i)
+            case "-P":
+                var both = _pair(args, i)
+                options.consensus.polish_rounds = both[0]
+                if both[1]:
+                    options.consensus.likely_rounds = both[2]
+            case "-d":
+                options.max_consensus = _int(args, i)
+            case "-q":
+                options.min_freq = _float(args, i)
+            case _:
+                takes_value = False
+                # Flags: the last of -p, -L and -n wins.
+                match a:
+                    case "-p" if not reference:
+                        poa.order = GUIDE_ORDER
+                    case "-L" if not reference:
+                        poa.order = LONGEST_FIRST
+                    case "-n" if not reference:
+                        poa.order = INPUT_ORDER
+                    case "-s" if not reference:
+                        poa.strand = True
+                    case "-S" if not reference:
+                        poa.seeded = True
+                    case "-N" if not reference:
+                        poa.seeded = False
+                    case "-l":
+                        options.listed = True
+                    case "-v":
+                        options.verbose = True
+                    case _:
+                        if a.startswith("-") and a.byte_length() > 1:
+                            raise Error(t"{args[0]}: unknown option {a} (plegma -h for help)")
+                        elif options.input.byte_length() > 0:
+                            raise Error(t"{args[0]}: one input file, not '{options.input}' and '{a}'")
+                        else:
+                            options.input = a
         i += 2 if takes_value else 1
     _check(options)
     return options^
