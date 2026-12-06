@@ -3,9 +3,16 @@ each failed before its fix."""
 
 from std.testing import TestSuite, assert_true
 
+from karan import Aligner, Costs
+
 from plegma.graph import Graph
-from plegma.kernel import BOTH, GLOBAL
+from plegma.kernel import BOTH, GLOBAL, LOCAL, Scoring, Workspace
+from plegma.pinned import WindowScratch, align_pinned, align_pinned_snapshot
+from plegma.pins import pinned_pairing, pinned_pairing_with_index
 from plegma.poa import PoaOptions, PoaScratch, poa
+from plegma.reference import on_reference
+from plegma.seeds import ReferenceIndex
+from plegma.topology import Topology
 
 
 def _rng_seq(seed: UInt64, length: Int) -> List[UInt8]:
@@ -86,6 +93,97 @@ def test_band_max_reaches_the_pinned_windows() raises:
     # The control: unseeded, the cap narrows the band.
     assert_true(cells[0] < cells[1] and msas[0] != msas[1], "control: -B changes nothing unseeded")
     assert_true(cells[2] < cells[3], "seeded: -B 8 computes as many cells as -B 64")
+
+
+def test_pinned_and_reference_argument_checks() raises:
+    var seq = _rng_seq(12, 40)
+    var graph = Graph()
+    _ = graph.add("s0", Span(seq))
+    var topo = Topology(graph)
+    var row_of = List[Int](length=len(graph), fill=-1)
+    var ws = Workspace()
+    var scratch = WindowScratch()
+
+    var bad_mode_pinned = False
+    try:
+        _ = align_pinned(graph, topo, seq, Scoring(), 10, 0.01, row_of, scratch, ws, mode=LOCAL)
+    except:
+        bad_mode_pinned = True
+    assert_true(bad_mode_pinned, "align_pinned should reject LOCAL mode")
+
+    var marks = List[UInt8]()
+    var touched = List[Int]()
+    var stack = List[Int]()
+    var keys = List[Int]()
+    var empty_hp = List[Int]()
+    var empty_letters = List[UInt8]()
+    var empty_idx = ReferenceIndex()
+    var bad_mode_snap = False
+    try:
+        _ = align_pinned_snapshot(
+            graph,
+            topo,
+            empty_hp,
+            empty_letters,
+            empty_idx,
+            seq,
+            Scoring(),
+            10,
+            0.01,
+            row_of,
+            marks,
+            touched,
+            stack,
+            keys,
+            ws,
+            mode=LOCAL,
+        )
+    except:
+        bad_mode_snap = True
+    assert_true(bad_mode_snap, "align_pinned_snapshot should reject LOCAL mode")
+
+    var aligner = Aligner(warm=False)
+    var costs = Costs.affine(4, 4, 2)
+    var empty = List[UInt8]()
+    var bad_threads_pairing = False
+    try:
+        _ = pinned_pairing(aligner, seq, seq, empty, empty, costs, threads=0)
+    except:
+        bad_threads_pairing = True
+    assert_true(bad_threads_pairing, "pinned_pairing should reject threads < 1")
+
+    var idx = ReferenceIndex(seq)
+    var bad_threads_indexed = False
+    try:
+        _ = pinned_pairing_with_index(aligner, idx, seq, seq, empty, empty, costs, threads=0)
+    except:
+        bad_threads_indexed = True
+    assert_true(bad_threads_indexed, "pinned_pairing_with_index should reject threads < 1")
+
+    var extra = _rng_seq(99, 10)
+    var bad_idx_len = False
+    try:
+        _ = pinned_pairing_with_index(aligner, idx, seq, seq, extra, empty, costs, threads=1)
+    except:
+        bad_idx_len = True
+    assert_true(bad_idx_len, "pinned_pairing_with_index should reject mismatched ref_index length")
+
+    var empty_seqs = List[List[UInt8]]()
+    var bad_ref_threads = False
+    try:
+        _ = on_reference(empty_seqs, costs, threads=0)
+    except:
+        bad_ref_threads = True
+    assert_true(bad_ref_threads, "on_reference should reject threads < 1 even on empty input")
+
+    var one_flank = List[List[UInt8]]()
+    one_flank.append(extra.copy())
+    var bad_ref_flanks = False
+    try:
+        _ = on_reference(empty_seqs, costs, threads=1, flanks=one_flank)
+    except:
+        bad_ref_flanks = True
+    assert_true(bad_ref_flanks, "on_reference should reject len(flanks) == 1 even on empty input")
 
 
 def main() raises:

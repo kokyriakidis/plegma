@@ -412,6 +412,8 @@ def pinned_pairing(
     stretches between the pins (`pins_in_context`) each aligned exactly at `costs`, gaps left. Raises past 2^25
     letters (flanks and sequence), where the seeds' positions no longer fit: no pins would leave one exact alignment
     of the whole, far past any memory."""
+    if threads < 1:
+        raise Error(t"pinned_pairing: threads {threads}, must be at least 1")
     var longest = len(left) + max(len(reference), len(query)) + len(right)
     if longest >= 1 << POSITION_BITS:
         raise Error(t"pinned alignment: {longest} letters with the flanks, past the 2^{POSITION_BITS} pins reach")
@@ -430,9 +432,17 @@ def pinned_pairing_with_index(
     threads: Int = 1,
 ) raises -> List[Int]:
     """`pinned_pairing` reusing a pre-built `ReferenceIndex` of `left + reference + right`."""
+    if threads < 1:
+        raise Error(t"pinned_pairing_with_index: threads {threads}, must be at least 1")
     var longest = len(left) + max(len(reference), len(query)) + len(right)
     if longest >= 1 << POSITION_BITS:
         raise Error(t"pinned alignment: {longest} letters with the flanks, past the 2^{POSITION_BITS} pins reach")
+    var expected_len = len(left) + len(reference) + len(right)
+    if ref_index.length != expected_len:
+        raise Error(
+            t"pinned_pairing_with_index: ref_index length {ref_index.length} != left + reference + right"
+            t" ({expected_len})"
+        )
     var found = pins_in_context_with_index(ref_index, len(reference), query, left, right)
     return _align_pinned_windows(aligner, reference, query, found, len(right) > 0, costs, threads)
 

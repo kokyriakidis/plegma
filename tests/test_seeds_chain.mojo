@@ -161,6 +161,22 @@ def test_max_tree_present_and_primary_chain_rescue() raises:
     present.set(5, False)
     assert_equal(present.at_or_after(4), 9)
     assert_equal(present.at_or_before(8), 3)
+    # Out-of-bounds leaf clamping & empty tree: must not read past tree or return leaf > n - 1.
+    assert_equal(present.at_or_before(20), 9)
+    assert_equal(present.at_or_before(-1), -1)
+    assert_equal(present.at_or_after(-1), 3)
+    assert_equal(present.at_or_after(20), -1)
+    var empty_present = _Present(0)
+    assert_equal(empty_present.at_or_before(0), -1)
+    assert_equal(empty_present.at_or_after(0), -1)
+
+    # _MaxTree equal-priority tie-break must select largest leaf regardless of insertion order.
+    var rev_tree = _MaxTree(10)
+    rev_tree.set(7, _Top(pri=5.0, leaf=7))
+    rev_tree.set(2, _Top(pri=5.0, leaf=2))
+    rev_tree.set(9, _Top(pri=5.0, leaf=9))
+    assert_equal(rev_tree.best(0, 10), 9)
+    assert_equal(rev_tree.best(0, 8), 7)
 
     # primary_chain BW_LONG rescue: a 3,000-bp deletion (> BW=2000) splits initial rmq_chains into two chains,
     # then primary_chain rescues them into one chain spanning both flanks.

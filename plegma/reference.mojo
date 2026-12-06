@@ -51,6 +51,10 @@ def on_reference(
     """The MSA of `seqs` anchored on the first, the reference: every other distinct sequence aligned to it exactly
     (or pinned with `flanks`) in parallel over `threads`, fallback re-aligned in parallel when triggered, and
     multi-sequence insertion slots aligned in parallel."""
+    if threads < 1:
+        raise Error(t"on_reference: threads {threads}, must be at least 1")
+    if len(flanks) != 0 and len(flanks) != 2:
+        raise Error(t"on_reference: expected 0 or 2 flanks, got {len(flanks)}")
     var n = len(seqs)
     if n == 0:
         return List[List[UInt8]]()

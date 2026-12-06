@@ -435,6 +435,8 @@ def align_pinned_snapshot(
 ) raises -> GraphAlignment:
     """Aligns `query` against a read-only `(graph, topology, hp_path, hp_letters, index)` snapshot using strictly
     worker-owned buffers (thread-safe for parallel mini-batch POA)."""
+    if mode != GLOBAL and mode != PREFIX and mode != SUFFIX:
+        raise Error(t"pinned alignment: unsupported mode {mode}")
     var anchors = compute_pin_anchors(hp_letters, index, query)
     var window_b = _reach(band_b, band_f, band_max, len(query)) if band_b >= 0 else band_b
     return _align_windows_serial(
@@ -500,6 +502,8 @@ def align_pinned(
     aligns the query's letters to the nodes between their nodes. `mode` (`GLOBAL`, `PREFIX` or `SUFFIX`) is the
     alignment's as a whole: the first window starts as it does, the last ends as it does, those between are global.
     `row_of` holds a slot per node."""
+    if mode != GLOBAL and mode != PREFIX and mode != SUFFIX:
+        raise Error(t"pinned alignment: unsupported mode {mode}")
     graph.heaviest_path_into(
         topology.order,
         scratch.hp_starts,

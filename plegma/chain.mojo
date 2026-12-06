@@ -121,11 +121,12 @@ struct _Present(Movable):
 
     def at_or_after(self, leaf: Int) -> Int:
         """The first present leaf at or after `leaf`, -1 for none."""
-        if leaf < 0 or leaf >= self.size:
+        if leaf >= self.size or self.size == 0:
             return -1
-        var v = leaf + self.size
+        var at = max(leaf, 0)
+        var v = at + self.size
         if self.count[v] > 0:
-            return leaf
+            return at
         while v > 1:
             if not (v & 1) and self.count[v + 1] > 0:
                 v += 1
@@ -137,11 +138,12 @@ struct _Present(Movable):
 
     def at_or_before(self, leaf: Int) -> Int:
         """The last present leaf at or before `leaf`, -1 for none."""
-        if leaf < 0:
+        if leaf < 0 or self.size == 0:
             return -1
-        var v = leaf + self.size
+        var at = min(leaf, self.size - 1)
+        var v = at + self.size
         if self.count[v] > 0:
-            return leaf
+            return at
         while v > 1:
             if v & 1 and self.count[v - 1] > 0:
                 v -= 1
