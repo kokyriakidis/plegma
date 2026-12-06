@@ -1,6 +1,6 @@
 from std.testing import assert_equal, TestSuite
 
-from plegma import N_CODE, CodeBuffer, encode_base
+from plegma import N_CODE, CodeBuffer, encode_base, reverse_complement
 
 
 def test_encode_base() raises:
@@ -23,6 +23,12 @@ def test_code_buffer_matches_scalar() raises:
         assert_equal(buf[i], encode_base(bytes[i]))
     for i in range(len(bytes), len(bytes) + 8):
         assert_equal(buf[i], N_CODE)
+
+
+def test_reverse_complement_keeps_u_unconverted() raises:
+    """DNA only: U/u stays unchanged rather than mapping to A."""
+    var seq = List[UInt8]("ACGTUacgtu".as_bytes())
+    assert_equal(String(unsafe_from_utf8=reverse_complement(seq)), "uACGTUACGT")
 
 
 def main() raises:

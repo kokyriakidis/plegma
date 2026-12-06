@@ -26,7 +26,7 @@ def base_code(letter: UInt8) -> Int:
 
 
 def reverse_complement(seq: List[UInt8]) -> List[UInt8]:
-    """The reverse complement of `seq` (A<->T/U, C<->G; other bytes kept as is)."""
+    """The reverse complement of `seq` (A<->T, C<->G; other bytes kept as is, U among them: no base here)."""
     var out = List[UInt8](capacity=len(seq))
     for i in reversed(range(len(seq))):
         var c = seq[i]
@@ -37,7 +37,7 @@ def reverse_complement(seq: List[UInt8]) -> List[UInt8]:
                 out.append(UInt8(ord("G")))
             case 0x67:
                 out.append(UInt8(ord("C")))
-            case 0x74 | 0x75:
+            case 0x74:
                 out.append(UInt8(ord("A")))
             case _:
                 out.append(c)
