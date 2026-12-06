@@ -190,6 +190,38 @@ struct _Paths(Movable):
                 uniq_weight[u] += w
             member_to_uniq[k] = u
 
+        self._align_missing(aligner, realigned, consensus, sequences, anchors, missing, threads)
+        self._unpack(realigned, consensus, sequences, uniq_first, uniq_k, uniq_weight, threads)
+
+        # Copy unpacked rows to any duplicate members sharing the same alignment.
+        var stride = self.stride
+        if len(uniq_first) < count:
+            var enter_p = self.enter.unsafe_ptr()
+            var leave_p = self.leave.unsafe_ptr()
+            for k in range(count):
+                var src_k = uniq_k[member_to_uniq[k]]
+                if src_k == k:
+                    continue
+                self.span_start[k] = self.span_start[src_k]
+                self.span_end[k] = self.span_end[src_k]
+                var dst = k * stride
+                var src = src_k * stride
+                for b in range(stride):
+                    enter_p[unsafe_offset=dst + b] = enter_p[unsafe_offset=src + b]
+                    leave_p[unsafe_offset=dst + b] = leave_p[unsafe_offset=src + b]
+
+    def _align_missing(
+        mut self,
+        mut aligner: Aligner,
+        mut realigned: _Realigned,
+        consensus: List[UInt8],
+        sequences: List[List[UInt8]],
+        anchors: List[Int],
+        missing: List[Int],
+        threads: Int,
+    ) raises:
+        """The alignments to `consensus` of the `missing` sequences, into `realigned`: the longest first across the
+        workers when there are two or more, a worker's failure redone here (which raises as it would have)."""
         var n_missing = len(missing)
         var align_workers = thread_count(threads, n_missing)
         if align_workers > 1 and n_missing >= 2:
@@ -246,7 +278,20 @@ struct _Paths(Movable):
                 var anchor = anchors[r] if len(anchors) > 0 else 0
                 realigned.found[r] = _align_one(aligner, consensus, sequences[r], anchor)
 
-        # Unpack each distinct alignment once (in parallel across threads on large inputs), then copy to duplicates.
+    def _unpack(
+        mut self,
+        realigned: _Realigned,
+        consensus: List[UInt8],
+        sequences: List[List[UInt8]],
+        uniq_first: List[Int],
+        uniq_k: List[Int],
+        uniq_weight: List[Int],
+        threads: Int,
+    ):
+        """Each distinct member's alignment (its sequence `uniq_first[u]`, its row `uniq_k[u]`, standing for
+        `uniq_weight[u]` members) walked once into its row of `enter` and `leave`, its span, and the tallies
+        (`discord`, `cover` and the totals), across the workers on large inputs."""
+        var length = len(consensus)
         var n_uniq = len(uniq_first)
         var unpack_workers = thread_count(threads, n_uniq)
         var stride = self.stride
@@ -386,21 +431,44 @@ struct _Paths(Movable):
             self.deleted += w_stats[sb + 5]
             self.copying += w_stats[sb + 6]
 
-        # Copy unpacked rows to any duplicate members sharing the same alignment.
-        if n_uniq < count:
-            var enter_p = self.enter.unsafe_ptr()
-            var leave_p = self.leave.unsafe_ptr()
-            for k in range(count):
-                var src_k = uniq_k[member_to_uniq[k]]
-                if src_k == k:
-                    continue
-                self.span_start[k] = self.span_start[src_k]
-                self.span_end[k] = self.span_end[src_k]
-                var dst = k * stride
-                var src = src_k * stride
-                for b in range(stride):
-                    enter_p[unsafe_offset=dst + b] = enter_p[unsafe_offset=src + b]
-                    leave_p[unsafe_offset=dst + b] = leave_p[unsafe_offset=src + b]
+
+struct _SegmentEdits(Copyable, Movable):
+    """The edits a polishing round takes: each replaces the consensus letters `starts[t] ..< ends[t]` by `texts[t]`."""
+
+    var starts: List[Int]
+    var ends: List[Int]
+    var texts: List[List[UInt8]]
+
+    def __init__(out self):
+        self.starts = List[Int]()
+        self.ends = List[Int]()
+        self.texts = List[List[UInt8]]()
+
+    def add(mut self, start: Int, end: Int, text: List[UInt8]):
+        self.starts.append(start)
+        self.ends.append(end)
+        self.texts.append(text.copy())
+
+
+def _applied(current: List[UInt8], edits: _SegmentEdits, mut marks: List[Int]) -> List[UInt8]:
+    """`current` with `edits` made (they do not overlap), and in `marks` where each edit's text starts in it."""
+    var length = len(current)
+    var order = List[UInt64]()
+    for t in range(len(edits.starts)):
+        order.append((UInt64(edits.starts[t]) << 32) | UInt64(t))
+    sort(order)
+    var next = List[UInt8](capacity=length + len(order) * MAX_PERIOD)
+    var at = 0
+    for key in order:
+        var t = Int(key & 0xFFFFFFFF)
+        for q in range(at, edits.starts[t]):
+            next.append(current[q])
+        marks.append(len(next))
+        next.extend(edits.texts[t].copy())
+        at = edits.ends[t]
+    for q in range(at, length):
+        next.append(current[q])
+    return next^
 
 
 struct _Bands(Movable):
