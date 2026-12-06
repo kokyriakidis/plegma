@@ -2,7 +2,9 @@
  * writes it, from a C or C++ caller that assembles many. Built as build/libplegma.so (`pixi run build-capi`), the
  * Mojo runtime libraries it needs beside it in build/; link with -lplegma and an rpath to build/ (see README).
  *
- * Threads: every call is re-entrant, and a model is read-only once made, so threads may share one.
+ * Threads: every call is re-entrant, and a model is read-only once made, so threads may share one. Calls made at
+ * once from several threads must each leave options.threads at 1: two such calls with more can hang (a known fault of
+ * the shared library, CHANGELOG.md).
  * Errors: nothing aborts the caller. A model that fails to load is NULL, its message in the caller's buffer; a
  * consensus that fails, or whose arguments are wrong, is a result holding the message (plegma_result_error).
  * Compatibility: plegma_options starts with its own size, so a caller built against an older plegma.h keeps working

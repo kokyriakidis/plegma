@@ -105,6 +105,25 @@
 - `ref -F`: the runs inserted at one place were aligned to each other with the fallback costs the pinned mode
   otherwise refuses.
 
+- `clustered_consensus` on one-sided reads: a read that stops before every differing column was nearest every
+  other, became the first mode and left no second, so one short (or empty) read undid a split. Modes now start from
+  the rows with the fewest missing letters.
+- `phased_consensus` with reads labelled for one haplotype only: the other started as its copy, every unlabelled
+  read went to both, and labelled reads outnumbered by unlabelled reads of the other haplotype lost their own
+  consensus (both came out alike). The unlabelled haplotype now starts as the unlabelled reads' consensus.
+- Clusters apart by run lengths alone (`noise_run`): the answer could differ for a pair and its swap, so a join could
+  turn on the clusters' order; at `noise_run` 1 a run that goes counted as a run's change; with a model at `noise_run`
+  2 a one-letter run against a longer one joined. None at the default (3) on any tested input.
+- A read anchored at the left alone that matches nothing was charged a node's deletion (an empty read) or an
+  insertion; it may now end before any node.
+- `plegma poa`: a `>` after leading whitespace was counted as a header though the reader takes it as sequence, and
+  later records took the tags (`anchor=`, `strand=`) of the header before their own.
+- `plegma poa -i` with a starting MSA whose rows hold no letter gave an empty consensus; it is refused.
+- `reverse_complement` (`-s`) turned U into A; U is no base anywhere else and is now left as it is.
+- `guide_order` checks `k` and `w` for one or two reads too.
+- `plegma ref` without flanks refused any pair of more than some 161,700 letters together, however alike (karan's
+  bound, taken from the lengths); karan a77801a refuses only a pair whose search passes the memory allowed.
+
 ### Changed
 
 - Options are checked in one place (`PoaOptions.check`, `ConsensusOptions.check`) by the command, the C API and
@@ -138,6 +157,19 @@
   `polish.mojo` into `bands.mojo`, `likelihood.mojo`, `run_lengths.mojo` and `polish.mojo`. The command line is split
   into `cli/options.mojo`, `cli/records.mojo`, `cli/gfa.mojo` and `cli/plegma_cli.mojo`. `plegma.clustered` and
   `plegma.polish` still export the names callers import from them.
+
+- Second review (2026-12-05/06, `docs/refactor.md`): the longest functions split along their phases (the kernel's
+  `_align`, `polish_with_scratch`, `_likely`, `_Paths.fill`, `poa_with_scratch` into `poa.mojo`, `poa_types.mojo`,
+  `poa_sides.mojo` and `poa_batch.mojo`, `cluster_rows`, `clustered_consensus`, `join_sides`), outputs identical.
+  10% fewer instructions on pgphase's region path, 4-8% on shasta2's local assemblies (`experiments/validate/timing.sh`).
+- `experiments/validate/coverage.sh`: which blocks of the library each check runs. Four test files for the blocks
+  none ran (`tests/test_cover_*.mojo`, `python/test_cover_surfaces.py`), and `golden.py` widened to 13,453 command
+  runs with the C API's and the command line's refusals and `PLEGMA_TRACE`'s lines.
+
+### Known
+
+- Two application threads calling the shared library at once, each with `threads` above 1, can hang or crash
+  (karan's `spread` over Mojo's `parallelize`; reported). Several caller threads are safe with `threads` 1 per call.
 
 ## 0.4.0 (2026-10-27)
 

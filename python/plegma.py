@@ -9,7 +9,8 @@
     two.consensus, two.members, two.placements[0].cigar   # haplotypes, their reads, each read's alignment
 
 The library is found at $PLEGMA_LIBRARY, else at ../build/libplegma.so beside this file. Calls are re-entrant and a
-model is read-only once made, so threads may share one. Failures raise plegma.Error.
+model is read-only once made, so threads may share one; calls made at once from several threads must each keep
+threads at 1 (two such calls with more can hang: a known fault). Failures raise plegma.Error.
 """
 
 import ctypes

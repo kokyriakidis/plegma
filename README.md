@@ -135,7 +135,8 @@ and returns what `plegma poa -r 0 [-H model]` writes, byte for byte: one sequenc
 no read spans both anchors and they could not be joined.
 
 - **Threads & batching**: every call is re-entrant; a homopolymer model is loaded once and shared read-only by every
-  thread. Callers assembling many windows in a loop can reuse a per-thread `plegma_scratch` (`plegma::Scratch` in C++,
+  thread. Calls made at once from several threads must each keep `threads` at 1: two such calls with more can hang (a
+  known fault, see the changelog). Callers assembling many windows in a loop can reuse a per-thread `plegma_scratch` (`plegma::Scratch` in C++,
   `plegma.Scratch` in Python, `ConsensusScratch` in Mojo) to avoid reallocating buffers across calls, or pass many
   independent loci at once to `plegma_*_batch` (`plegma::consensusBatch` / `clusteredConsensusBatch` /
   `phasedConsensusBatch` in C++, `plegma.*_batch` in Python and Mojo) to parallelize across `threads` with one scratch
