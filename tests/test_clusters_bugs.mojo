@@ -114,5 +114,97 @@ def test_binomial_tail_at_p_1_is_0_past_n() raises:
     assert_equal(_binomial_upper_tail(6, 5, 1.0), 0.0)
 
 
+def test_one_letter_against_a_run_joins_the_clusters_at_noise_run_2_with_a_model() raises:
+    """clustered.mojo:438-500. Two haplotypes apart only where one has T and the other TTT, six exact reads each, a
+    model given, `noise_run` 2 (so a run of one letter against three counts as a run pair). The two-lengths test
+    searches lengths from 2 up (the model has no row for 1), so six reads showing 1 and six showing 3 are never two
+    lengths (here 5 dB for the pair 2, 3 against the one length 3; `two_lengths_db` 15), and the clusters join on
+    `only_runs and not two`: one cluster of twelve reads.
+
+    Expected: two clusters, T and TTT, as the same call gives without the model, as it gives at `noise_run` 3 with
+    it (both pass below), and as `phased_consensus` gives with it at `noise_run` 2 (it applies `reads_say_one`).
+    Not the default (`noise_run` 3 never pairs a single letter with a run)."""
+    seed(427)
+    var left = _random(100)
+    var right = _random(100)
+    var truths = List[List[UInt8]]()
+    for count in [1, 3]:
+        var hap = left.copy()
+        hap.append(UInt8(ord("A")))
+        for _ in range(count):
+            hap.append(UInt8(ord("T")))
+        hap.append(UInt8(ord("A")))
+        hap.extend(right.copy())
+        truths.append(hap^)
+    var reads = List[List[UInt8]]()
+    var haps = List[Int]()
+    for k in range(12):
+        reads.append(truths[k % 2].copy())
+        haps.append(k % 2)
+    var model = _exact_model(20)
+    var options = _unpinned()
+    assert_equal(len(clustered_consensus(reads.copy(), options=options, homopolymers=model).consensus), 2)  # passes
+    options.noise_run = 2
+    assert_equal(len(clustered_consensus(reads.copy(), options=options).consensus), 2)  # passes: no model
+    var phased = phased_consensus(reads.copy(), haps, options=options, homopolymers=model)
+    assert_true(phased.consensus[0] == truths[0] and phased.consensus[1] == truths[1])  # passes
+    var got = clustered_consensus(reads.copy(), options=options, homopolymers=model)
+    assert_equal(len(got.consensus), 2, "T and TTT, six exact reads each, joined into one cluster")
+
+
+def test_phased_labelled_haplotype_outnumbered_by_unlabelled_reads_keeps_its_consensus() raises:
+    """phased.mojo:441-472. Three reads labelled 0, exact copies of haplotype A; none labelled 1; six unlabelled
+    reads, exact copies of haplotype B (4 letters apart). Haplotype 1 starts as a copy of haplotype 0's consensus,
+    so `_sides` finds no place the two differ and sends every unlabelled read to BOTH haplotypes; haplotype 0 is
+    then made again from 3 reads of A and 6 of B and comes out B. Both consensus sequences are B, the heterozygote
+    is lost, and the three labelled reads sit in a cluster whose consensus is the other haplotype's.
+
+    Expected: consensus 0 is A (its labelled reads are three identical copies of A) and consensus 1 is B, as
+    tests/test_clustered.mojo's test_phased_haplotype_without_labels_is_its_unlabelled_reads has it with 8 labelled
+    and 5 unlabelled reads ("so the heterozygote stays"); the outcome should not turn on which are more.
+    `phased_region` reaches this whenever a phase set labels one haplotype only with fewer reads than there are
+    unlabelled reads of the other (it adds the unlabelled reads under 8 labelled a haplotype)."""
+    seed(13)
+    var a = _random(400)
+    var b = a.copy()
+    var letters = "ACGT".as_bytes()
+    for i in [60, 170, 280, 390]:
+        b[i] = letters[0] if b[i] != letters[0] else letters[1]
+    var reads = List[List[UInt8]]()
+    var labels = List[Int]()
+    for k in range(9):
+        reads.append(a.copy() if k < 3 else b.copy())
+        labels.append(0 if k < 3 else -1)
+    var got = phased_consensus(reads^, labels, options=_unpinned())
+    assert_true(got.consensus[1] == b, "haplotype 1: the unlabelled reads'")  # passes
+    assert_true(got.consensus[0] == a, "haplotype 0 is not its three labelled reads' sequence")
+
+
+def test_phased_region_loses_a_thinly_labelled_haplotype_to_the_unlabelled_reads() raises:
+    """The same through `phased_region`: phase set 5 labels three spanning reads haplotype 1 (all of A) and none
+    haplotype 2; six unlabelled spanning reads are B. Under MIN_LABELLED_PER_HAP labelled reads the unlabelled ones
+    join, and both consensus sequences come out B.
+
+    Expected: consensus 0 (haplotype 1) is A, its labelled reads' sequence; consensus 1 is B."""
+    seed(13)
+    var a = _random(400)
+    var b = a.copy()
+    var letters = "ACGT".as_bytes()
+    for i in [60, 170, 280, 390]:
+        b[i] = letters[0] if b[i] != letters[0] else letters[1]
+    var reads = RegionReads()
+    for k in range(9):
+        if k < 3:
+            reads.add(a.copy(), BOTH, True, 0, 1, 5, True)
+        else:
+            reads.add(b.copy(), BOTH, True, 0, 0, 0, True)
+    var scratch = ConsensusScratch()
+    var got = phased_region(scratch, reads, 5, False, _unpinned(), HomopolymerModel())
+    assert_equal(got.labelled, 3)  # passes
+    assert_equal(len(got.reads), 9)  # passes
+    assert_true(got.clustered.consensus[1] == b, "haplotype 2: the unlabelled reads'")  # passes
+    assert_true(got.clustered.consensus[0] == a, "haplotype 1 is not its three labelled reads' sequence")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

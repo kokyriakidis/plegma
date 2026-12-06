@@ -599,14 +599,23 @@ def phased_consensus(
         groups[1] = unlabelled.copy()
         unlabelled.clear()
         duplicate_unlabelled = True
+    # A haplotype no read is labelled with starts as the unlabelled reads' consensus, so they go by where it and
+    # the labelled one differ. Starting as the labelled one's copy, every unlabelled read went to both, and three
+    # labelled reads were outvoted in their own haplotype by six unlabelled reads of the other.
+    var unseen = -1
+    if labelled[0] != labelled[1] and len(unlabelled) > 0:
+        unseen = 1 if labelled[0] else 0
+        groups[unseen] = unlabelled.copy()
     var made = List[List[UInt8]](length=2, fill=List[UInt8]())
     var joined: List[Bool] = [True, True]
     var initial_mask: List[Bool] = [len(groups[0]) > 0, (len(groups[1]) > 0) and not duplicate_unlabelled]
     _build_pair(scratch, seqs, groups, initial_mask, build_anchor, strand_of, options, homopolymers, made, joined)
-    if duplicate_unlabelled or len(groups[1]) == 0:
+    if unseen >= 0:
+        groups[unseen].clear()
+    if duplicate_unlabelled or (len(groups[1]) == 0 and unseen != 1):
         made[1] = made[0].copy()
         joined[1] = joined[0]
-    if len(groups[0]) == 0:
+    if len(groups[0]) == 0 and unseen != 0:
         made[0] = made[1].copy()
         joined[0] = joined[1]
     var threads = options.poa.threads
@@ -634,6 +643,9 @@ def phased_consensus(
                 if sides[i] == k or sides[i] == TO_BOTH:
                     groups[k].append(unlabelled[i])
                     grew[k] = True
+        if unseen >= 0 and not grew[unseen]:  # none of them its own: the labelled one's, as with no unlabelled read
+            made[unseen] = made[1 - unseen].copy()
+            joined[unseen] = joined[1 - unseen]
         _build_pair(scratch, seqs, groups, grew, build_anchor, strand_of, options, homopolymers, made, joined)
     _reconcile_phased_runs(scratch.aligner, made, seqs, groups, anchor_of, strand_of, options, homopolymers, threads)
     return _placed(
