@@ -21,6 +21,15 @@ def upper(seq: Span[UInt8, _]) -> List[UInt8]:
     return out^
 
 
+def acgt_or_n(mut seq: List[UInt8]):
+    """`seq` (upper case) as the consensus takes a read, as the C API does (`_letter`): A, C, G and T kept, anything
+    else N, so `plegma poa -r 0` and `plegma_consensus` agree on reads with IUPAC letters (R, Y, U...)."""
+    for k in range(len(seq)):
+        var c = seq[k]
+        if c != UInt8(ord("A")) and c != UInt8(ord("C")) and c != UInt8(ord("G")) and c != UInt8(ord("T")):
+            seq[k] = UInt8(ord("N"))
+
+
 struct Records(Movable, Sized):
     """A file's records: `names`, `seqs` (upper case), and per record its `anchors` (`BOTH` without a tag) and
     `strands` (`STRAND_UNKNOWN` without one)."""

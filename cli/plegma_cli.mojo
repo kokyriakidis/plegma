@@ -27,7 +27,7 @@ from plegma.version import VERSION
 
 from cli.gfa import write_gfa
 from cli.options import USAGE, Options, parse
-from cli.records import Records, upper
+from cli.records import Records, acgt_or_n, upper
 
 
 struct Aligned(Movable):
@@ -60,6 +60,8 @@ struct Aligned(Movable):
 def _poa(mut scratch: ConsensusScratch, mut records: Records, options: Options, run_threads: Int) raises -> Aligned:
     """`plegma poa`: `plegma.poa_with_scratch` with the command's options, each record anchored as its header says; the
     consensus `-r 0` writes as `plegma.consensus` makes it (`polished`), unless `-d` or `-a` asks for another."""
+    for ref seq in records.seqs:
+        acgt_or_n(seq)
     if options.max_consensus > 1 or options.consensus_rule != 0:
         for anchor in records.anchors:
             if anchor != BOTH:

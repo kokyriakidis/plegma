@@ -583,5 +583,19 @@ class FloatOptions(unittest.TestCase):
         self.assertEqual(len(plegma.clustered_consensus(reads, min_freq=0.3).consensus), 2, "plegma.py at 0.3")
 
 
+class Letters(unittest.TestCase):
+    def test_non_acgt_letters_read_alike(self):
+        """plegma.h: the C API gives the consensus 'as `plegma poa -r 0` writes it', and reads any byte but ACGT
+        (either case) as N. The CLI kept other letters (records.upper) and wrote them; it reads them as N too now.
+        Error-free reads with U, R or N at one place in six of nine."""
+        rng = random.Random(91)
+        truth = random_seq(rng, 300)
+        base = [truth] * 9
+        for letter in ("U", "R", "N"):
+            reads = [r[:150] + letter + r[151:] if k < 6 else r for k, r in enumerate(base)]
+            on_cli = [s for _, s in cli(["-r", "0"], reads)]
+            self.assertEqual(raw_consensus(reads, raw_options()), on_cli, f"a {letter} in six of nine reads")
+
+
 if __name__ == "__main__":
     unittest.main()
