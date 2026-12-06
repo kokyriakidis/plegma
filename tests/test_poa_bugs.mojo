@@ -129,5 +129,30 @@ def test_one_sided_reads_give_one_consensus_in_any_input_order() raises:
     assert_true(consensus(swapped^, anchors, options=options) == consensus(seqs^, anchors, options=options))
 
 
+def test_repeat_period_is_the_unit_length() raises:
+    """Brute-force oracle: a perfect tandem array of a random unit of length p has smallest period p (every letter
+    equals the one p on, and no shorter shift does that). `repeat_period` returns the smallest candidate whose
+    +-max(1, p // 20) window covers the true distance: p - 1 for p < 40 (2 for a period-3 array, which is no period
+    of it), 96 for 100, 239 for 250. `join_sides` shifts copies by this period."""
+    seed(11)
+    for p in [3, 5, 10, 27, 100, 250]:
+        var unit = _random(p)
+        var array = List[UInt8]()
+        while len(array) < max(6 * p, 300):
+            array.extend(unit.copy())
+        var smallest = 0
+        for d in range(1, len(array)):
+            var periodic = True
+            for i in range(len(array) - d):
+                if array[i] != array[i + d]:
+                    periodic = False
+                    break
+            if periodic:
+                smallest = d
+                break
+        assert_equal(smallest, p)
+        assert_equal(repeat_period(array, 0, len(array)), p, String(t"unit {p}"))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

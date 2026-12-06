@@ -273,7 +273,7 @@ def _best(placings: List[_Placing]) -> Int:
 
 
 def repeat_period(seq: List[UInt8], start: Int, end: Int) -> Int:
-    """The period `seq[start:end]` repeats with, or 0 for none."""
+    """The period `seq[start:end]` repeats with (its unit's length), or 0 for none."""
     var n = end - start
     if n < 2 * JOIN_PERIOD_K:
         return 0
@@ -306,7 +306,14 @@ def repeat_period(seq: List[UInt8], start: Int, end: Int) -> Int:
             best_count = count
     if Float64(best_count) < JOIN_PERIOD_SHARE * Float64(kmers):
         return 0
-    return best
+    # The window (copies a few letters apart in length count together) found, the unit is the distance inside it
+    # most k-mers recur at: the first window to win reaches the unit from below (2 for a period of 3).
+    var width = max(1, best // 20)
+    var unit = best
+    for d in range(max(2, best - width), min(JOIN_MAX_PERIOD, best + width) + 1):
+        if at_distance[d] > at_distance[unit]:
+            unit = d
+    return unit
 
 
 def _same_phase(right: List[UInt8], at: Int, near: Int, half: Int) -> Int:
