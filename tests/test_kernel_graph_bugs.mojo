@@ -5,7 +5,7 @@ from std.testing import TestSuite, assert_equal, assert_true
 
 from plegma.cigar import pairing_from_cigar
 from plegma.graph import Graph
-from plegma.kernel import GLOBAL, Scoring, align_to_graph
+from plegma.kernel import GLOBAL, PREFIX, Scoring, Workspace, align_between, align_to_graph
 from plegma.order import _minimizer_keys, guide_order
 from plegma.seeds import sketch
 from plegma.topology import Topology
@@ -123,6 +123,72 @@ def test_from_msa_then_msa_keeps_unlinked_columns_in_place() raises:
     var again = Graph.from_msa(names, rows).msa()
     assert_equal(again[0], rows[0])
     assert_equal(again[1], rows[1])
+
+
+def test_prefix_empty_query_and_direct_edge() raises:
+    var graph = Graph()
+    var ref_seq = _bytes("ACGTACGT")
+    _ = graph.add("r", Span(ref_seq))
+    var topo = Topology()
+    var topo_in = List[Int32]()
+    var topo_ready = List[Int]()
+    topo.compute(graph, topo_in, topo_ready)
+
+    var empty_got = align_to_graph(graph, topo, Span(List[UInt8]()), Scoring(), PREFIX)
+    assert_equal(empty_got.score, 0)
+    assert_equal(len(empty_got.nodes), 0)
+
+    # Branching graph with direct edge 0 -> 2 and a mismatching detour node 1 ('C') between node 0 and node 2.
+    var branch = Graph()
+    var p0 = _bytes("AC")
+    var p1 = _bytes("AGC")
+    _ = branch.add("p0", Span(p0))
+    var branch_topo = Topology()
+    branch_topo.compute(branch, topo_in, topo_ready)
+    var g_al = align_to_graph(branch, branch_topo, Span(p1), Scoring(), GLOBAL)
+    _ = branch.fuse_nodes("p1", Span(p1), g_al.nodes)
+    branch_topo.compute(branch, topo_in, topo_ready)
+    var g_node = -1
+    var c_node = -1
+    var a_node = -1
+    for i in range(len(branch)):
+        if branch.bases[i] == UInt8(ord("G")):
+            g_node = i
+        elif branch.bases[i] == UInt8(ord("C")):
+            c_node = i
+        elif branch.bases[i] == UInt8(ord("A")):
+            a_node = i
+    var row_of = List[Int](length=len(branch), fill=-1)
+    var ws = Workspace()
+    var sub_nodes: List[Int] = [g_node]
+    # Direct edge a_node -> c_node exists; query "T" mismatches G (-4), so direct edge scores 0 (unaligned -1).
+    var direct_got = ws.align(
+        branch, branch_topo, sub_nodes, a_node, c_node, Span(_bytes("T")), Scoring(), row_of, PREFIX
+    )
+    assert_equal(direct_got.score, 0)
+    assert_equal(direct_got.nodes, [-1])
+
+
+def test_prefix_rebased_16bit_matches_32bit_under_high_match_score() raises:
+    # Wide-enough band with high match_score and mismatches so `value - letters_on` / `span + V` would wrap Int16
+    # without `_rebased_span_fits(scoring, span + V)` and PREFIX `value - letters_on` underflow clamping.
+    var seq = List[UInt8](length=300, fill=UInt8(ord("A")))
+    var graph = Graph()
+    _ = graph.add("r", Span(seq))
+    var topo = Topology()
+    var topo_in = List[Int32]()
+    var topo_ready = List[Int]()
+    topo.compute(graph, topo_in, topo_ready)
+    var query = List[UInt8](length=300, fill=UInt8(ord("T")))
+    var scoring = Scoring(match_score=110, mismatch=4, open1=4, extend1=2, open2=24, extend2=1)
+    var ws = Workspace()
+    var row_of = List[Int](length=len(graph), fill=-1)
+    var got16 = ws.align(graph, topo, topo.order, -1, -2, Span(query), scoring, row_of, PREFIX, band_b=128, band_f=0.0)
+    var got32 = ws._align[.int32](
+        graph, topo, topo.order, -1, -2, Span(query), scoring, row_of, PREFIX, band_b=128, band_f=0.0
+    )
+    assert_equal(got16.score, got32.score)
+    assert_equal(got16.nodes, got32.nodes)
 
 
 def main() raises:

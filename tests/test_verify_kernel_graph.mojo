@@ -233,8 +233,9 @@ def _oracle_between(
     with no letter used (a cell (node, 0) at least 0). An end is a node with an edge to `right`, or for `SINK` one
     with no successor inside; with no node inside, or an edge from `left` to `right`, the start row itself (all
     letters inserted). GLOBAL and SUFFIX end with the last letter at an end; LOCAL at any cell (at least the empty
-    0); EXTENSION at any node's cell; PREFIX with the last letter at any node, or at any cell of an end (the letters
-    after it free); PREFIX and EXTENSION on no node score 0. Without `placing`, no letter on a node: the best
+    0); EXTENSION at any node's cell; PREFIX with the last letter at any node or on the start row, or at any cell of
+    an end (the letters after it free; the start row is one when `left` has an edge to `right`); PREFIX and EXTENSION
+    on no node score 0. Without `placing`, no letter on a node: the best
     alignment of gaps alone."""
     var n = len(graph)
     var m = len(query)
@@ -302,6 +303,12 @@ def _oracle_between(
     var direct = count == 0 or (left >= 0 and right >= 0 and graph.edge(left, right) >= 0)
     if direct and (mode == GLOBAL or mode == SUFFIX):
         best = h[m]
+    if mode == PREFIX:
+        # The start row is a place to end too: every letter inserted there, or, reaching `right` directly, any cell.
+        best = max(best, h[m])
+        if direct:
+            for j in range(width):
+                best = max(best, h[j])
     for v in range(n):
         if not inside[v]:
             continue

@@ -498,8 +498,15 @@ struct Workspace(Movable):
         var base_remaining = topology.remaining[right] + 1 if right >= 0 else 0
         self._link_rows(graph, nodes, left, row_of)
         var direct = self._init_start_row[dt](graph, left, right, m, w, n, banded, free_start, local, scoring)
-        var empty_free = n == 0 and (mode == PREFIX or mode == EXTENSION)
+        # A read free at its end may end before any node, its every letter left free: when there is none to align
+        # to, and, anchored at the left alone, when that end reaches the right one directly (it then scored below 0).
+        var empty_free = (n == 0 and (mode == PREFIX or mode == EXTENSION)) or (direct and mode == PREFIX)
         var end = _End(0 if (local or empty_free) else Int(NEG), local or empty_free)
+        if mode == PREFIX and self.hi[0] == m:
+            # Every letter inserted before the first node is an end too (an empty read's only one: it was charged a
+            # node's deletion).
+            var start_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
+            end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
         var cells = self.hi[0] + 1
         var rebasing = rebase and dt == .int16
         # PREFIX: the alignment may end at any node, so rows go on past the read's end. Each row's bound, its cells'
