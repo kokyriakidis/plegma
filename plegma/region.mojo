@@ -519,7 +519,7 @@ def _binomial_upper_tail(k: Int, n: Int, p: Float64) -> Float64:
     term carried as its logarithm, so the first, (1 - p)^n, does not underflow to 0 past n = 1074 at p = 1/2."""
     if k <= 0:
         return 1.0
-    if p <= 0.0:
+    if k > n or p <= 0.0:
         return 0.0
     if p >= 1.0:
         return 1.0

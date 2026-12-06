@@ -116,9 +116,29 @@ def _het_columns(rows: List[String], floor: Int, mut weights: List[Int]) -> List
     return columns^
 
 
-def _first_mode(letters: List[List[UInt8]], weights: List[Int], threads: Int, mut sharing: List[Int]) -> Int:
-    """The row nearest every other (least summed distance, the first of equals), and in `sharing` how many rows hold
-    each row's letters."""
+def _whole(letters: List[List[UInt8]]) -> List[Bool]:
+    """The rows that may start a mode: those with the fewest `MISSING` letters. A row with more is nearer every other
+    for what it lacks (one lacking every column is at distance 0 from all: as the first mode it left no second,
+    and one short read undid a split)."""
+    var lacking = List[Int](capacity=len(letters))
+    var least = Int.MAX
+    for row in letters:
+        var count = 0
+        for letter in row:
+            count += Int(letter == MISSING)
+        lacking.append(count)
+        least = min(least, count)
+    var whole = List[Bool](capacity=len(letters))
+    for count in lacking:
+        whole.append(count == least)
+    return whole^
+
+
+def _first_mode(
+    letters: List[List[UInt8]], weights: List[Int], whole: List[Bool], threads: Int, mut sharing: List[Int]
+) -> Int:
+    """Of the `whole` rows the one nearest every other (least summed distance, the first of equals), and in `sharing`
+    how many rows hold each row's letters."""
     var n = len(letters)
     var totals = List[Int](length=n, fill=0)
     for i in range(n):
@@ -173,17 +193,22 @@ def _first_mode(letters: List[List[UInt8]], weights: List[Int], threads: Int, mu
     var first_mode = 0
     var least = Int.MAX
     for i in range(n):
-        if totals[i] < least:
+        if whole[i] and totals[i] < least:
             least = totals[i]
             first_mode = i
     return first_mode
 
 
 def _modes(
-    letters: List[List[UInt8]], weights: List[Int], sharing: List[Int], first_mode: Int, max_clusters: Int
+    letters: List[List[UInt8]],
+    weights: List[Int],
+    whole: List[Bool],
+    sharing: List[Int],
+    first_mode: Int,
+    max_clusters: Int,
 ) -> List[List[UInt8]]:
-    """At most `max_clusters` starting modes: row `first_mode`'s letters, then each time the row furthest from the
-    modes so far times the rows sharing its letters, until none is apart."""
+    """At most `max_clusters` starting modes: row `first_mode`'s letters, then each time the `whole` row furthest
+    from the modes so far times the rows sharing its letters, until none is apart."""
     var n = len(letters)
     var modes = List[List[UInt8]]()
     modes.append(letters[first_mode].copy())
@@ -194,7 +219,7 @@ def _modes(
         var furthest = -1
         var far = 0
         for i in range(n):
-            if min_dist[i] * sharing[i] > far:
+            if whole[i] and min_dist[i] * sharing[i] > far:
                 far = min_dist[i] * sharing[i]
                 furthest = i
         if furthest < 0:
@@ -265,8 +290,9 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
             key.append(rows[i].as_bytes()[c])
         letters.append(key^)
     var sharing = List[Int](length=n, fill=0)
-    var first = _first_mode(letters, weights, threads, sharing)
-    var modes = _modes(letters, weights, sharing, first, max_clusters)
+    var whole = _whole(letters)
+    var first = _first_mode(letters, weights, whole, threads, sharing)
+    var modes = _modes(letters, weights, whole, sharing, first, max_clusters)
     if len(modes) < 2:
         out.append(everyone^)
         return out^
