@@ -18,7 +18,7 @@ def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     if k < 1 or k > 31:
         raise Error(t"guide order: k {k} past 1..31 (a k-mer's 2k bits and a spare in 64)")
     var keys = List[UInt64]()
-    if len(seq) < k + w:
+    if len(seq) < k + w - 1:  # one full window: w k-mers
         return keys^
     var positions = minimizer_positions(seq, k=k, w=w)
     var mask = (UInt64(1) << UInt64(2 * k)) - 1

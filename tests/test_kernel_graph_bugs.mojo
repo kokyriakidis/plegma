@@ -78,5 +78,31 @@ def test_guide_order_refuses_k_past_31() raises:
     assert_true(raised, "k = 32 taken")
 
 
+def test_one_full_window_has_a_minimizer() raises:
+    """Claim 5. k + w - 1 letters hold w k-mers, one full window, so one minimizer at least (sporos's
+    `minimizer_positions` gives it; minimap2's `mm_sketch` keeps a short sequence's too). `_minimizer_keys` gave
+    none below k + w letters."""
+    var seq = _random(19 + 10 - 1, 5)
+    assert_true(len(minimizer_positions(Span(seq), k=19, w=10)) > 0, "sporos gives none either")
+    assert_true(len(_minimizer_keys(Span(seq), 19, 10)) > 0, "no key for one full window")
+
+
+def test_guide_order_puts_identical_short_reads_first() raises:
+    """Claim 5, seen in the order. Three reads of k + w - 1 = 28 letters: two identical, one unrelated and first in
+    letter order. The identical pair is the most similar (multiset Jaccard 1), so `guide_order`'s docstring puts it
+    first; with no keys every similarity is 0 and the order is the reads' letter order. At 29 letters it is right."""
+    for length in [29, 28]:
+        var twin = _random(length, 7)
+        twin[0] = UInt8(ord("T"))
+        var other = _random(length, 8)
+        other[0] = UInt8(ord("A"))
+        var seqs = List[List[UInt8]]()
+        seqs.append(other.copy())
+        seqs.append(twin.copy())
+        seqs.append(twin.copy())
+        var order = guide_order(seqs)
+        assert_true(order[0] != 0 and order[1] != 0, String(t"{length} letters: the unrelated read placed first"))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
