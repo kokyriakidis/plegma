@@ -296,8 +296,9 @@ Invariants and tests:
 
 - `plegma_options` is read only up to its `size`; fields past it take the defaults (`_Options`). A size under 4 or
   over 4096 is an error. Test: `CApiEdges.test_a_short_options_struct_takes_defaults_past_its_size`.
-- `plegma_options_init_sized(o, s)` writes `min(s, 72)` bytes, and nothing under 4:
-  `CApiEdges.test_init_sized_writes_only_its_size`.
+- `plegma_options` (`84` bytes in 0.5.0) appends `strand`, `order` (`PLEGMA_ORDER_*`) and `mode` (`PLEGMA_MODE_*`),
+  with `plegma_options_init_sized(o, s)` writing `min(s, 84)` bytes and nothing under 4
+  (`CApiEdges.test_init_sized_writes_only_its_size`; `test_capi.cpp` verifies 64/68/72-byte struct compatibility).
 - `plegma.h` defines `plegma_options_init(o)` as `plegma_options_init_sized(o, sizeof(plegma_options))`. The exported
   `plegma_options_init` symbol, which only binaries built against an older `plegma.h` call, writes 64 bytes, the
   struct of 0.3 and before. Test: `OptionsInit.test_the_bare_init_symbol_writes_only_an_older_callers_64_bytes` (64-
@@ -314,6 +315,9 @@ Invariants and tests:
 - A model loads from a file, parses from text and agrees with `plegma poa -H`
   (`SurfacesAgree.test_model_load_parse_and_cli`).
 - The three batch calls share one dispatcher (`_run_batch`).
+- 0.5.0 adds `plegma_msa*`, `plegma_gfa*` (via `plegma/gfa.mojo`), `plegma_ref_msa` (`on_reference`, optional flank
+  pair), and `plegma_result_{joined,margin,reversed}` across `capi/plegma.h`, `capi/plegma.hpp`, and
+  `python/plegma.py`, plus `capi/plegmaConfigVersion.cmake` and `pyproject.toml`.
 - `python/test_cover_surfaces.py`: `CApiArguments` (null and missing arguments, a read without letters, a result
   asked past its parts), `CApiModelAndScratch` (the single and batch calls with a model and a reused scratch),
   `CApiBatchLoci` (empty and broken loci among good ones, on 1 and 4 threads) and `Traces` (the clustered and phased

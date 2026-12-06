@@ -130,9 +130,20 @@ PLEGMA_TRACE=poa,polish plegma poa -N la.fa > cons.fa
 
 ## Library
 
-`pixi run build-capi` builds `build/libplegma.so`. One call takes a read set (each read with its anchor and strand)
-and returns what `plegma poa -r 0 [-H model]` writes, byte for byte: one sequence, or the left and right sides when
-no read spans both anchors and they could not be joined.
+`pixi run build-capi` builds `build/libplegma.so` (and `pixi run build-static` builds `build/libplegma.a`). Every
+call matches the corresponding `plegma` CLI output byte for byte.
+
+| Capability | CLI | C (`plegma.h`) | C++ (`plegma.hpp`) | Python (`plegma.py`) | Mojo (`plegma`) |
+|---|---|---|---|---|---|
+| Single-locus consensus (`-r 0`) | `plegma poa` | `plegma_consensus` | `plegma::consensus` | `plegma.consensus` | `consensus` |
+| Clustered haplotypes (`-d`) | `plegma poa -d` | `plegma_clustered_consensus` | `plegma::clusteredConsensus` | `plegma.clustered_consensus` | `clustered_consensus` |
+| Phased haplotypes | | `plegma_phased_consensus` | `plegma::phasedConsensus` | `plegma.phased_consensus` | `phased_consensus` |
+| Multi-locus parallel batch | `plegma poa -l` | `plegma_*_batch` | `plegma::*Batch` | `plegma.*_batch` | `*_batch` |
+| Reusable per-thread buffers | | `plegma_scratch` (`*_with_scratch`) | `plegma::Scratch` | `plegma.Scratch` | `ConsensusScratch` |
+| POA MSA (`-r 1`) | `plegma poa -r 1` | `plegma_msa` | `plegma::msa` | `plegma.msa` | `poa` + `Graph.msa` |
+| POA GFA (`-r 3` / `-r 4`) | `plegma poa -r 3/4` | `plegma_gfa` | `plegma::gfa` | `plegma.gfa` | `write_gfa` |
+| Reference-anchored MSA (`ref`) | `plegma ref` | `plegma_ref_msa` | `plegma::refMsa` | `plegma.ref_msa` | `on_reference` |
+| Diploid caller region rules | | | | | `clustered_region`, `phased_region` |
 
 - **Threads & batching**: every call is re-entrant, whatever `threads` each asks for; a homopolymer model is loaded
   once and shared read-only by every thread. Callers assembling many windows in a loop can reuse a per-thread `plegma_scratch` (`plegma::Scratch` in C++,
@@ -150,27 +161,85 @@ no read spans both anchors and they could not be joined.
 
 ### C++
 
-`capi/plegma.hpp` is header-only over the C API in `capi/plegma.h`.
+`capi/plegma.hpp` is header-only (C++17) over `capi/plegma.h`. No homopolymer model is required to start:
 
 ```cpp
 #include "plegma.hpp"
 
-plegma::Model model = plegma::Model::load("HomopolymerModel-ONT-R10.4.1-sup5.0.0-2026-09-28.csv");
-std::vector<plegma::Read> reads = {{spanning, plegma::Anchor::Both, plegma::Strand::Forward},
-                                   {fixedLeft, plegma::Anchor::Left, plegma::Strand::Reverse}};
-std::vector<std::string> parts = plegma::consensus(reads, &model, plegma::Options().pinned(false));
+std::vector<plegma::Read> reads = {
+    {"ACGTACGTACGT", plegma::Anchor::Both},
+    {"ACGTACGT", plegma::Anchor::Left},
+};
+// Local assemblies turn off seed-chaining pins (`pinned(false)`).
+plegma::Options opts = plegma::Options().pinned(false).threads(4);
+std::vector<std::string> parts = plegma::consensus(reads, nullptr, opts);
+
+// Optional empirical run-length polishing (e.g., tests/data/regions/hifi_homopolymer_model.csv.gz):
+plegma::Model model = plegma::Model::load("tests/data/regions/hifi_homopolymer_model.csv.gz");
+std::vector<plegma::Read> stranded = {{
+    "ACGTACGT", plegma::Anchor::Both, plegma::Strand::Forward,
+}};
+std::vector<std::string> polished = plegma::consensus(stranded, &model, opts);
 ```
 
-With CMake:
+**Reusing scratch across windows, haplotypes, batches, MSA, GFA, and `refMsa`:**
+
+```cpp
+// One Scratch per caller thread avoids reallocating POA/polishing buffers across windows:
+plegma::Scratch scratch;
+auto one = plegma::consensus(reads, &model, opts, &scratch);
+
+// Diploid haplotypes (clustered or phased):
+plegma::Clustering cl = plegma::clusteredConsensus(reads, &model, opts, /*maxClusters=*/2, /*minFreq=*/0.25f, &scratch);
+// cl.consensus[k], cl.members[k], cl.joined[k], cl.placements[r].{cluster, cigar, cost, margin, reversed}
+std::vector<int> haps(reads.size(), -1); // 0, 1, or -1 (unlabelled)
+plegma::Clustering ph = plegma::phasedConsensus(reads, haps, &model, opts, &scratch);
+
+// Multi-locus parallel batch (longest locus first across opts.threads, pooled Scratch per worker):
+std::vector<std::vector<plegma::Read>> batch = {reads, reads};
+auto batchCons = plegma::consensusBatch(batch, &model, opts);
+auto batchCl   = plegma::clusteredConsensusBatch(batch, &model, opts);
+
+// POA MSA, GFA 1.0, and reference-anchored MSA:
+std::vector<std::string> msaRows = plegma::msa(reads, opts, &scratch);
+std::string graphGfa             = plegma::gfa(reads, /*includeConsensus=*/true, opts, &scratch);
+std::vector<std::string> refRows = plegma::refMsa({"ACGTACGT", "ACGTTTACGT"}, opts);
+// Or pinned between reference flanks:
+// std::vector<std::string> refPinned = plegma::refMsa(alleles, leftFlank, rightFlank, opts);
+```
+
+**CMake integration (`find_package`):**
 
 ```cmake
-find_package(plegma CONFIG REQUIRED PATHS <plegma>/capi)
-target_link_libraries(mytool PRIVATE plegma::plegma)
+find_package(plegma 0.5 CONFIG REQUIRED PATHS <plegma>/capi)
+target_link_libraries(mytool PRIVATE plegma::plegma)   # shared build/libplegma.so
+# Or static executable / no runtime .so dependencies (after `pixi run build-static`):
+# target_link_libraries(mytool PRIVATE plegma::static)
 ```
 
-By hand: `-I<plegma>/capi -L<plegma>/build -lplegma -Wl,-rpath,<plegma>/build`. `build-capi` copies the Mojo runtime
-libraries beside `libplegma.so`, where it finds them by its run path (`$ORIGIN`), so `build/` alone is what a tool
-links against and ships: no pixi environment at run time, glibc 2.35 and libstdc++ of GCC 12 or newer.
+By hand: `c++ -std=c++17 -O2 -I<plegma>/capi mytool.cpp -L<plegma>/build -lplegma -Wl,-rpath,<plegma>/build -pthread`.
+`build-capi` copies the Mojo runtime libraries beside `libplegma.so`, where it finds them by its run path
+(`$ORIGIN`), so `build/` alone is what a tool links against and ships: no pixi environment at run time, glibc 2.35
+and libstdc++ of GCC 12 or newer.
+
+### C
+
+Include `capi/plegma.h`, initialize `plegma_options` with `plegma_options_init(&opts)`, call `plegma_consensus` /
+`plegma_clustered_consensus` / `plegma_msa` / `plegma_gfa` / `plegma_ref_msa`, check `plegma_result_error(res)`,
+read sequences via `plegma_result_parts` + `plegma_result_sequence`, and free with `plegma_result_free(res)`.
+
+```c
+plegma_options opts;
+plegma_options_init(&opts);
+opts.pinned = 0;
+plegma_result* res = plegma_consensus(n, seqs, lens, anchors, strands, NULL, &opts);
+if (const char* err = plegma_result_error(res)) { /* handle err */ }
+for (size_t i = 0; i < plegma_result_parts(res); i++) {
+    size_t len = 0;
+    const uint8_t* seq = plegma_result_sequence(res, i, &len);
+}
+plegma_result_free(res);
+```
 
 ### Static library
 
@@ -190,16 +259,21 @@ With CMake, `plegma::static` in place of `plegma::plegma`.
 
 ### Python
 
-`python/plegma.py` is ctypes over the same library; it has no build step of its own.
+`python/plegma.py` is pure ctypes over `libplegma.so`. Install editable with `pip install -e .` (uses
+`pyproject.toml`) or add `python/` to `PYTHONPATH`. The library is resolved in order from `$PLEGMA_LIBRARY`,
+`../build/libplegma.so`, or `libplegma.so` on the system dynamic library path.
 
 ```python
-import plegma  # python/ on the path; the library at $PLEGMA_LIBRARY or ../build/libplegma.so
+import plegma
 
-model = plegma.Model.load("HomopolymerModel-ONT-R10.4.1-sup5.0.0-2026-09-28.csv")
-parts = plegma.consensus(reads, anchors=["both", "left"], strands=[0, 1], model=model, pinned=False)
-
-two = plegma.clustered_consensus(reads, model=model, max_clusters=2, min_freq=0.25, pinned=False)
-two.consensus, two.members, two.placements[0].cigar
+parts = plegma.consensus(["ACGTACGT", "ACGTAC"], anchors=["both", "left"], pinned=False)
+# Optional model (e.g., tests/data/regions/hifi_homopolymer_model.csv.gz) + Scratch reuse:
+model = plegma.Model.load("tests/data/regions/hifi_homopolymer_model.csv.gz")
+with plegma.Scratch() as scratch:
+    two = plegma.clustered_consensus(reads, model=model, max_clusters=2, min_freq=0.25, pinned=False, scratch=scratch)
+    rows = plegma.msa(reads, pinned=False, scratch=scratch)
+    gfa_text = plegma.gfa(reads, include_consensus=True, pinned=False, scratch=scratch)
+    ref_rows = plegma.ref_msa(alleles, flanks=(left_flank, right_flank), threads=4)
 ```
 
 ### Mojo
@@ -224,6 +298,9 @@ homopolymer model, clustering and `on_reference`.
 | `two_lengths_db` | | 15 (clustered and phased, with a model: how much better two run lengths must explain the reads) |
 | `threads` | `-t` | 1 (worker threads for parallel stages; bit-exact across thread counts) |
 | `batch_size` | `--batch` | 1 (snapshot mini-batch size for parallel single-locus POA; `> 1` deterministic across `threads`) |
+| `strand` | `-s` | 0 (1 tries reverse-complementing poorly scoring spanning reads; C++ `Options::strand(bool)`) |
+| `order` | `-p`/`-L`/`-n` | 1 (`PLEGMA_ORDER_GUIDE`; `0` `INPUT`, `2` `LONGEST`; C++ `Options::order(Order)`) |
+| `mode` | `-m` | 0 (`PLEGMA_MODE_GLOBAL`; `1` `LOCAL`, `2` `EXTENSION`; C++ `Options::mode(Mode)`) |
 
 ### Haplotypes
 
@@ -371,16 +448,19 @@ slower on two of the next four.
 pixi run test         # every unit test, in parallel on all cores, then 5,869 real HG002 regions scored against the truth
 pixi run test-regions # the real regions alone (experiments/region/README.md)
 pixi run test-capi    # C/C++ API: threads sharing a model, wrong arguments, empty and odd reads
+pixi run test-static  # static library + parallel worker runtime checks
 pixi run test-python  # Python bindings
+pixi run test-all     # release gate: test, test-capi, test-static, test-python, and 300 fuzz cases
 pixi run fuzz         # random inputs through every option combination, every output checked
 pixi run format       # mojo format, 120 columns
 ```
 
 | Path | Contents |
 |---|---|
-| `plegma/` | the library (Mojo); `__init__.mojo` lists the public API |
+| `plegma/` | the library (Mojo); `__init__.mojo` lists the public API (including `write_gfa`) |
 | `cli/` | the `plegma` command |
-| `capi/` | C API (`plegma.h`), C++ wrapper (`plegma.hpp`), CMake package, the library's tests |
+| `capi/` | C API (`plegma.h`), C++ wrapper (`plegma.hpp`), CMake package (`plegmaConfig*.cmake`), tests |
+| `pyproject.toml` | editable/standard Python package metadata (`pip install -e .`) |
 | `python/` | Python bindings and their tests |
 | `tests/` | unit tests (`run.sh`); `region_cases.mojo` and `data/regions`, real regions scored against the truth |
 | `experiments/` | benchmarks and evaluation harnesses (`msa`, `chr20`, `region`, `validate`) |

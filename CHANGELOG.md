@@ -1,6 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-06)
+
+### Added
+
+- C, C++ and Python bindings for `msa` (`plegma_msa`, `plegma_msa_with_scratch`, `plegma::msa`, `plegma.msa`),
+  `gfa` (`plegma_gfa`, `plegma_gfa_with_scratch`, `plegma::gfa`, `plegma.gfa`) and reference-anchored MSA
+  (`plegma_ref_msa`, `plegma::refMsa`, `plegma.ref_msa`).
+- `plegma_options` (`84` bytes, backward-compatible with 64/68/72-byte callers) adds `strand`, `order`
+  (`PLEGMA_ORDER_*`, `Order`, `ORDER_*`) and `mode` (`PLEGMA_MODE_*`, `Mode`, `MODE_*`).
+- Clustered/phased result metadata exposed via `plegma_result_joined`, `plegma_result_margin`, and
+  `plegma_result_reversed` (`Clustering::joined`, `Placement::{margin,reversed}` in C++ and Python).
+- Reusable `plegma/gfa.mojo` (`write_gfa`) exported from `plegma/__init__.mojo`.
+- `capi/plegmaConfigVersion.cmake` for versioned `find_package(plegma 0.5 CONFIG ...)` and `pyproject.toml`
+  (`pip install -e .`), plus `libplegma.so` loader fallback in `python/plegma.py`.
+- Expanded C++ quick-starts, CMake/static linking recipes, surface capability matrix, and C/Python examples in
+  `README.md`.
+
+### Fixed
+
+- `plegma::clusteredConsensusBatch` now validates `maxClusters` and `minFreq` even when `batch` is empty.
+- Factored shared C++ packing/result-extraction helpers in `capi/plegma.hpp`.
+
+## 0.4.0 (2026-12-06)
 
 ### Added
 

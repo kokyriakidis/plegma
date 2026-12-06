@@ -687,3 +687,6 @@ start from whole rows and the binomial tail past n (1be02c3), `reverse_complemen
 order's checks (6e5f261), `PREFIX` ending before any node (7ae6684), runs alone in content order (1c199c7), a
 starting MSA without letters (40ccaec), FASTA headers (47efdf3), the unlabelled haplotype (e788541), and long alike
 pairs in `on_reference` (a69b092, karan a77801a); and callers at once, each with threads (karan 6df18c3).
+
+
+- **0.5.0 API & onboarding release (`f6b0a9d`, `8f1c45b`, 2026-12-06):** Extracted `plegma/gfa.mojo`, extended `plegma_options` to 84 bytes (`strand`, `order`, `mode` with 64/68/72-byte backward compatibility), added `msa`/`gfa`/`ref_msa` and `joined`/`margin`/`reversed` across C (`capi/plegma.h`), C++ (`capi/plegma.hpp`) and Python (`python/plegma.py`), added `capi/plegmaConfigVersion.cmake` and `pyproject.toml`, bumped version to `0.5.0`, and updated `README.md` with C++-first recipes and CMake/static linking instructions.
