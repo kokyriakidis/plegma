@@ -355,6 +355,7 @@ Their regression tests are in `tests/test_poa_bugs.mojo`; each failed on c7b17d8
 | 876ff1c | One-sided reads tied on length went in input order (2) | (3) |
 | a0bae53 | `repeat_period` gave a period in its window, not the unit (4) | `test_repeat_period_is_the_unit_length` |
 | 40ccaec | A starting MSA whose rows hold no letter gave an empty consensus (5) | (6) |
+| ecc3ff6 | `poa` unchecked `names` length, `polished` skipped checks, `_pick_unambiguous` compared self | (7) |
 
 1. `test_poa_with_fewer_anchors_than_reads_raises`.
 2. With no spanning read, the stage review found one case in 60 rotated read sets: swapping two 801-letter left
@@ -371,6 +372,8 @@ Their regression tests are in `tests/test_poa_bugs.mojo`; each failed on c7b17d8
    three left and three right exact reads of one 200-letter sequence gave an empty consensus over 404 columns. It
    raises now. Gate identical.
 6. `test_a_starting_msa_without_a_letter_is_refused`.
+7. `test_poa_rejects_mismatched_names_length`, `test_polished_validates_options_and_lengths`,
+   `test_pick_unambiguous_skips_best_self_comparison`. Gate identical.
 
 The snapshot batch lost its serial and retry copies in 7e99e1e: a failed read's error is kept and raised after its
 batch (`test_a_failing_read_raises_after_its_batch`).

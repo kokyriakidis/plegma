@@ -378,3 +378,9 @@ written (`f015751`'s review; no script kept).
   of sequence. karan now caps its rings at `max_memory` as they grow and refuses only a pair whose search passes
   it. Gate identical. Test: `tests/test_reference_bugs.mojo`
   `test_an_exact_pair_of_161_800_letters_one_substitution_apart_aligns`.
+- **6509012: out-of-range tree bounds and unchecked API inputs.** `chain._Present.at_or_before` read out of bounds for
+  leaves past `size - 1` (clamped symmetrically with `at_or_after`, handling empty trees; equal-priority order-invariance
+  in `_MaxTree` also covered in `test_seeds_chain.mojo`); `align_pinned` and `align_pinned_snapshot` now reject modes
+  outside `{GLOBAL, PREFIX, SUFFIX}`; `pinned_pairing` and `pinned_pairing_with_index` reject `threads < 1` and
+  mismatched `ref_index.length`; `on_reference` validates `threads < 1` and `len(flanks)` before early empty return.
+  Gate identical. Tests: `tests/test_seeds_chain.mojo`, `tests/test_pins_bugs.mojo::test_pinned_and_reference_argument_checks`.

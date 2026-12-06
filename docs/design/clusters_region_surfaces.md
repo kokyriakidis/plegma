@@ -413,6 +413,12 @@ Each test failed at e7a04f3; the gate moved no golden output and no captured reg
 - **karan 6df18c3.** Two application threads calling the shared library at once, each with `threads > 1`, could
   hang or crash (C API, "Threads"). `spread` runs on threads it starts itself. Gate identical. Test:
   `python/test_surfaces.py` `ConcurrentCallers.test_callers_at_once_each_with_threads_finish`.
+- **0752dbc.** Validation and wrapper edge cases: `clustered_consensus_batch` now validates `max_clusters` and
+  `min_freq` before returning early on an empty batch (`test_region_bugs.mojo::test_clustered_consensus_batch_validates_on_empty_batch`);
+  `plegma_result_members` sets `*reads = NULL` when `len(members) == 0` (`capi/test_capi.cpp`);
+  `capi/plegma_static_runtime.c` guards `g_worker_count` with C11 `<stdatomic.h>`; and `python/plegma.py` raises
+  `TypeError` (not `AttributeError`) for non-handle objects in `_handle_of` and checks `cigar is None` so an empty
+  CIGAR keeps its placed cluster (`python/test_cover_surfaces.py` and the two fixed lines in `golden/library_more`).
 
 ## Not covered by the oracle tests
 

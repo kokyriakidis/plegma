@@ -12,7 +12,7 @@ limitations. The stage reviews in `docs/design/` go deeper:
 | [`polish.md`](design/polish.md) | polishing: edit distance, pair HMM, homopolymer runs |
 | [`clusters_region_surfaces.md`](design/clusters_region_surfaces.md) | clustered, phased, regions, CLI, C API, Python |
 
-The code as described is `main` at be10f2a (2026-12-06). Numbers the stage reviews measured and that were not
+The code as described is `main` at 0752dbc (2026-12-06). Numbers the stage reviews measured and that were not
 re-run since are marked with the commit they were measured at.
 
 Since 88a8c4a (2026-12-05) the long functions were split along their phases, three speed fixes went in, a second
@@ -669,6 +669,15 @@ the gate and every test.
   2 blocks) and `phased_consensus` (e788541's arm for an unlabelled haplotype no unlabelled read goes to);
   `poa_batch._maybe_prefetch` (no consensus path yet); `runs._runs_alone`, `_pair_runs` and `_best_length` (5
   blocks); `seeds.radix_sort`'s arms for 32 keys or fewer in the overload over pointers (2 blocks).
+
+- **2842831..0752dbc (2026-12-06):** After 79aba14, four validation and edge-case commits (`2842831` kernel rebased
+  padded span & `PREFIX` stopping underflow, `6509012` pins/chain/reference bounds and argument checks, `ecc3ff6` POA
+  `names`/argument/`_pick_unambiguous` checks, and `0752dbc` empty-batch clustered checks, NULL empty CAPI members,
+  Python `_handle_of` `TypeError` & `cigar is None`, and `<stdatomic.h>` `g_worker_count`) kept every chromosome's
+  352,922 captured cases byte-identical against `/mnt/sdb/plegma-bench/refactor/w3` and shifted only the two empty-CIGAR
+  `Placement.cluster` lines in `golden/library_more` (`-1 -> cluster`, fixed by `0752dbc`). `pixi run test-all`
+  passes all 34 Mojo suites, 5,869 HG002 regions (`0 worse, 0 better`), C API shared & static (51 checks + 50 parallel
+  runs), Python (10 + 22 + 20 tests), and 300 fuzz cases (1,200 runs).
 
 Fixed since the stage review, each with its regression test (stage sections above, `docs/refactor.md`): `-B` in the
 pinned windows (aa104c2), the guide order's short reads (779706f), the one-sided tie order (876ff1c), the unit from

@@ -310,3 +310,7 @@ are in 24ec422. Items 7–9 are the second review's (2026-12-06); each test fail
    captured region. `test_prefix_empty_query_and_direct_edge`; the commit also added
    `test_prefix_rebased_16bit_matches_32bit_under_high_match_score` (rebased 16-bit rows against 32-bit rows in
    `PREFIX` at a match score of 110).
+10. 2842831. Rebased 16-bit `_align` now checks `_rebased_span_fits(scoring, span + V)` per row (falling back to 32-bit
+    lanes when SIMD padding would overflow 16-bit index/letter offsets), and `_RowScan.step` clamps `PREFIX` stopping's
+    `value - self.letters_on` at `_neg` to prevent Int16 underflow wrapping positive. Gate identical.
+    `test_rebased_16bit_fallback_when_padded_span_exceeds_limit_and_prefix_underflow`.

@@ -286,7 +286,10 @@ Between the two runs:
   and what that calls).
 
 Every test file built marked in both runs. `pixi run test-all` passes at 7cc75af (34 unit test files and the region
-cases, 0 worse; the C API shared and static; the three Python files; 300 fuzz cases, 1,200 runs).
+cases, 0 worse; the C API shared and static; the three Python files; 300 fuzz cases, 1,200 runs), and again at 0752dbc
+after commits `2842831`, `6509012`, `ecc3ff6`, and `0752dbc` (with `/mnt/sdb/plegma-bench/refactor/final` matching `w3`
+byte for byte across all 352,922 HG002 regions and all golden files except the two empty-CIGAR cluster lines fixed in
+`golden/library_more`).
 
 ### Open
 

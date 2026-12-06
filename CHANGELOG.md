@@ -126,6 +126,12 @@
   starts itself.
 - `plegma ref` without flanks refused any pair of more than some 161,700 letters together, however alike (karan's
   bound, taken from the lengths); karan a77801a refuses only a pair whose search passes the memory allowed.
+- Rebased 16-bit kernel `_align` checks SIMD-padded row span (`span + V`), `_RowScan.step` clamps `PREFIX` stopping
+  underflow, `chain._Present` clamps out-of-range leaves, `pinned` / `pins` / `reference` / `poa` / `polished` /
+  `clustered_consensus_batch` reject invalid modes/threads/lengths/bounds cleanly, `join._pick_unambiguous` skips
+  self-comparison, `plegma_result_members` nulls `*reads` on empty clusters, `plegma_static_runtime.c` uses C11
+  atomics for `g_worker_count`, and Python checks `TypeError` for non-handles and `cigar is None` so empty CIGARs keep
+  their cluster (`2842831`..`0752dbc`).
 
 ### Changed
 
