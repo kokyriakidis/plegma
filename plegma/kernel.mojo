@@ -481,11 +481,6 @@ struct Workspace(Movable):
         var width = m + 1
         var banded = band_b >= 0 and _banded(mode)
         var w = _reach(band_b, band_f, band_max, m) if banded else width
-        var convex = scoring.convex()
-        var gap1 = S(Int(scoring.open1 + scoring.extend1))
-        var gap2 = S(Int(scoring.open2 + scoring.extend2))
-        var e1 = S(Int(scoring.extend1))
-        var e2 = S(Int(scoring.extend2))
         var local = mode == LOCAL
         var free_start = mode == SUFFIX
 
