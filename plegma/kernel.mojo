@@ -103,11 +103,10 @@ def _fits_16_bits(scoring: Scoring, m: Int, n: Int) -> Bool:
     return low > Int(_neg[.int16]()) // 2 + 500 and high < 30000
 
 
-def _rebased_fits(scoring: Scoring, reach: Int) -> Bool:
-    """Whether a banded row of `2 reach + 1` cells kept relative to a base of its own fits 16-bit lanes under
+def _rebased_span_fits(scoring: Scoring, span: Int) -> Bool:
+    """Whether a banded row of `span` cells kept relative to a base of its own fits 16-bit lanes under
     `scoring`: a reachable cell is within a gap across the row (and a step's mismatch) of the row's best, which is
     within `REBASE` of the base, and `e_index1`/`letters_on` stay below 16-bit limits."""
-    var span = 2 * reach + 1
     var spread = Int(scoring.gap(span)) + Int(scoring.mismatch) + Int(scoring.match_score)
     var index_peak = Int(max(max(scoring.extend1, scoring.extend2), scoring.match_score)) * span
     return (
@@ -115,6 +114,11 @@ def _rebased_fits(scoring: Scoring, reach: Int) -> Bool:
         and spread + 2 * REBASE < Int(-_neg[.int16]()) // 2 - 500
         and index_peak < 30000 - REBASE - Int(scoring.match_score)
     )
+
+
+def _rebased_fits(scoring: Scoring, reach: Int) -> Bool:
+    """Whether a banded row of `2 reach + 1` cells fits 16-bit lanes under `scoring`."""
+    return _rebased_span_fits(scoring, 2 * reach + 1)
 
 
 struct Scoring(ImplicitlyCopyable):
@@ -300,7 +304,8 @@ struct _RowScan[dt: DType, V: Int]:
         self.best = max(self.best, inside.select(value, Self.Vec(NEG)))
         if self.stopping:
             var reachable = inside & value.gt(Self.Vec(NEG))
-            self.reach = max(self.reach, reachable.select(value - self.letters_on, Self.Vec(NEG)))
+            var shifted = max(value, Self.Vec(NEG) + self.letters_on) - self.letters_on
+            self.reach = max(self.reach, reachable.select(shifted, Self.Vec(NEG)))
         self.cell += Self.S(Self.V)
         self.e_index1 += self.e1 * Self.S(Self.V)
         self.e_index2 += self.e2 * Self.S(Self.V)
@@ -544,7 +549,7 @@ struct Workspace(Movable):
             self.hi[r] = high
             var span = high - low + 1
             cells += span
-            if rebasing and span > REBASED_SPAN:
+            if rebasing and not _rebased_span_fits(scoring, span + V):
                 # A row past what bases keep within 16 bits: the alignment again in 32-bit lanes.
                 for k in range(n):
                     row_of[nodes[k]] = -1

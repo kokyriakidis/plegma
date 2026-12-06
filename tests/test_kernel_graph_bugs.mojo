@@ -191,5 +191,35 @@ def test_prefix_rebased_16bit_matches_32bit_under_high_match_score() raises:
     assert_equal(got16.nodes, got32.nodes)
 
 
+def test_rebased_16bit_fallback_when_padded_span_exceeds_limit_and_prefix_underflow() raises:
+    # 1) With `match_score=195, extend1=195, band_b=72, m=300`, `span = 145` passes `_rebased_fits`,
+    #    while SIMD-padded width (`span + V`) exceeds Int16 `index_peak` bounds without runtime check on `span + V`.
+    # 2) In `PREFIX` stopping, `value - self.letters_on` can underflow Int16 below `NEG` and wrap positive.
+    var seq = List[UInt8](length=150, fill=UInt8(ord("A")))
+    seq.resize(300, UInt8(ord("C")))
+    var graph = Graph()
+    _ = graph.add("r", Span(seq))
+    var topo = Topology()
+    var topo_in = List[Int32]()
+    var topo_ready = List[Int]()
+    topo.compute(graph, topo_in, topo_ready)
+
+    var query = List[UInt8](length=150, fill=UInt8(ord("A")))
+    query.resize(300, UInt8(ord("T")))
+    var scoring = Scoring(match_score=195, mismatch=4, open1=4, extend1=90, open2=0, extend2=0)
+    var ws = Workspace()
+    var row_of = List[Int](length=len(graph), fill=-1)
+    var got = ws.align(graph, topo, topo.order, -1, -2, Span(query), scoring, row_of, PREFIX, band_b=72, band_f=0.0)
+    var direct16 = ws._align[.int16](
+        graph, topo, topo.order, -1, -2, Span(query), scoring, row_of, PREFIX, band_b=72, band_f=0.0, rebase=True
+    )
+    assert_true(direct16.cells < 0, "expected 16-bit fallback when padded span exceeds _rebased_span_fits")
+    var got32 = ws._align[.int32](
+        graph, topo, topo.order, -1, -2, Span(query), scoring, row_of, PREFIX, band_b=72, band_f=0.0
+    )
+    assert_equal(got.score, got32.score)
+    assert_equal(got.nodes, got32.nodes)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
