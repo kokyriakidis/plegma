@@ -1,8 +1,10 @@
 # Several consensus sequences, diploid regions, and the surfaces
 
-The stages as the code stands on 2026-12-05, at 88a8c4a (354b75d holds the fixes to row widths, hap labels, the
-length guard and three clusters; 811e90b the CLI's letters; 208d6d9 strand in clustered and phased). For each
-stage: what it does, the invariant it must keep, and the test that checks it.
+The stages as the code stands on 2026-12-06, at be10f2a (354b75d holds the fixes to row widths, hap labels, the
+length guard and three clusters; 811e90b the CLI's letters; 208d6d9 strand in clustered and phased; 1be02c3,
+1c199c7, e788541 and 47efdf3 the second review's fixes; 7582f6e and b030b42 the splits of `cluster_rows`,
+`clustered_consensus` and `phased_consensus` and the CLI's and C API's cleanups, outputs identical by the gate). For
+each stage: what it does, the invariant it must keep, and the test that checks it.
 
 Tests:
 
@@ -10,14 +12,22 @@ Tests:
   CIGAR replay, the placement cost recomputed from the scoring, a two-piece Gotoh DP for the cheapest cost, an
   exact binomial tail by `lgamma`).
 - `tests/test_region_bugs.mojo`: one regression test per defect the stage review found; each failed before its fix.
-- `python/test_surfaces.py` (run by `pixi run test-python`): the CLI, the C API through raw ctypes, and
-  `python/plegma.py` against each other and against oracles.
+- `tests/test_clusters_bugs.mojo` (7 tests) and `tests/test_runs_bugs.mojo` (2): the second review's regression
+  tests; each failed at e7a04f3.
+- `tests/test_cover_clusters.mojo` (19 tests) and `python/test_cover_surfaces.py` (19; f015751): blocks no check
+  ran, each reached with an input whose outcome is known beforehand (reads drawn from haplotypes written in the
+  test, a CIGAR replayed, a batch against the single calls, one thread against four, the C API against the command
+  line, a trace line against the result it describes).
+- `python/test_surfaces.py` (run by `pixi run test-python`, with `test_cover_surfaces.py`): the CLI, the C API
+  through raw ctypes, and `python/plegma.py` against each other and against oracles.
 - Older unit tests: `tests/test_clustered.mojo`, `tests/test_region.mojo`, `tests/test_order_clusters.mojo`,
   `tests/test_parallel_scratch.mojo`, `python/test_plegma.py`.
 
 The stage review's reproducers were not kept. The defects they held are fixed (below, each with its regression
-test) or listed under "Known limitations" with the input that shows them. (`python/test_surfaces.py`'s docstring
-still names the review's `python/repro_surfaces.py`, which is not in the tree.)
+test) or listed under "Known limitations" with the input that shows them. (The docstrings of
+`tests/test_cover_clusters.mojo`, `tests/test_cover_poa_polish.mojo` and `python/test_cover_surfaces.py` still name
+the second review's `tests/repro_clusters.mojo` and `tests/repro_poa_polish.mojo`, which are not in the tree; what
+they held is in the `_bugs` files.)
 
 ## `cluster_rows` (`plegma/clusters.mojo`)
 
@@ -29,14 +39,19 @@ It takes the rows of an MSA: `ACGT-`, and `.` (`MISSING`) where a read anchored 
   `floor = max(1, Int(min_freq n + 0.999999))` rows. `MISSING` counts for nothing. A column where neither of the two
   letters is a gap weighs `SUBSTITUTION_WEIGHT` (3); one with a gap weighs 1.
 - Over those columns it runs k-modes:
-  - the first mode is the row with the least summed distance to all rows;
-  - each next mode is the row furthest from the modes so far, its distance times the number of rows identical to it
-    over these columns;
+  - only the rows with the fewest `MISSING` letters at those columns may start a mode (`_whole`, since 1be02c3). A
+    row with more is nearer every other for what it lacks, and one lacking every column is at distance 0 from all;
+  - the first mode is the one of those rows with the least summed distance to all rows (`_first_mode`);
+  - each next mode is the one of those rows furthest from the modes so far, its distance times the number of rows
+    identical to it over these columns (`_modes`);
   - each row joins its nearest mode, and each mode becomes its rows' commonest letter per column. This repeats until
-    no row moves, for at most `MAX_ROUNDS` (50) rounds.
+    no row moves, for at most `MAX_ROUNDS` (50) rounds (`_k_modes`).
 - A cluster under the floor joins its nearest large one. The clusters come out in order of their first rows.
 - With no heterozygous column, fewer than two modes or fewer than two large clusters, it returns one cluster.
 - With `threads > 1`, `n >= 32` and 4 or more columns, the all-pairs distances are computed in parallel.
+- The function is its steps since 7582f6e: `_het_columns`, `_whole`, `_first_mode`, `_modes`, `_k_modes`. b030b42
+  computes each pair's distance once for both rows and keeps each row's distance to the modes so far as modes are
+  added, where both were recomputed; the clusters are the same (gate).
 
 Invariants and tests:
 
@@ -48,6 +63,10 @@ Invariants and tests:
   `test_cluster_rows_recovers_planted_groups`. Rows apart only at `MISSING` letters stay one cluster:
   `test_cluster_rows_missing_letters_split_nothing`.
 - Rows of unequal width raise: `test_region_bugs.mojo::test_f_cluster_rows_refuses_rows_of_another_width`.
+- A row `MISSING` at every heterozygous column changes no split:
+  `test_clusters_bugs.mojo::test_a_row_missing_at_every_heterozygous_column_undoes_the_split`, and through
+  `clustered_consensus`, `test_one_short_read_at_one_end_undoes_the_split_of_one_sided_reads` and
+  `test_one_empty_read_at_one_end_undoes_the_split_of_one_sided_reads`.
 
 ## `clustered_consensus` (`plegma/clustered.mojo`)
 
@@ -69,16 +88,18 @@ reverse complement's). `phased_consensus` does the same.
    sides were not joined, the longer side is kept and `joined` is False. Clusters run in parallel when
    `threads > 1`, each with `threads // workers` threads.
 3. **Moving rounds**, up to `MAX_REFINEMENTS` (4): each builder read moves to the consensus it aligns to more
-   cheaply at `MOVING_COSTS` (one-sided reads in `PREFIX` or `SUFFIX` against the consensus sequences cut to a common
-   end, `_cut`). Clusters whose telling reads fall under the floor are dropped. After the last round a dropped
-   cluster's reads join their nearest cluster.
-4. **Merges.** Two clusters become one when:
+   cheaply at `MOVING_COSTS` (`_assign_builders`, one read by `_assign_builder_read`; one-sided reads in `PREFIX` or
+   `SUFFIX` against the consensus sequences cut to a common end, `_cut`). Clusters whose telling reads fall under
+   the floor are dropped. After the last round a dropped cluster's reads join their nearest cluster
+   (`_place_dropped`).
+4. **Merges** (`_reconcile_and_merge_pairs`, then `_compact_clusters`). Two clusters become one when:
    - their consensus sequences are equal;
    - they differ by one unit (2 to 6 letters, not all one letter) of a tandem repeat and the smaller holds under
      `MIN_UNIT_SPLIT_FREQ` (0.3) of the telling reads;
-   - without a model, they differ only by single letters in runs of `noise_run` or more;
-   - with a model, they differ only by run lengths and the model does not find two lengths `two_lengths_db` better
-     (`runs.mojo`).
+   - without a model, they differ only by single letters in runs of `noise_run` or more
+     (`runs._apart_by_runs_alone`, below);
+   - with a model, they differ only by run lengths (`runs._run_pairs`) and the model does not find two lengths
+     `two_lengths_db` better (`_two_lengths_from`).
 5. **Placement** (`placement._placed`): every read, `INSIDE` ones included, is aligned to a consensus with karan,
    `Ties.LEFT`, in the mode its anchor gives (`GLOBAL`, `PREFIX`, `SUFFIX`, `INFIX`). A read the clustering assigned
    keeps its cluster; any other read goes to the cheapest consensus, with `margin` the cost gap to the next. The
@@ -92,6 +113,29 @@ recurs, is raised there. `clustered_consensus_batch` runs loci in parallel the s
 
 `clustered.mojo` imports `Clustered`, `alignment_costs` and the placement helpers from `placement.mojo`, so
 `from plegma.clustered import Clustered` works (the C API uses it). It does not re-export `phased_consensus`.
+
+### Runs two consensus sequences differ by (`plegma/runs.mojo`)
+
+`_apart_by_runs_alone(a, b, noise_run)` says whether two sequences differ only by letters added to or dropped from
+runs of one letter at least `noise_run` long. Their unit-cost alignment decides (`Ties.LEFT`). Since 1c199c7:
+
+- The pair is aligned in content order (`order._before`; `_runs_alone` does the work), so the answer is the same
+  for a pair and its swap. Aligned as given, AACAC against ACAACC was apart by runs alone and ACAACC against AACAC
+  was not, so whether two clusters joined could turn on which came first.
+- The letters one sequence lacks must leave a run behind (`_run_gap`: `noise_run − 1` letters, and one at least). At
+  `noise_run` 1 a run that went altogether counted (CAT against CT) while the same run coming did not.
+- With a model, `_pair_runs` pairs two runs only when the shorter holds two letters at least, since a homopolymer
+  model reads no length under 2. Before, at `noise_run` 2, T against TTT was a run pair, the two-lengths test
+  could not tell 1 from 3, and the two clusters joined.
+
+Tests: `test_runs_bugs.mojo::test_apart_by_runs_alone_is_the_same_for_a_pair_and_its_swap` (every pair of sequences
+of A and C up to 8 letters at `noise_run` 2, up to 10 at 3),
+`test_apart_by_runs_alone_at_noise_run_1_treats_a_run_dropped_and_a_run_added_alike`, and
+`test_clusters_bugs.mojo::test_one_letter_against_a_run_joins_the_clusters_at_noise_run_2_with_a_model`. Also
+`test_cover_poa_polish.mojo`: `test_apart_by_runs_alone_matches_the_run_length_encodings`,
+`test_run_pairs_reproduce_the_other_sequence`, `test_run_at_counts_the_run_from_any_letter_of_it`,
+`test_best_shared_length_searches_only_the_models_lengths`, `test_two_lengths_need_two_reads_and_a_letter`. The
+default `noise_run` is 3, where none of the three defects shows; the gate moved nothing.
 
 Invariants and tests:
 
@@ -112,23 +156,45 @@ Invariants and tests:
 - The homopolymer-model paths (merges by run length, two lengths) are checked by `tests/test_clustered.mojo` with toy
   models (`test_homopolymer_lengths_far_apart_stay_two`, `test_runs_longer_than_the_model_keep_their_length`,
   `test_run_repair_of_two_haplotypes_lengthens_no_run_twice`), not by the oracle file.
+- `tests/test_cover_clusters.mojo` covers the rarer branches against known haplotypes: a cluster dropped in a moving
+  round (`test_a_cluster_dropped_in_a_moving_round_leaves_the_others`,
+  `test_reads_of_a_cluster_dropped_in_the_last_round_join_their_nearest`), the merges
+  (`test_clusters_apart_by_single_letters_in_runs_are_one_without_a_model`,
+  `test_two_of_three_clusters_join_and_the_third_stays`), reads all `INSIDE`
+  (`test_clustered_reads_all_inside_build_as_spanning`), the strand
+  (`test_strand_turns_reads_to_the_longest_spanning_reads_strand`), a failed worker
+  (`test_a_failed_worker_raises_what_one_thread_raises`) and the batch calls
+  (`test_clustered_batch_is_the_single_calls`, `test_phased_batch_is_the_single_calls`).
 
 ## `phased_consensus` (`plegma/phased.mojo`)
 
 Labels are 0, 1 or -1, and anything else raises. Each haplotype is made from its labelled, non-`INSIDE` reads
 (`_build_pair`; the two in parallel when `threads > 1`). With no labelled read, both haplotypes are made from the
-unlabelled reads. Otherwise the unlabelled reads are sorted by `_sides`: each goes to the haplotype whose letters it
-carries where the two consensus sequences differ (`_differences`), to both where it covers no difference, or to
-neither. Each haplotype that gained reads is made again. With a model, each run the two differ by takes one length
-from both haplotypes' reads together, unless their own lengths score `two_lengths_db` better. It always returns two
-consensus sequences. Labelled reads are placed on their label; unlabelled ones go to the cheaper consensus.
+unlabelled reads. When only one haplotype has labelled reads and there are unlabelled ones, the other starts as the
+unlabelled reads' consensus (e788541); if no unlabelled read then goes to it, it is the labelled one's copy, as it
+is with no unlabelled read at all (no check runs that arm). The unlabelled reads are sorted by `_sides`
+(`_spell_all_builders`, `_vote_by_sites`): each goes to the haplotype whose letters it carries where the two
+consensus sequences differ (`_differences`), to both where it covers no difference, or to neither. Each haplotype
+that gained reads is made again. With a model, each run the two differ by takes one length from both haplotypes'
+reads together, unless their own lengths score `two_lengths_db` better (`_reconcile_phased_runs`). It always returns
+two consensus sequences. Labelled reads are placed on their label; unlabelled ones go to the cheaper consensus.
+
+Before e788541 a haplotype without labelled reads started as the labelled one's copy. The two then differed
+nowhere, every unlabelled read went to both, and the labelled haplotype was made again from all of them: three
+reads labelled 0 from haplotype A and six unlabelled reads from haplotype B gave B twice.
 
 Invariants and tests:
 
 - As for `clustered_consensus`. On 12 labelled and 4 unlabelled simulated reads, each consensus is its haplotype
   exactly and each labelled read is placed on its label: `test_phased_against_the_oracles`, and
   `ClusteredInvariants.test_phased` (C API).
-- A label outside 0, 1, -1 is an error through the C API: `CApiEdges.test_bad_arguments_are_errors`.
+- A label outside 0, 1, -1 is an error through the C API: `CApiEdges.test_bad_arguments_are_errors`; in Mojo,
+  `test_cover_clusters.mojo::test_phased_checks_the_label_count_and_values`.
+- A haplotype without labels is its unlabelled reads' consensus, and the labelled one keeps its own:
+  `test_clusters_bugs.mojo::test_phased_labelled_haplotype_outnumbered_by_unlabelled_reads_keeps_its_consensus`,
+  `test_phased_region_loses_a_thinly_labelled_haplotype_to_the_unlabelled_reads` (the same through `phased_region`,
+  which adds the unlabelled reads when a haplotype has fewer than 8 labelled), and
+  `test_cover_clusters.mojo::test_phased_haplotype_0_without_labels_is_its_unlabelled_reads`.
 
 ## `phased_region` (`plegma/region.mojo`)
 
@@ -163,7 +229,8 @@ kept as it is.
 - **Pick costs** (`_pick_costs`): the scoring's penalties as karan costs, not doubled. Two-piece when
   `Scoring.convex()`, otherwise affine on the first piece (linear when `open1` is 0 too). The second consensus is
   pruned when its forced overflow gap, `Scoring.gap(k)`, alone passes the margin.
-- **Binomial tail** (`_binomial_upper_tail`): one minus the terms below k, each carried as a logarithm.
+- **Binomial tail** (`_binomial_upper_tail`): one minus the terms below k, each carried as a logarithm; 0 for
+  k past n at any p (1be02c3: at p = 1 it returned 1; no caller passes a p other than 1/2).
 - **Thin polish** (`_polish_thin`). A two-cluster call whose smaller cluster has fewer than `THIN_SPAN_POLISH_MAX`
   (10) reads, outside a `homopolymer` region, is made again with `phased_consensus`. The two clusters' reads keep
   their labels, and the reads over one end each take the consensus they fit by the margin. The new call replaces the
@@ -184,7 +251,11 @@ Invariants and tests:
   scoring, `test_c_pick_costs_follow_the_scoring_when_affine`. Affine scoring with `extend2 = 0`, which `check()`
   accepts, runs: `test_c_affine_scoring_with_extend2_zero_raises_in_the_thin_check`.
 - `_binomial_upper_tail` is exact to 1e-9 for n ≤ 1000 (`test_binomial_tail_is_exact_below_1000`) and to 1e-6 for
-  n 1000–1100, where `_thin_stands(1, 550, 550)` holds (`test_j_thin_stands_even_votes_past_1074_reads`).
+  n 1000–1100, where `_thin_stands(1, 550, 550)` holds (`test_j_thin_stands_even_votes_past_1074_reads`). At the
+  ends of p: `test_clusters_bugs.mojo::test_binomial_tail_at_p_1_is_0_past_n`,
+  `test_cover_clusters.mojo::test_binomial_tail_at_the_ends_of_p`.
+- `test_cover_clusters.mojo::test_phased_region_makes_nothing_without_labelled_reads_or_past_the_length` and
+  `test_thin_rules_read_a_letter_that_is_not_acgt_as_no_letter`.
 - `test_region.mojo` covers the rules on fixed cases: `test_region_thin_rules`,
   `test_clustered_region_a_lone_read_no_flank_bears_out_is_clustered_again`, `test_thin_cluster_needs_its_share`,
   `test_polish_needs_both_consensuses`, `test_pick_consensus_length_order_symmetry`.
@@ -201,12 +272,25 @@ Invariants and tests:
 - Records are upper-cased (`records.upper`). For `plegma poa`, any letter other than A, C, G and T then becomes N
   (`records.acgt_or_n`, since 811e90b), as the C API reads it; `plegma ref` keeps its letters (a reference's IUPAC
   codes). Test: `Letters.test_non_acgt_letters_read_alike`.
+- Each record's header gives its `anchor=` and `strand=` tags (`records._headers`). A FASTA header is a line that
+  starts with `>`, as sporos reads it (47efdf3): a `>` after a space is sequence. Before, `_headers` counted it as
+  a header, and every later record took the tags of the header before its own. Test:
+  `python/test_cover_surfaces.py` `CliRuns.test_a_header_starts_its_line`; FASTQ with blank lines and CRLF:
+  `test_header_tags_in_fastq_with_blank_lines_and_crlf`.
+- `plegma_cli.mojo` is `_poa` and `_ref` (the two commands), `_write` (the outputs `-r` asks for, with
+  `_write_clustered_fasta` for `-d` and `_write_gfa_output`), `_run` (one file) and `_main` (`-l`'s files over the
+  threads, `run_file`). b030b42 split the writers out; the golden outputs are identical.
 - `plegma ref` (`_ref`) aligns every record to the first at minimap2's asm5 scores as costs (`on_reference`, `-F`
   flanks), falling back to pgrealign's costs, and builds the graph from the MSA. `test_surfaces.py` does not run it.
 - Tests: `SurfacesAgree.test_cli_flags` (`--version`, `-h`, `-v` to stderr only, bad values exit 1 with
   `plegma: ...`), `test_threads_and_batch_are_bit_exact` (`-t 4`, `--batch 4`, both, and the C API at threads 4
   and batch 4), `test_cli_d_writes_a_partition` (a partition in order of first read; each consensus its haplotype)
-  and `test_min_cover_one_sided` (`-c` against `min_cover`).
+  and `test_min_cover_one_sided` (`-c` against `min_cover`). `python/test_cover_surfaces.py`: `CliOptions`
+  (`test_malformed_options_say_what_is_wrong`, `test_no_input_file_prints_the_usage`,
+  `test_S_pins_again_after_N`) and `CliRuns` (`test_listed_files_on_several_threads`,
+  `test_a_listed_file_that_fails_fails_the_run`, `test_a_file_without_records`,
+  `test_a_cluster_of_a_starting_msas_rows_alone`, `test_a_read_turned_by_s_is_on_the_other_strand_for_the_model`),
+  each against the C API or the output it must equal.
 
 ### C API (`capi/plegma_capi.mojo`, `capi/plegma.h`, `capi/plegma.hpp`)
 
@@ -229,6 +313,18 @@ Invariants and tests:
   (`CApiEdges.test_bad_arguments_are_errors`).
 - A model loads from a file, parses from text and agrees with `plegma poa -H`
   (`SurfacesAgree.test_model_load_parse_and_cli`).
+- The three batch calls share one dispatcher (`_run_batch`).
+- `python/test_cover_surfaces.py`: `CApiArguments` (null and missing arguments, a read without letters, a result
+  asked past its parts), `CApiModelAndScratch` (the single and batch calls with a model and a reused scratch),
+  `CApiBatchLoci` (empty and broken loci among good ones, on 1 and 4 threads) and `Traces` (the clustered and phased
+  trace lines against the result they describe).
+- **Threads.** A call is re-entrant, and several application threads may call at once, each with any `threads`.
+  Until karan 6df18c3 two such callers with `threads > 1` each could hang or crash (found 2026-12-06): with
+  /mnt/sdb/plegma-bench/widen/concurrent_callers.py, one caller with 4 threads and four callers with 1 thread
+  each finished, and two callers with 2 threads each left one caller hung. The cause was the runtime's
+  `parallelize` entered from two foreign threads at once; karan's `spread` now starts its own threads. Test:
+  `ConcurrentCallers.test_callers_at_once_each_with_threads_finish` in `python/test_surfaces.py` (2 callers with 2
+  threads, clustered and consensus, and 4 with 4, phased, in a process of its own; each result is one caller's).
 
 ### Python (`python/plegma.py`)
 
@@ -251,7 +347,9 @@ test asserts which cases move). The scoring fields are also told apart by the pl
   return one cluster without an error. Read from the code; harmless, as no row is read.
 - **Worker failures are recomputed serially** in `_placed`, the moving rounds, `_made`, `_sides`, `_build_pair`
   and the batch calls, on the caller's scratch (unlike `poa`'s snapshot batch since 7e99e1e, which keeps and
-  raises the error). The results are the same; only the retry costs time. Read from the code.
+  raises the error). The results are the same; only the retry costs time. A read karan refuses (a 0xFF byte)
+  reaches some of these `except` arms (`test_cover_clusters.mojo::test_a_failed_worker_raises_what_one_thread_raises`);
+  the rest need a fault injected (`docs/design.md`, "Known limitations, all stages").
 
 ## Fixed since the review
 
@@ -288,7 +386,36 @@ test asserts which cases move). The scoring fields are also told apart by the pl
   `test_region_bugs.mojo` `test_i_strand_checked_reads_are_placed_on_their_strand`,
   `test_i_phased_places_strand_checked_reads_as_given`.
 
+### The second review (2026-12-06)
+
+Each test failed at e7a04f3; the gate moved no golden output and no captured region for any of them.
+
+- **1be02c3.** `cluster_rows`: a row `MISSING` at every heterozygous column was at distance 0 from every row, became
+  the first mode and left no second, so one read too short to reach the first difference undid a split of
+  one-sided reads (twelve reads of two haplotypes in two clusters of six became one cluster of thirteen). Modes
+  start from the rows with the fewest `MISSING` letters. Tests: `test_clusters_bugs.mojo`
+  `test_a_row_missing_at_every_heterozygous_column_undoes_the_split`,
+  `test_one_short_read_at_one_end_undoes_the_split_of_one_sided_reads`,
+  `test_one_empty_read_at_one_end_undoes_the_split_of_one_sided_reads`.
+- **1be02c3.** `_binomial_upper_tail(k, n, 1)` returned 1 for k past n, where the tail is 0. No caller passes a p
+  other than 1/2. Test: `test_binomial_tail_at_p_1_is_0_past_n`.
+- **1c199c7.** `_apart_by_runs_alone` answered differently for a pair and its swap; at `noise_run` 1 a run that
+  went altogether counted as run noise; with a model at `noise_run` 2 one letter against a run of three was a run
+  pair and the clusters joined ("Runs two consensus sequences differ by", above). Tests: `test_runs_bugs.mojo` (two)
+  and `test_clusters_bugs.mojo` `test_one_letter_against_a_run_joins_the_clusters_at_noise_run_2_with_a_model`.
+- **e788541.** `phased_consensus`: a haplotype no read is labelled with started as the labelled one's copy, every
+  unlabelled read went to both, and three labelled reads were outvoted in their own haplotype by six unlabelled
+  reads of the other. It starts as the unlabelled reads' consensus. Tests: `test_clusters_bugs.mojo`
+  `test_phased_labelled_haplotype_outnumbered_by_unlabelled_reads_keeps_its_consensus`,
+  `test_phased_region_loses_a_thinly_labelled_haplotype_to_the_unlabelled_reads`.
+- **47efdf3.** `plegma poa` counted a `>` after a space as a FASTA header, and later reads took the tags of the
+  header before their own. Test: `python/test_cover_surfaces.py` `CliRuns.test_a_header_starts_its_line`.
+- **karan 6df18c3.** Two application threads calling the shared library at once, each with `threads > 1`, could
+  hang or crash (C API, "Threads"). `spread` runs on threads it starts itself. Gate identical. Test:
+  `python/test_surfaces.py` `ConcurrentCallers.test_callers_at_once_each_with_threads_finish`.
+
 ## Not covered by the oracle tests
 
-`clustered_region`'s `homopolymer` flag and `phased_region`'s `spanning_only` flag; `plegma ref` through the CLI; the
-C++ header (`plegma.hpp`) and the static library (those run in `pixi run test-capi` and `test-static`, not here).
+`clustered_region`'s `homopolymer` flag and `phased_region`'s `spanning_only` flag; `plegma ref` through the CLI
+(the gate's `golden.py` runs it, and `tests/test_reference*.mojo` the library under it); the C++ header
+(`plegma.hpp`) and the static library (those run in `pixi run test-capi` and `test-static`, not here).

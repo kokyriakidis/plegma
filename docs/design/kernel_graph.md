@@ -1,10 +1,10 @@
 # The alignment kernel and the graph
 
 This covers `plegma/alphabet.mojo`, `kernel.mojo`, `kernel_simd.mojo`, `topology.mojo`, `graph.mojo`, `cigar.mojo`,
-`order.mojo` and `trace.mojo` at 88a8c4a. For each stage it says what the stage does, the invariant it must keep,
+`order.mojo` and `trace.mojo` at be10f2a. For each stage it says what the stage does, the invariant it must keep,
 and the test that checks it. Unless a test name says otherwise, it is in `tests/test_verify_kernel_graph.mojo`.
-Defects fixed since the stage review have a regression test in `tests/test_kernel_graph_bugs.mojo` ("Fixed since the
-review", at the end). What is still open is under "Known limitations".
+Defects fixed since the stage review have a regression test, most in `tests/test_kernel_graph_bugs.mojo` ("Fixed
+since the review", at the end). What is still open is under "Known limitations".
 
 The abPOA fixtures (16 random pairs; 24 random MSAs) were made with abPOA 1.5.7 by
 `experiments/validate/verify_kernel_graph_abpoa.py` and are frozen in the test file.
@@ -14,15 +14,15 @@ The abPOA fixtures (16 random pairs; 24 random MSAs) were made with abPOA 1.5.7 
 plegma is DNA only. `encode_base` maps A, C, G and T, in either case, to 0, 1, 2 and 3. Every other byte maps to
 `N_CODE` (4), U included. `encode_into` does the same 32 bytes at a time, and can write a chosen code in place of 4.
 `base_code` gives the same codes as `encode_base`, as an `Int`. `reverse_complement` swaps A with T and C with G,
-writes the complemented letters in upper case, and keeps other bytes as they are, except that U (either case)
-becomes A.
+writes the complemented letters in upper case, and keeps other bytes as they are, U among them (a6a25f2; U became
+A before).
 
-So the kernel (`encode_base`), the minimap2 port's seeds and polishing (`base_code`) and the graph (raw bytes) now
-agree: U is a letter of its own that matches nothing.
+So the kernel (`encode_base`), the minimap2 port's seeds and polishing (`base_code`), the graph (raw bytes) and
+`reverse_complement` agree: U is a letter of its own that matches nothing and has no complement.
 
 Invariant: each function matches its docstring's table for all 256 bytes, and `encode_into` matches `encode_base`
 at every length around its vector width. Checked by `test_alphabet_codes_every_byte` and
-`tests/test_alphabet.mojo`. The U-to-A case of `reverse_complement` is not tested.
+`tests/test_alphabet.mojo` (`test_reverse_complement_keeps_u_unconverted` for U).
 
 ## Scoring and modes (`kernel.mojo`)
 
@@ -42,7 +42,9 @@ There are five modes. Each is defined by where an alignment may start and end:
   the empty extension is not offered and the best can be negative. This is abPOA's `-m 2`, whose `best_score` also
   starts at its minimum. When the graph has no nodes the score is 0.
 - `PREFIX`: every query letter, from a source. The alignment ends at any node with the last letter, or at any cell
-  of a sink, with the letters after it free.
+  of a sink, with the letters after it free. It may also end before any node: on the start row with every letter
+  inserted, and, where the left end reaches the right one directly (no node between them, or an edge from `left` to
+  `right`), at any cell of the start row with the letters after it free, so the score is then 0 at least (7ae6684).
 - `SUFFIX`: the letters before a source are free (the start row is all 0). The alignment may also start at any node
   with no letter used. It ends at a sink with the last letter.
 
@@ -53,6 +55,11 @@ one-node graphs (`test_kernel_edge_cases_equal_the_plain_dp`). The scores of `GL
 abPOA 1.5.7's `best_score` (`-b -1`) under four gap models (`test_scores_equal_abpoa`). abPOA's `-m 2` example,
 graph AAAA and query TTTT, scores -4 in both (`test_extension_takes_abpoas_best_cell_not_the_empty_extension`).
 
+The oracle's `PREFIX` rule changed with the kernel's in 7ae6684: `_oracle_between` now also lets `PREFIX` end on the
+start row. Before, both charged an empty `PREFIX` read one node's deletion, so the oracle test could not see it;
+`tests/test_kernel_graph_bugs.mojo` `test_prefix_empty_query_and_direct_edge` states the rule on its own (an empty
+read scores 0; a read between two nodes joined by an edge scores 0 at least).
+
 ## The DP (`kernel.mojo`, `kernel_simd.mojo`)
 
 `align_to_graph` is `align_between` over all nodes, from `SOURCE` to `SINK`, and `align_between` is
@@ -61,7 +68,9 @@ passes it since aa104c2).
 `Workspace.align(nodes, left, right, ...)` aligns to the nodes strictly between node `left` and node `right`, given
 in topological order. Row 0 stands for `left`. A node with no predecessor among `nodes` (or `left`) follows row 0.
 An end is a node with an edge to `right`, or, for `SINK`, a node with no successor among `nodes`. When there are no
-nodes, or an edge runs from `left` to `right`, row 0 can end the alignment, all letters inserted.
+nodes, or an edge runs from `left` to `right` (`_init_start_row` returns this as `direct`), row 0 can end the
+alignment, all letters inserted. In `PREFIX` row 0 is an end in two more ways (7ae6684): with every letter inserted
+when the band reaches the last letter, and, when `direct`, with every letter free (score 0).
 
 Each row holds H and the two deletion states over its band, as 16- or 32-bit scalars with `V` sentinel cells on
 each side. Insertions are computed by a prefix maximum across SIMD lanes (`_prefix_max`, `_up`, `_last`). A node
@@ -69,6 +78,20 @@ with one predecessor takes a fused path. A node with several takes each predeces
 the earlier edge among equals (`_heaviest_first`), and records which one won each cell. A row's memory goes back to
 the pool once its last successor is computed. The traceback keeps one byte per cell, plus three predecessor choices
 per cell at rows with several predecessors.
+
+`Workspace._align` was one function of 612 lines; since f6550ef and 65c98b3 it is the row loop over these parts,
+with the same outputs (gate) and 2% fewer instructions on shasta2's local assemblies (f6550ef's measurement):
+
+- `_reset` sizes the workspace's arrays and builds the query profile; `_link_rows` lists each row's predecessor
+  rows, heaviest edge first (`_heaviest_first`); `_init_start_row` fills row 0.
+- `_band` gives a row's query positions, and `_claim` a pool slot for its scores.
+- `_single_pred_row` is the fused path of a row with one predecessor. `_merge` (`_merge_pred_deletions`,
+  `_merge_pred_diagonal`, `_merge_reduce`) takes the best of several predecessors per cell, and `_keep_choices`
+  stores which one won.
+- `_RowScan` (`begin`, `step`) finishes a row's cells a vector at a time for both arms: the insertions along the
+  row, each cell's move, the row's best cell and, for `PREFIX`, its reach.
+- `_End` (`kernel_simd.mojo`) holds the best end so far; `offer` takes a cell that beats it.
+- `_release` returns the rows no successor still needs; `_traceback` walks back from the end.
 
 The band covers only `GLOBAL`, `PREFIX` and `SUFFIX`, and only when `band_b >= 0`. Its reach is `b + f·m` letters
 (`_reach`), at most `band_max` when that is not negative. `GLOBAL` covers that reach on each side of the
@@ -120,9 +143,10 @@ Invariants:
 - Of two equally good branches, the letter lands on the more-travelled one
   (`test_equal_moves_take_the_heavier_predecessor`).
 
-At cell 0 of a row, `_traceback`'s insertion state reads whether the gap extends from the scoring
-(`open > 0`) instead of the trace byte. The stage review (at b6413a9) found this branch unreached in about 230,000
-alignments (bands 0–3 and unbanded, all five modes). That was not re-run, and it is evidence, not proof.
+`_traceback`'s insertion state never enters cell 0 of a row. Until 65c98b3 a branch there read whether the gap
+extends from the scoring (`open > 0`) instead of the trace byte; the stage review (at b6413a9) found it unreached
+in about 230,000 alignments (bands 0–3 and unbanded, all five modes), which is evidence, not proof. The branch is
+now a `debug_assert(at > 0)`, which release builds (`-D ASSERT=none`) do not check.
 
 ## Topology (`topology.mojo`)
 
@@ -206,13 +230,19 @@ Invariant: for =, X, I and D, the walkers equal the SAM rules applied column by 
 
 ## Guide order (`order.mojo`)
 
-`guide_order(seqs, k=19, w=10, threads)` keys each sequence by the 2-bit forward k-mers at its sporos minimizer
-positions, as a sorted multiset (`_minimizer_keys`; k outside 1..31 raises; a sequence of k + w − 1 letters, one
-full window, has its minimizer since 779706f). It scores each pair by multiset
+`guide_order(seqs, k=19, w=10, threads)` first checks k (1..31) and w (1 or more), whatever the number of reads
+(6e5f261; with one or two reads it returned before `_minimizer_keys` could refuse them). It keys each sequence by the
+2-bit forward k-mers at its sporos minimizer positions, as a sorted multiset (`_minimizer_keys`; a sequence of
+k + w − 1 letters, one full window, has its minimizer since 779706f). It scores each pair by multiset
 Jaccard similarity. The most similar pair goes first, then repeatedly the sequence with the highest summed
 similarity to those already placed. Ties, and the order within the first pair, are decided by the sequences
 themselves (`_before`: longer first, then letter order), so the order does not depend on input order. Keys and
 similarities are computed in parallel from 8 and 16 sequences; a worker's failed key is recomputed serially.
+
+Since b643c85 the reads are ranked once by content (`_ranks`: each read's place in `_before`'s order, found by
+binary insertion, identical reads sharing a place), and every tie compares two ranks. Before, each tie compared two
+reads letter by letter, and reads of one locus share long beginnings. The order is the same (gate);
+`tests/test_order_clusters.mojo` `test_ranks_are_the_content_order` checks `ranks[i] < ranks[j]` against `_before`.
 
 Invariant: the result is a permutation, shuffling the input gives the same sequences in the same order, and an
 identical pair goes first (`test_guide_order_is_a_permutation_independent_of_input_order`; parallel against serial
@@ -239,13 +269,11 @@ scans the environment). Those numbers are from `docs/design/pins_reference.md`'s
 2. The `EXTENSION` docstring says "as far as it pays". The empty extension is not offered and the best can be below
    0, as in abPOA `-m 2`, so the behaviour is right and the docstring is loose.
    `test_extension_takes_abpoas_best_cell_not_the_empty_extension` (TTTT on AAAA scores -4).
-3. `reverse_complement` turns U into A, although U is no base elsewhere. Only reads holding U under `strand` meet
-   it. No test in the tree.
 
 ## Fixed since the review
 
 Items 1–3 and 5–6 have a regression test in `tests/test_kernel_graph_bugs.mojo` that failed on c7b17d8. Items 1–4
-are in 24ec422.
+are in 24ec422. Items 7–9 are the second review's (2026-12-06); each test failed at e7a04f3.
 
 1. `heaviest_path_into` kept `score` and `next` from an earlier call for nodes outside a partial `order`, and walked
    off on them (latent: every caller passes a full order). Both are now reset on every call.
@@ -269,3 +297,16 @@ are in 24ec422.
    and every consensus unchanged; 527 of `golden.py`'s MSAs (`-r 1`) moved, each the same rows with the same columns
    in another order. `test_from_msa_then_msa_keeps_an_all_gap_column_in_place`,
    `test_from_msa_then_msa_keeps_unlinked_columns_in_place`.
+7. a6a25f2. `reverse_complement` turned U (either case) into A, though U is no base anywhere else; only reads holding
+   U under `strand` met it. It leaves U as it is. `tests/test_alphabet.mojo`
+   `test_reverse_complement_keeps_u_unconverted`.
+8. 6e5f261. `guide_order` with one or two reads returned before k and w were checked, so k = 0 or w = 0 passed
+   silently there. Both are checked first. `tests/test_order_clusters.mojo`
+   `test_guide_order_validates_k_and_w_on_small_inputs`.
+9. 7ae6684. In `PREFIX` the start row was no end unless there were no nodes: an empty read against a graph was
+   charged one node's deletion, and a read between two nodes joined by an edge scored below 0 where leaving every
+   letter free scores 0. The start row is an end now (see "Scoring and modes"), and the oracle `_oracle_between`
+   was given the same rule in the same commit, since it had the same gap. The gate moved no golden output and no
+   captured region. `test_prefix_empty_query_and_direct_edge`; the commit also added
+   `test_prefix_rebased_16bit_matches_32bit_under_high_match_score` (rebased 16-bit rows against 32-bit rows in
+   `PREFIX` at a match score of 110).

@@ -1,10 +1,23 @@
 # Building the POA from reads
 
-This page covers `plegma/poa.mojo`, `plegma/anchored.mojo`, `plegma/join.mojo`, `plegma/placement.mojo` and
-`plegma/consensus.mojo` as they stand at 88a8c4a (polishing is a black box here; see `polish.md`). For each stage it
-gives what the stage does, the invariant it must keep, and the test that checks it. Tests named `verify:` are in
-`tests/test_verify_poa.mojo`, and tests named `bugs:` are in `tests/test_poa_bugs.mojo`, the regression tests for
-the defects the stage review found (each failed before its fix).
+This page covers the POA driver (`plegma/poa.mojo`, `poa_types.mojo`, `poa_batch.mojo`, `poa_sides.mojo`),
+`plegma/anchored.mojo`, `plegma/join.mojo`, `plegma/placement.mojo` and `plegma/consensus.mojo` as they stand at
+be10f2a (polishing is a black box here; see `polish.md`). For each stage it gives what the stage does, the invariant
+it must keep, and the test that checks it. Tests named `verify:` are in `tests/test_verify_poa.mojo`, tests named
+`bugs:` are in `tests/test_poa_bugs.mojo`, the regression tests for the defects the reviews found (each failed
+before its fix), and tests named `cover:` are in `tests/test_cover_poa_polish.mojo` (f015751: blocks no check ran,
+each reached and checked).
+
+The driver was one file (1,143 lines at 956d444). Since 1e2c4ac and 9295c99 it is four, importing one way only:
+
+| File | Holds |
+|---|---|
+| `poa_types.mojo` | `PoaOptions`, `Poa`, `PoaScratch` (`_align_tracked`), `_between_into`, `_past_anchor`, `_ordered` |
+| `poa_batch.mojo` | `_add_spanning`, `_add_anchored`, `_add_strays`, `_twin`, `_maybe_prefetch`, the snapshot batch |
+| `poa_sides.mojo` | `_one_side`, `_side_consensus`, `_two_sides`, `_without_spanning` |
+| `poa.mojo` | `poa`, `poa_with_scratch`, `_with_spanning` |
+
+`poa.mojo` still exports the names callers import from it (`PoaOptions`, `Poa`, `PoaScratch`, the order constants).
 
 A read is anchored in one of four ways:
 
@@ -25,7 +38,11 @@ scratch and one-sided buffers) and a karan `Aligner`.
 
 - It checks its arguments first (a2670f7). It runs `PoaOptions.check()`, raises when `len(anchors) != len(seqs)`,
   and raises on any anchor other than `BOTH`, `LEFT` or `RIGHT`.
+- A starting MSA whose rows hold no letter raises (40ccaec; bugs:
+  `test_a_starting_msa_without_a_letter_is_refused`).
 - With no reads and no starting rows, it returns an empty `Poa`.
+- After `ends_checked` it takes one of two assemblies (1e2c4ac): `_with_spanning` when some read spans or `start`
+  has rows (stages 2–4), else `_without_spanning` (stage 5).
 - `poa` mutates its inputs. Under `strand`, a read it turns has its `seqs` entry replaced by the reverse complement,
   and its `names` entry gets `_reverse_complement` appended.
 - `options.seeded` takes effect only in `GLOBAL`, `PREFIX` and `SUFFIX`. `LOCAL` and `EXTENSION` reads are always
@@ -48,7 +65,10 @@ scratch and one-sided buffers) and a karan `Aligner`.
   no spanning read with sides that overlap, or stay apart; left only; right only; few reads), random and tandem
   truths, pinned and unpinned, and batch sizes 1 and 8.
 - Invalid arguments raise. bugs: `test_poa_rejects_options_check_rejects`, `test_poa_rejects_more_anchors_than_reads`,
-  `test_poa_does_not_build_an_inside_read_as_spanning`, `test_poa_with_fewer_anchors_than_reads_raises`.
+  `test_poa_does_not_build_an_inside_read_as_spanning`, `test_poa_with_fewer_anchors_than_reads_raises`. cover:
+  `test_poa_options_name_the_value_they_refuse`.
+- Tracing changes nothing `poa` makes. cover: `test_tracing_changes_nothing_poa_makes`. A starting row of gaps
+  changes nothing either: `test_a_starting_row_of_gaps_changes_nothing`.
 
 ## Stage 1: checking the ends (`ends_checked`, anchored.mojo)
 
@@ -70,7 +90,7 @@ A read whose worker raised is checked again serially on the caller's aligner.
   neither, at 1 and 4 threads.
 - `tests/test_anchored_join.mojo`: `test_ends_checked_and_find_foreign_parallel_matches_serial`.
 
-## Stage 2: spanning reads (`_add_spanning`, `_ordered`, `_twin`)
+## Stage 2: spanning reads (`_add_spanning`, `_twin` in poa_batch.mojo; `_ordered` in poa_types.mojo)
 
 The spanning reads are ordered by `_ordered`:
 
@@ -157,10 +177,10 @@ rows and the spanning paths.
 - Unpinned: the topology is restricted to the allowed nodes (`Topology.compute_allowed`).
 - A read identical to one already added in this call is a twin.
 
-The non-foreign reads go in first. The consensus is then read with `heaviest_path_spanning` (bounded: never past
-where the spanning paths end). The foreign reads go in after that, and the strays are added last (`_add_strays`, in
-`options.mode`, unanchored). With `batch_size > 1`, `_add_anchored` runs snapshot batches from its first read (no
-warmup), with twins taken out and no strand check.
+`_with_spanning` (poa.mojo) orders this: the non-foreign reads go in first. The consensus is then read with
+`heaviest_path_spanning` (bounded: never past where the spanning paths end). The foreign reads go in after that, and
+the strays are added last (`_add_strays`, in `options.mode`, unanchored). With `batch_size > 1`, `_add_anchored`
+runs snapshot batches from its first read (no warmup), with twins taken out and no strand check.
 
 **Invariant.**
 
@@ -173,19 +193,21 @@ warmup), with twins taken out and no strand check.
 
 ## Stage 5: no spanning read (`_one_side`, `read_reach`, `trim_consensus`, `join_sides`)
 
-Each side is assembled alone by `_one_side`: the longest read first (`_longest_first`), the rest in `PREFIX` or
-`SUFFIX` mode against the whole side graph. There is no twin shortcut here, strict or batched. With
-`batch_size > 1`, the first 4 reads go in one by one and the rest in snapshot batches.
+`_without_spanning` (poa_sides.mojo) runs this stage. Each side is assembled alone by `_one_side`: the longest read
+first (`_longest_first`), the rest in `PREFIX` or `SUFFIX` mode against the whole side graph. There is no twin
+shortcut here, strict or batched. With `batch_size > 1`, the first 4 reads go in one by one and the rest in snapshot
+batches. `_side_consensus` gives a side's consensus and its reads' reach (written once since 1e2c4ac, for six
+copies before):
 
 - The left consensus is `heaviest_path(order, paths, ANCHOR_SPREAD)`: forward, its start voted over
   `ANCHOR_SPREAD` (16) nodes (`graph.mojo`'s module function `_spread_vote`: the run of 16 nodes holding the most
   read starts wins, and the walk starts at its median start).
 - The right consensus is `heaviest_path_backward(order, paths, ANCHOR_SPREAD)`: the mirror image, its end voted the
   same way.
-- When both sides exist and `threads > 1`, the two sides are built in a 2-worker `spread` (the closure
+- When both sides exist and `threads > 1`, `_two_sides` builds them in a 2-worker `spread` (the closure
   `build_side`). Each worker makes its own `PoaScratch`. The threads are split in proportion to the letters on each
   side, so each side's own `spread`s nest inside. A side whose worker raised is built again serially on the caller's
-  scratch with all the threads.
+  scratch with all the threads (cover: `test_a_right_side_that_cannot_be_aligned_raises_from_its_worker`).
 
 `read_reach(graph, consensus, paths, from_left)` gives, for each path, `k + 1` (from the left) or `len - k` (from the
 right), where `k` is the furthest consensus position whose column holds a node of that path.
@@ -194,7 +216,8 @@ right), where `k` is the furthest consensus position whose column holds a node o
 when `least <= 0` or there are no reaches. `least` is `options.min_cover` (`-c`, 5).
 
 `join_sides(aligner, left, right, left_reach, right_reach, threads)` collects candidate placements of right over
-left's end:
+left's end. Since 9295c99 each step is a function: `_pin_candidates`, `_end_overlap_candidates`, `_eval_candidates`,
+`_best`, then `_tandem_candidates` and `_copy_join` inside a tandem array, else `_pick_unambiguous`.
 
 - minimap2 pins (`pins.pins`) on 19-mers unique in both sides (`pinned.unique_pins`), kept when the overlap they
   imply reaches left's end and spans at least `JOIN_LEAST` (200) letters. Pins whose diagonals lie within
@@ -203,20 +226,21 @@ left's end:
 - karan overlaps of left's last and right's first `JOIN_ENDS` (2000) letters (ends free, a match earning 1, an edit
   costing `JOIN_EDIT` (19), then `JOIN_EDIT_STRICT` (100)), kept when they reach left's end over 200 letters or more.
 
-Each candidate is aligned out from its meeting point (`_placing`: karan `SUFFIX` back, `PREFIX` on, unit costs).
-Candidates run in parallel (`_eval_candidates`); one whose alignment raises is dropped. `_best` keeps the lowest
+Each candidate is aligned out from its meeting point (`_placing`: karan `SUFFIX` back, `PREFIX` on, unit costs; its
+CIGAR is walked once by `_walk_and_tally`). Candidates run in parallel (`_eval_candidates`); one whose alignment
+raises is dropped. `_best` keeps the lowest
 edit rate among placements of at least 200 letters and at least `JOIN_IDENTITY` (75%) identity, the longer overlap
 on ties.
 
 - **Inside a tandem array.** When left from the best placement's diagonal on is a tandem array (`repeat_period > 0`:
   8-mers recurring at one distance, up to 500, for 30% of them; since a0bae53 the period is the distance inside the
-  winning ±max(1, p // 20) window where most 8-mers recur, the unit's length), candidates are made by moving the meeting
-  point by whole copies (`_same_phase`), up to `JOIN_SHIFTS` (64) each way. `_copy_join` joins at the best of these only
-  when every other copy number, on the left letters both align, has more than `JOIN_MARGIN` (1.5) × its edits a letter
-  plus `JOIN_MARGIN_FLOOR` (0.002). Hypotheses within half a period of the chosen diagonal, or under 200 letters, are
-  not compared.
-- **Otherwise.** The join is declined when a placement that lands right's letters elsewhere (more than 16 letters
-  from where the chosen one lands them) is as good within the same margin.
+  winning ±max(1, p // 20) window where most 8-mers recur, the unit's length), candidates are made by moving the
+  meeting point by whole copies (`_tandem_candidates`, `_same_phase`), up to `JOIN_SHIFTS` (64) each way. `_copy_join`
+  joins at the best of these only when every other copy number, on the left letters both align, has more than
+  `JOIN_MARGIN` (1.5) × its edits a letter plus `JOIN_MARGIN_FLOOR` (0.002). Hypotheses within half a period of the
+  chosen diagonal, or under 200 letters, are not compared.
+- **Otherwise** (`_pick_unambiguous`). The join is declined when a placement that lands right's letters elsewhere
+  (more than 16 letters from where the chosen one lands them) is as good within the same margin.
 - **When it declines.** It returns empty, and the two parts are reported unjoined.
 
 After a join, the graph is rebuilt on the joined sequence (`plegma_backbone`, path 0), and every read is added
@@ -236,6 +260,9 @@ longest right read starts a second path and the other right reads are added `SUF
   - verify: `test_join_sides_never_joins_at_a_wrong_copy` is a fuzz over units 2–200 at 0–5% divergence (84 trials);
     every join it makes is to the truth.
   - `tests/test_anchored_join.mojo`: serial and parallel `join_sides` agree, with and without copy shifts.
+  - `tests/test_cover_pins_reference.mojo`: `test_join_sides_between_two_placements_and_past_a_refused_one` (two
+    placements as good as each other are not joined; a candidate that cannot be aligned is dropped and the other
+    joins).
 - `read_reach` matches brute force and equals the read lengths for exact reads.
   - verify: `test_read_reach_of_exact_reads_is_their_length` and
     `test_read_reach_matches_brute_force_on_noisy_graphs`.
@@ -271,8 +298,8 @@ model, and the mode is `GLOBAL`.
   polished against every read as `BOTH`.
 
 `consensus_batch` runs independent loci in parallel, longest first. It gives each worker `threads // workers` threads
-and one `ConsensusScratch`. A locus whose worker raised is run again serially. Its docstring claims results bit-exact
-with single calls; that holds because results do not depend on the thread count.
+and one `ConsensusScratch`. A locus whose worker raised is run again serially (`_run_locus`, which both call). Its
+docstring claims results bit-exact with single calls; that holds because results do not depend on the thread count.
 
 **Invariant.**
 
@@ -281,6 +308,8 @@ with single calls; that holds because results do not depend on the thread count.
 - `INSIDE` reads do not change the consensus.
   - verify: `test_consensus_drops_inside_reads_before_the_poa`.
 - Batch and single calls agree: `tests/test_parallel_scratch.mojo` `test_multi_locus_batch_apis_bit_exact`.
+- cover: `test_consensus_keeps_each_reads_strand_through_inside_reads_and_turned_reads`,
+  `test_consensus_batch_checks_its_lists_and_raises_a_locus_error`.
 
 ## Placement (placement.mojo)
 
@@ -304,6 +333,7 @@ letters differ), its `cost` equals the CIGAR's cost under the doubled scoring, a
 cluster is the cheapest and `margin` the second cheapest minus it.
 
 - verify: `test_placement_cost_cigar_and_margin`, spanning and `INSIDE` reads, two-piece and affine scoring.
+- cover: `test_oriented_turns_spanning_reads_to_the_longest_ones_strand`.
 
 ## Known limitations (open)
 
@@ -324,6 +354,7 @@ Their regression tests are in `tests/test_poa_bugs.mojo`; each failed on c7b17d8
 | a2670f7 | An `INSIDE` read was built as a spanning read | `test_poa_does_not_build_an_inside_read_as_spanning` |
 | 876ff1c | One-sided reads tied on length went in input order (2) | (3) |
 | a0bae53 | `repeat_period` gave a period in its window, not the unit (4) | `test_repeat_period_is_the_unit_length` |
+| 40ccaec | A starting MSA whose rows hold no letter gave an empty consensus (5) | (6) |
 
 1. `test_poa_with_fewer_anchors_than_reads_raises`.
 2. With no spanning read, the stage review found one case in 60 rotated read sets: swapping two 801-letter left
@@ -335,6 +366,11 @@ Their regression tests are in `tests/test_poa_bugs.mojo`; each failed on c7b17d8
 4. It returned the first p whose ±max(1, p // 20) window held the most recurrences: p − 1 for units under 40 (2 for a
    unit of 3), 96 for 100, 239 for 250. No wrong join from it was seen. It now returns the distance inside that window
    where most 8-mers recur. Gate identical.
+5. The second review's (2026-12-06; the test failed at e7a04f3). `from_msa` of rows of gaps alone makes columns and
+   paths but no node; `poa` took the branch for a graph with paths, every node a read aligned to was dropped, and
+   three left and three right exact reads of one 200-letter sequence gave an empty consensus over 404 columns. It
+   raises now. Gate identical.
+6. `test_a_starting_msa_without_a_letter_is_refused`.
 
 The snapshot batch lost its serial and retry copies in 7e99e1e: a failed read's error is kept and raised after its
 batch (`test_a_failing_read_raises_after_its_batch`).

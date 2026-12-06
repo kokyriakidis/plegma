@@ -2,8 +2,16 @@
 
 `polish` and `polish_with_scratch` (`plegma/polish.mojo`) take a consensus, the sequences, the `members` to polish
 against, and optional per-sequence `anchors` and `strands`. They run up to three stages: edit distance, pair-HMM
-likelihood, and homopolymer run lengths. This file describes each stage as the code is now (88a8c4a), the invariant
+likelihood, and homopolymer run lengths. This file describes each stage as the code is now (be10f2a), the invariant
 it must keep, and the test that checks it.
+
+`polish_with_scratch` was one function of 450 lines and `_likely` one of 468. Since 5b6f23b, f897e9a, 533f364 and
+c1caa14 each is its stages by name, with the same outputs (gate): the checks (`_check`), the grouping (`_groups`),
+the outliers left out (`_without_outliers`), the edit rounds (`_edit_rounds`), the ties (`_lengthen_ties`), the
+likelihood rounds (`_likely`) and the runs (`_runs`). A round of either kind finds its active segments
+(`bands._active_segments`), scores their edits by task or by segment (`_edits_by_task`, `_edits_by_segment`;
+`_likely_edits_by_task`, `_likely_edits_by_segment`) and applies them (`bands._SegmentEdits`, `_applied`,
+`_mark_dirty`).
 
 Test files:
 
@@ -11,20 +19,23 @@ Test files:
 - `tests/test_polish.mojo`, `tests/test_bands_runs.mojo`, `tests/test_homopolymer.mojo`,
   `tests/test_parallel_scratch.mojo`: unit tests.
 - `tests/test_polish_bugs.mojo`: one regression test per defect the review found. Each failed before its fix.
+- `tests/test_cover_poa_polish.mojo` (f015751): blocks no check ran, each reached and checked (named `cover:`).
 
-## Setup (`polish_with_scratch`, `run_lengths._groups`, `bands._Paths`)
+## Setup (`polish_with_scratch`, `_check`, `run_lengths._groups`, `bands._Paths`)
 
-- Arguments are checked first. A non-empty `anchors` or `strands` must have one entry per sequence, and every
-  member must index a sequence; otherwise it raises. Anchor and strand values are not checked: an anchor other than
-  `LEFT`, `RIGHT` or `INSIDE` is aligned `GLOBAL`, and a strand other than 0 or 1 counts as unknown.
-- With no members, the consensus comes back unchanged.
-- `_groups` merges members that have the same letters and the same anchor.
+- Arguments are checked first (`_check`). A non-empty `anchors` or `strands` must have one entry per sequence, and
+  every member must index a sequence; otherwise it raises. Anchor and strand values are not checked: an anchor other
+  than `LEFT`, `RIGHT` or `INSIDE` is aligned `GLOBAL`, and a strand other than 0 or 1 counts as unknown.
+- With no members, or no rounds of either kind and no model, the consensus comes back unchanged.
+- `_groups` merges members that have the same letters and the same anchor. Since c1caa14 it finds a member's group
+  by a hash of its anchor and letters (`_hash_member_seq`, FNV-1a), comparing letters only within a bucket.
   - `unique` holds the first member of each group and `weight` the group's size.
   - `same_as` maps every sequence to the first member of its group, so alignments are shared.
-- `_Paths.fill` aligns each distinct member to the consensus with karan at unit costs (`Ties.LEFT`). The missing
-  alignments are found in parallel, longest read first, when at least two are missing and more than one worker is
-  available; a worker's failure is aligned again on the caller's aligner. `_Realigned` keeps the alignments while the
-  consensus is the same.
+- `_Paths.fill` aligns each distinct member to the consensus with karan at unit costs (`Ties.LEFT`), in two steps
+  since f897e9a. `_align_missing` finds the alignments `_Realigned` does not hold, in parallel, longest read first,
+  when at least two are missing and more than one worker is available; a worker's failure is aligned again on the
+  caller's aligner. `_unpack` walks each alignment into the tables below. `_Realigned` keeps the alignments while
+  the consensus is the same.
 - How each anchor is aligned (`bands._align_one`):
   - `BOTH` (and any other value) is aligned `GLOBAL`.
   - `LEFT` is aligned `PREFIX`, and `RIGHT` `SUFFIX`. Where the read running past the consensus's other end could
@@ -34,16 +45,20 @@ Test files:
   enters and leaves it. The same pass fills `discord` (insertions, deletions and substitutions per boundary), `cover`
   (how many reads span the boundary), `span_start` and `span_end`, and the summed counts `total` (the cost),
   `spanned`, `matched`, `substituted`, `inserted`, `deleted` and `copying`. The unpacking runs on one worker below 8
-  distinct reads or 128 consensus letters.
-- Outliers: a distinct read whose cost exceeds `OUTLIER` (0.3) times the longer of its two aligned spans takes no
-  part in any stage, unless every read is an outlier.
+  distinct reads or 128 consensus letters. One worker tallies straight into `discord` and `cover`; several each
+  tally into a block of their own, summed after (702fff1: before, one worker also filled a block that was then
+  added to zeros; outputs identical).
+- Outliers (`_without_outliers`): a distinct read whose cost exceeds `OUTLIER` (0.3) times the longer of its two
+  aligned spans takes no part in any stage, unless every read is an outlier.
 
 Tests: `test_bands_runs.mojo::test_paths_fill_weights_anchors_and_parallel`; the argument checks and `INSIDE` in
-`test_polish_bugs.mojo` (below).
+`test_polish_bugs.mojo` (below); cover: `test_polish_checks_strands_and_returns_a_consensus_no_read_polishes`,
+`test_a_byte_karan_refuses_raises_from_every_thread_count` (a worker's failed alignment raises as one thread's
+does) and `test_tracing_changes_nothing_polish_makes`.
 
 ## Stage 1: edit distance (`polish.mojo`, `bands.mojo`)
 
-Each of up to `rounds` rounds works as follows.
+Each of up to `rounds` rounds (`_edit_rounds`) works as follows.
 
 1. `paths.fill`. If the summed distance is not below the previous round's, the round's edits are undone. The first
    time this happens, later rounds take one edit per segment. The second time, the stage stops.
@@ -52,8 +67,8 @@ Each of up to `rounds` rounds works as follows.
 3. `RepeatMask(consensus, REPEAT_K = 12, REPEAT_DISTANCE = 500)` masks every 12-mer that recurs within 500 letters.
    `_segments` cuts the consensus into segments of at least `SEGMENT` (64) letters. Each boundary lies outside the
    masked k-mers, at the least discord (summed over ±4 letters) among the next 32 such positions.
-4. A segment is active when it holds a site and a dirty position. At first every position is dirty; after a round,
-   only positions within `2 * SEGMENT` of an edit are.
+4. A segment is active when it holds a site and a dirty position (`bands._active_segments`). At first every
+   position is dirty; after a round, only positions within `2 * SEGMENT` of an edit are (`_mark_dirty`).
 5. `_score_edit_read`, per active segment and per distinct read:
    - It fills banded forward and backward unit-cost matrices, `BAND` (24) read letters either side of the read's
      path, with the read pinned at its offsets at the segment's two ends.
@@ -68,18 +83,19 @@ Each of up to `rounds` rounds works as follows.
 6. `_pick_segment_edits` keeps the positive gains, highest first, ties to the lower index. The edits it keeps are at
    least `APART` (64) letters apart. It keeps a single edit in a segment holding a masked k-mer, and in every segment
    once a round has been undone.
-7. All the chosen edits are applied at once.
+7. All the chosen edits are applied at once (`_SegmentEdits`, `_applied`).
 8. After the last round, the consensus is realigned and kept only if it beat the previous one.
 
 ### Threads
 
 There are two paths. Neither has a serial copy: `spread` runs one worker on the caller's thread.
 
-- **Flattened**, when `threads > 1`, `1 <= active < 2 * threads` and `active * distinct reads >= 4`: the
-  (segment, read) pairs are the tasks, longest segment first. Each worker sums its gains in its own Int32 buffers,
-  and the buffers are added after. Integer sums are exact in any order.
-- **Per segment** otherwise: each segment is one task, longest first, over `thread_count(threads, active)`
-  workers.
+- **Flattened** (`_edits_by_task`), when `threads > 1`, `1 <= active < 2 * threads` and
+  `active * distinct reads >= 4` (`bands._use_flat_tasks`): the (segment, read) pairs are the tasks, longest segment
+  first. Each worker sums its gains in its own Int32 buffers, and the buffers are added after. Integer sums are
+  exact in any order.
+- **Per segment** (`_edits_by_segment`) otherwise: each segment is one task, longest first, over
+  `thread_count(threads, active)` workers.
 
 ### Invariants and tests
 
@@ -95,7 +111,9 @@ There are two paths. Neither has a serial copy: `spread` runs one worker on the 
   `test_edit_stage_never_raises_the_summed_distance`, and
   `test_polish.mojo::test_polish_never_raises_the_summed_distance`.
   The round-level undo is the safety net. The review saw a mutation that makes free starts score everywhere break
-  the lower bound but not this test.
+  the lower bound but not this test. cover: `test_a_round_that_does_not_lower_the_distance_is_taken_back` builds
+  the case (two unit deletions in one segment that each lower the distance and together do not) and checks the
+  round is undone, against karan's summed distance and a brute-force search.
 
 ### `_lengthen_ties` (`run_lengths.mojo`, only when `rounds > 0`)
 
@@ -126,7 +144,8 @@ Each of up to `likely_rounds` rounds, over the voters (the members that are not 
      `(1 - pd) ps / 3`.
    - The read starts at the consensus's start and ends at its end; there are no free ends.
 4. Find the sites and segments as in stage 1. A segment is active when it holds a site and a dirty position and no
-   voter covers only part of it. A segment some read covers only part of is left to stage 1.
+   voter covers only part of it (`_active_segments` with `skip_partial`). A segment some read covers only part of
+   is left to stage 1.
 5. `_score_likely_read`, per segment and per distinct read:
    - It fills scaled forward and backward matrices in the same bands, with the read pinned at the segment's ends.
    - Each column is divided by its maximum, and the log of that maximum is kept.
@@ -137,9 +156,9 @@ Each of up to `likely_rounds` rounds, over the voters (the members that are not 
 7. The stage stops when no edit is taken, or when the new consensus equals the one two rounds back. It never undoes
    a round.
 
-Threads: the same two paths as stage 1, with the same conditions. Each distinct read's gains are scored once, into
-its own slot, and then summed over the members in member order, so the Float64 sums do not depend on the thread
-count.
+Threads: the same two paths as stage 1, with the same conditions (`_likely_edits_by_task`,
+`_likely_edits_by_segment`). Each distinct read's gains are scored once, into its own slot, and then summed over the
+members in member order, so the Float64 sums do not depend on the thread count.
 
 ### Invariants and tests
 
@@ -175,8 +194,12 @@ count.
 
 `parse` reads shasta2's csv:
 
-- One header line, then one line per (base, strand, left, right, n, m). Each number is parsed whole and read with
-  `atof`, so values are correctly rounded.
+- One header line, then one line per (base, strand, left, right, n, m). The fields are read in place, byte by
+  byte (`_Fields`). A number of at most 15 digits without an exponent, which is every number of shasta2's models,
+  is its digits as an integer over a power of ten: both are exact doubles, so the quotient is the correctly rounded
+  value, the one `atof` gives. Any other number goes to `atof` (0882faa; before, every number went to `atof`). A
+  one-file `plegma poa -H` with shasta2's 7.3 MB ONT model went from 635M to 381M instructions (0882faa's
+  measurement), and the gate is identical.
 - n and m past `MAX_RUN` (200 since 88a8c4a; shasta2's models stop at 50–60) are refused. The table is flat, of
   size `4 * 2 * 25 * n_count * m_count`.
 - Every row must be whole, every flank row must have its `*` row, and every base and strand must have `*` rows.
@@ -202,8 +225,13 @@ Invariants and tests:
   strands. The inputs are chosen so the valley rule cannot fire, and near ties are skipped:
   `test_most_likely_matches_a_brute_force_over_the_csv`. The valley rule:
   `test_homopolymer.mojo::test_most_likely_avoids_bimodal_valley`.
-- **Parsing.** Malformed lines raise for their reason (`test_homopolymer.mojo::test_malformed_model_lines_raise`), and
-  values are correctly rounded (`test_polish_bugs.mojo::test_b5_model_values_are_correctly_rounded`).
+- **Parsing.** Malformed lines raise for their reason (`test_homopolymer.mojo::test_malformed_model_lines_raise`;
+  cover: `test_model_refuses_malformed_text`, `test_model_reads_windows_line_ends_and_blank_lines`), and values are
+  correctly rounded (`test_polish_bugs.mojo::test_b5_model_values_are_correctly_rounded`). Both ways of reading a
+  number give `atof`'s value bit for bit, signs and zeros too:
+  `test_polish_bugs.mojo::test_decimal_is_atof_on_both_paths`.
+- **Outside the model.** cover: `test_model_outside_its_rows_is_impossible` and
+  `test_an_unknown_strand_halves_probabilities_too_small_for_a_double`.
 
 ## Helpers
 
@@ -248,8 +276,9 @@ Each test is in `tests/test_polish_bugs.mojo` and failed before its fix.
   Such a read gives no vote in that segment now. Test:
   `test_b4_a_long_insertion_at_the_start_underflows_the_likelihood`.
 - **B5** (7c9d5d1). `_Fields.decimal` added 0.1^k digit by digit: `-31.6376` read as
-  -31.637600000000003, and 29,896 of the HiFi model's 76,092 values were off by up to 3 ulp. Each number is now
-  read with `atof`. Test: `test_b5_model_values_are_correctly_rounded`.
+  -31.637600000000003, and 29,896 of the HiFi model's 76,092 values were off by up to 3 ulp. Each number was then
+  read with `atof`; since 0882faa it is read in place to the same value (`HomopolymerModel`, above). Test:
+  `test_b5_model_values_are_correctly_rounded`.
 - **B6** (88a8c4a). The table is dense in n and m, and `MAX_RUN` was 1000: a csv of the header and one line such as
   `A,0,*,*,1000,1000,1,1,-1` allocated the whole table before the whole-row check refused the file. The review
   measured a 1.58 GB peak for an 86-byte file of that kind, and 3.95 GB for a valid 231 KB model with n = 1000
@@ -257,4 +286,6 @@ Each test is in `tests/test_polish_bugs.mojo` and failed before its fix.
   `test_b6_one_model_line_stays_small`.
 
 The refactor 8a4eb9d removed the serial copies of the polish, likelihood and `_Paths.fill` segment loops. Each
-worker body now exists once, and with one thread `spread` runs it on the caller's thread.
+worker body now exists once, and with one thread `spread` runs it on the caller's thread. The second round
+(5b6f23b, f897e9a, 533f364, c1caa14) split the two long functions by stage and moved what both kinds of round share
+into `bands.mojo`; no output moved.
