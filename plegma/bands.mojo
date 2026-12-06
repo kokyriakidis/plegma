@@ -252,15 +252,20 @@ struct _Paths(Movable):
         var stride = self.stride
         if n_uniq < 8 or length < 128:
             unpack_workers = 1  # too little to spread; one worker runs on the caller's thread
-        var w_discord = List[Int32](length=unpack_workers * stride, fill=0)
-        var w_cover = List[Int32](length=unpack_workers * stride, fill=0)
+        # One worker tallies straight into `discord` and `cover`; several each into a block of its own, summed after.
+        var blocks = unpack_workers if unpack_workers > 1 else 0
+        var w_discord = List[Int32](length=blocks * stride, fill=0)
+        var w_cover = List[Int32](length=blocks * stride, fill=0)
         var w_stats = List[Int](length=unpack_workers * 7, fill=0)
         var enter_p = self.enter.unsafe_ptr()
         var leave_p = self.leave.unsafe_ptr()
         var ss_p = self.span_start.unsafe_ptr()
         var se_p = self.span_end.unsafe_ptr()
-        var wd_p = w_discord.unsafe_ptr()
-        var wc_p = w_cover.unsafe_ptr()
+        var wd_p = self.discord.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var wc_p = self.cover.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        if blocks > 0:
+            wd_p = w_discord.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            wc_p = w_cover.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var ws_p = w_stats.unsafe_ptr()
         var taken = Atomic[Int64](0)
 
@@ -368,9 +373,10 @@ struct _Paths(Movable):
         spread(unpack_worker, unpack_workers, unpack_workers)
         for slot in range(unpack_workers):
             var dbase = slot * stride
-            for b in range(stride):
-                self.discord[b] += w_discord[dbase + b]
-                self.cover[b] += w_cover[dbase + b]
+            if blocks > 0:
+                for b in range(stride):
+                    self.discord[b] += w_discord[dbase + b]
+                    self.cover[b] += w_cover[dbase + b]
             var sb = slot * 7
             self.total += w_stats[sb]
             self.spanned += w_stats[sb + 1]
