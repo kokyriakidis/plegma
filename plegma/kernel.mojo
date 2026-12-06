@@ -16,7 +16,7 @@ from std.sys import simd_width_of, size_of
 from .alphabet import encode_base
 from .graph import Graph
 from .kernel_simd import (
-    _beats,
+    _End,
     _drop,
     _fill,
     _first_equal,
@@ -191,6 +191,123 @@ def align_to_graph(
     return align_between(graph, topology, topology.order, SOURCE, SINK, query, scoring, row_of, mode, band_b, band_f)
 
 
+struct _RowScan[dt: DType, V: Int]:
+    """A row's cells finished a vector at a time, left to right (`step`): the insertions along the row, the move
+    each cell takes, and the row's best cell and, for an alignment that may stop early, its reach."""
+
+    comptime S = Scalar[Self.dt]
+    comptime Vec = SIMD[Self.dt, Self.V]
+    comptime NEG = _neg[Self.dt]()
+
+    var e1: Self.S
+    var e2: Self.S
+    var gap1: Self.S
+    var gap2: Self.S
+    var opened1: Self.S
+    """A gap's opening alone (`gap1` less its first letter's extension)."""
+    var opened2: Self.S
+    var per_letter: Self.S
+    var convex: Bool
+    var local: Bool
+    var stopping: Bool
+    var ends: Self.Vec
+    """The row's cell count: the last vector's lanes past it do not count."""
+    var cell: Self.Vec
+    """Each lane's cell, and that times each extension and the match score."""
+    var e_index1: Self.Vec
+    var e_index2: Self.Vec
+    var letters_on: Self.Vec
+    var carry1: Self.Vec
+    """The insertion scans' running maxima, carried from one vector into the next."""
+    var carry2: Self.Vec
+    var best: Self.Vec
+    """Per lane, the best score of the row's cells."""
+    var reach: Self.Vec
+    """Per lane, the best of its reached cells' scores less a match for every letter up to them (`stopping`)."""
+
+    def __init__(out self, scoring: Scoring, local: Bool, stopping: Bool):
+        self.e1 = Self.S(Int(scoring.extend1))
+        self.e2 = Self.S(Int(scoring.extend2))
+        self.gap1 = Self.S(Int(scoring.open1 + scoring.extend1))
+        self.gap2 = Self.S(Int(scoring.open2 + scoring.extend2))
+        self.opened1 = Self.S(Int(scoring.open1))
+        self.opened2 = Self.S(Int(scoring.open2))
+        self.per_letter = Self.S(Int(scoring.match_score))
+        self.convex = scoring.convex()
+        self.local = local
+        self.stopping = stopping
+        self.ends = Self.Vec(0)
+        self.cell = Self.Vec(0)
+        self.e_index1 = Self.Vec(0)
+        self.e_index2 = Self.Vec(0)
+        self.letters_on = Self.Vec(0)
+        self.carry1 = Self.Vec(Self.NEG)
+        self.carry2 = Self.Vec(Self.NEG)
+        self.best = Self.Vec(Self.NEG)
+        self.reach = Self.Vec(Self.NEG)
+
+    @inline(.always)
+    def begin(mut self, span: Int):
+        """Before a row of `span` cells."""
+        var lane = iota[Self.dt, Self.V]()
+        self.ends = Self.Vec(Self.S(span))
+        self.cell = lane
+        self.e_index1 = Self.Vec(self.e1) * lane
+        self.e_index2 = Self.Vec(self.e2) * lane
+        self.letters_on = Self.Vec(self.per_letter) * lane
+        self.carry1 = Self.Vec(Self.NEG)
+        self.carry2 = Self.Vec(Self.NEG)
+        self.best = Self.Vec(Self.NEG)
+        self.reach = Self.Vec(Self.NEG)
+
+    @inline(.always)
+    def step(mut self, here: Self.Vec, packed: Self.Vec, first: Bool) -> Tuple[Self.Vec, Self.Vec]:
+        """The row's next vector of cells: `here` their scores by the diagonal or a deletion, `packed` that move
+        and the deletions' flags; `first` for the row's first vector, whose first cell no insertion enters. Each
+        cell's score with the insertions along the row, and its traceback byte."""
+        comptime NEG = Self.NEG
+        var one = Self.Vec(1)
+        var nothing = Self.Vec(0)
+        var reach1 = max(_prefix_max(here + self.e_index1), self.carry1)
+        var inserted1 = _floor(reach1 - self.opened1 - self.e_index1)
+        if first:
+            inserted1 = self.cell.eq(0).select(Self.Vec(NEG), inserted1)
+        var extends1 = (inserted1 - self.e1).gt(here - self.gap1).select(one, nothing)
+        self.carry1 = _last(reach1)
+        var inserted2 = Self.Vec(NEG)
+        var extends2 = nothing
+        if self.convex:
+            var reach2 = max(_prefix_max(here + self.e_index2), self.carry2)
+            inserted2 = _floor(reach2 - self.opened2 - self.e_index2)
+            if first:
+                inserted2 = self.cell.eq(0).select(Self.Vec(NEG), inserted2)
+            extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
+            self.carry2 = _last(reach2)
+        var value = here
+        var source = packed & Self.Vec(Self.S(7))
+        var take1 = inserted1.gt(value) | (inserted1.eq(value) & source.eq(Self.Vec(Self.S(_DELETION2))))
+        value = take1.select(inserted1, value)
+        source = take1.select(Self.Vec(Self.S(_INSERTION1)), source)
+        var take2 = inserted2.gt(value)
+        value = take2.select(inserted2, value)
+        source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
+        if self.local:
+            var below = value.lt(Self.Vec(0))
+            value = below.select(Self.Vec(0), value)
+            source = below.select(Self.Vec(Self.S(_START)), source)
+        var byte = source | (packed & Self.Vec(Self.S(~7))) | (extends1 << 5) | (extends2 << 6)
+        var inside = self.cell.lt(self.ends)
+        self.best = max(self.best, inside.select(value, Self.Vec(NEG)))
+        if self.stopping:
+            var reachable = inside & value.gt(Self.Vec(NEG))
+            self.reach = max(self.reach, reachable.select(value - self.letters_on, Self.Vec(NEG)))
+        self.cell += Self.S(Self.V)
+        self.e_index1 += self.e1 * Self.S(Self.V)
+        self.e_index2 += self.e2 * Self.S(Self.V)
+        self.letters_on += self.per_letter * Self.S(Self.V)
+        return (value, byte)
+
+
 struct Workspace(Movable):
     """What an alignment needs beside the graph, kept from one alignment to the next so that a run of them
     allocates once: per-row bands and traceback offsets, the live score rows, the traceback itself."""
@@ -219,6 +336,8 @@ struct Workspace(Movable):
     """Per row (PREFIX), the most any cell after it can score through it (absolute)."""
     var shifted: List[UInt8]
     """A predecessor row's scores moved to this row's base, when the two differ."""
+    var live: Int
+    """The bytes the pool's rows hold (live score rows: H, then the two deletion states, each over its band)."""
 
     def __init__(out self):
         self.profile = List[UInt8]()
@@ -242,6 +361,7 @@ struct Workspace(Movable):
         self.base_of = List[Int]()
         self.reach_of = List[Int]()
         self.shifted = List[UInt8]()
+        self.live = 0
 
     def align(
         mut self,
@@ -366,78 +486,25 @@ struct Workspace(Movable):
         var local = mode == LOCAL
         var free_start = mode == SUFFIX
 
-        # The workspace's arrays, sized to this alignment; whatever an earlier one left is overwritten before use.
-        self.profile.resize(BYTES * (5 * width + V), 0)
+        self._reset[dt](n, query, scoring)
         var profile = self.profile.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var k = 0
-        while k + V <= 5 * width + V:
-            profile.unsafe_store(k, Vec(S(-Int(scoring.mismatch))))
-            k += V
-        while k < 5 * width + V:
-            profile[unsafe_offset=k] = S(-Int(scoring.mismatch))
-            k += 1
-        self.lo.resize(n + 1, 0)
-        self.hi.resize(n + 1, 0)
-        self.trace_at.resize(n + 1, 0)
-        self.choice_at.resize(n + 1, -1)
-        self.left_best.resize(n + 1, 0)
-        self.right_best.resize(n + 1, 0)
-        self.left_best[0] = 0
-        self.right_best[0] = 0
-        self.lo[0] = 0
-        self.slot_of.resize(n + 1, -1)
-        self.waiting.resize(n + 1, 0)
-        self.waiting[0] = 0
-        self.trace.clear()
-        self.choices.clear()
-        self.pred_rows.clear()
-        self.pred_at.resize(n + 2, 0)
-        self.free.clear()
-        for slot in reversed(range(len(self.pool))):
-            self.free.append(slot)
-
-        # The query self.profile: what letter j - 1 scores against A, C, G, T or N, at [code * width + j].
-        for j in range(1, width):
-            var code = Int(encode_base(query[j - 1]))
-            if code < 4:
-                profile[unsafe_offset=code * width + j] = S(Int(scoring.match_score))
 
         # Row 0 is the left end before every source; row r is node order[r - 1].
-        # Live score rows: H, then the two deletion states, each over the row's band.
-        var live_bytes = 0
-        for slot in range(len(self.pool)):
-            live_bytes += self.pool[slot].capacity()
         var peak = 0
 
         # Row 0, before every source: a read anchored at the graph's end alone may begin with any number of letters
         # the graph does not hold (free), so all of it there; a single row.
         self.hi[0] = min(m, w) if banded and not free_start else m
         var base_remaining = topology.remaining[right] + 1 if right >= 0 else 0
-        # Each row's predecessor rows, heaviest edge first; row 0, the left end, waits for those it feeds.
-        for r in range(1, n + 1):
-            self.pred_at[r] = len(self.pred_rows)
-            _heaviest_first(graph, nodes[r - 1], left, row_of, self.pred_rows, self.keys)
-            for k in range(self.pred_at[r], len(self.pred_rows)):
-                if self.pred_rows[k] == 0:
-                    self.waiting[0] += 1
-        self.pred_at[n + 1] = len(self.pred_rows)
+        self._link_rows(graph, nodes, left, row_of)
         # The left end may reach the right one directly, every letter inserted between them: keep its row.
         var direct = n == 0
         if left >= 0 and right >= 0:
             direct = direct or graph.edge(left, right) >= 0
         if direct:
             self.waiting[0] += 1
-        var first_slot: Int
-        if len(self.free) > 0:
-            first_slot = self.free.pop()
-        else:
-            first_slot = len(self.pool)
-            self.pool.append(List[UInt8]())
         var first_stride = self.hi[0] + 1 + 2 * V
-        live_bytes -= self.pool[first_slot].capacity()
-        self.pool[first_slot].resize(unsafe_uninit_length=BYTES * 3 * first_stride)
-        live_bytes += self.pool[first_slot].capacity()
-        self.slot_of[0] = first_slot
+        var first_slot = self._claim(0, BYTES * 3 * first_stride)
         var first_row = self.pool[first_slot].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
         _fill[dt](first_row, 3 * first_stride)
         for j in range(self.hi[0] + 1):
@@ -447,17 +514,13 @@ struct Workspace(Movable):
         # The best end so far: its absolute score, and whether it is a cell some alignment reaches (above half the
         # sentinel, as the row stores it). Reached ends beat unreached ones, then the higher score.
         var empty_free = n == 0 and (mode == PREFIX or mode == EXTENSION)
-        var best = 0 if (local or empty_free) else Int(NEG)
-        var best_ok = local or empty_free
-        var best_row = 0
-        var best_col = 0
+        var end = _End(0 if (local or empty_free) else Int(NEG), local or empty_free)
         var cells = self.hi[0] + 1
         var rebasing = rebase and dt == DType.int16
         # PREFIX: the alignment may end at any node, so rows go on past the read's end. Each row's bound, its cells'
         # scores plus a match for every query letter left (`reach_of`, absolute): once no row still feeding others
         # can reach past the best end, nothing after can beat it, and the rows stop (`open`: those rows).
         var stopping = mode == PREFIX
-        self.reach_of.resize(n + 1, 0)
         var open = List[Int]()
         if stopping:
             var top = Int(NEG)
@@ -466,8 +529,7 @@ struct Workspace(Movable):
             self.reach_of[0] = top
             if self.waiting[0] > 0:
                 open.append(0)
-        self.base_of.resize(n + 1, 0)
-        self.base_of[0] = 0
+        var scan = _RowScan[dt, V](scoring, local, stopping)
         for r in range(1, n + 1):
             var node = nodes[r - 1]
             self.choice_at[r] = -1
@@ -487,37 +549,9 @@ struct Workspace(Movable):
                 # A sink of the nodes aligned to: none of its successors among them (the graph's own sinks when
                 # aligning to all of it).
                 ends_here = self.waiting[r] == 0
-            var low = width
-            var high = -1
-            var left = width
-            var right = 0
-            for p in self.preds:
-                low = min(low, self.lo[p])
-                high = max(high, self.hi[p] + 1)
-                left = min(left, self.left_best[p] + 1)
-                right = max(right, self.right_best[p] + 1)
-            high = min(high, m)
-            # Only cells some predecessor reaches: [low, high] as they stand.
-            var reach_low = low
-            var reach_high = high
-            if banded and mode == PREFIX:
-                # No end to reach: the band follows the best cells.
-                low = max(low, left - w)
-                high = min(high, right + w)
-            elif banded and mode == SUFFIX:
-                # Anchored at the end alone: the diagonal the node's remaining path leaves, nothing else. With a free
-                # start the best cells are chance matches of the read's beginning anywhere before its place, and
-                # following them spread the band over the whole read (a 14 kb read against 37,000 nodes: 290 million
-                # cells, not 11 million).
-                var diagonal = m - max(0, topology.remaining[node] - base_remaining)
-                low = max(low, diagonal - w)
-                high = min(high, diagonal + w)
-            elif banded:
-                var diagonal = m - max(0, topology.remaining[node] - base_remaining)
-                low = max(low, min(left, diagonal) - w)
-                high = min(high, max(right, diagonal) + w)
-            low = min(max(low, reach_low), reach_high)
-            high = max(min(high, reach_high), low)
+            var band = self._band(banded, mode, w, m, m - max(0, topology.remaining[node] - base_remaining))
+            var low = band[0]
+            var high = band[1]
             self.lo[r] = low
             self.hi[r] = high
             var span = high - low + 1
@@ -532,19 +566,10 @@ struct Workspace(Movable):
             for p in self.preds:
                 base_r = max(base_r, self.base_of[p])
 
-            var slot: Int
-            if len(self.free) > 0:
-                slot = self.free.pop()
-            else:
-                slot = len(self.pool)
-                self.pool.append(List[UInt8]())
             # A row is H, D1, D2, each over the band with `V` sentinel cells either side, so loads may run a
             # cell past a predecessor's band.
             var stride = span + 2 * V
-            live_bytes -= self.pool[slot].capacity()
-            self.pool[slot].resize(unsafe_uninit_length=BYTES * 3 * stride)
-            live_bytes += self.pool[slot].capacity()
-            self.slot_of[r] = slot
+            var slot = self._claim(r, BYTES * 3 * stride)
             var row = self.pool[slot].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
             var multi = len(self.preds) > 1
             var h = row.unsafe_offset(V)
@@ -557,198 +582,25 @@ struct Workspace(Movable):
             var tbase = len(self.trace)
             self.trace_at[r] = tbase
             self.trace.resize(unsafe_uninit_length=tbase + span + V)
-            var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase)
-            var best_lanes = Vec(NEG)
-            var reach_lanes = Vec(NEG)
-            var per_letter = S(Int(scoring.match_score))
-            var lane = iota[dt, V]()
-            var first_lane = lane.eq(0)
-            var opened1 = gap1 - e1
-            var opened2 = gap2 - e2
-            var carry1 = Vec(NEG)
-            var carry2 = Vec(NEG)
-            var cell = lane
-            var e_index1 = Vec(e1) * lane
-            var e_index2 = Vec(e2) * lane
-            var letters_on = Vec(per_letter) * lane
-            var ends = Vec(S(span))
+            var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase).unsafe_origin_cast[MutUntrackedOrigin]()
+            scan.begin(span)
             if multi:
-                _fill[dt](row, 3 * stride)
-                var lanes = span + V  # a vector of slack: the last vector of a row runs whole
-                self.aux.resize(unsafe_uninit_length=BYTES * 6 * lanes)
+                self._merge[dt](row, stride, low, high, base_r, letters, scan)
                 var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-                var x1 = flags
-                var x2 = flags.unsafe_offset(lanes)
-                var pick_h = flags.unsafe_offset(2 * lanes)
-                var pick_d1 = flags.unsafe_offset(3 * lanes)
-                var pick_d2 = flags.unsafe_offset(4 * lanes)
-                var source_of = flags.unsafe_offset(5 * lanes)
-                _zero[dt](flags, 5 * lanes)
-                for k in range(len(self.preds)):
-                    var p = self.preds[k]
-                    var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
-                    var prow = (
-                        self.pool[self.slot_of[p]]
-                        .unsafe_ptr()
-                        .unsafe_bitcast[S]()
-                        .unsafe_origin_cast[MutUntrackedOrigin]()
-                    )
-                    var delta = self.base_of[p] - base_r
-                    if delta != 0:
-                        self.shifted.resize(unsafe_uninit_length=BYTES * 3 * pstride)
-                        var moved = (
-                            self.shifted.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-                        )
-                        _moved[dt](prow, moved, 3 * pstride, delta)
-                        prow = moved
-                    var ph = prow.unsafe_offset(V)
-                    var pd1 = prow.unsafe_offset(pstride + V)
-                    var pd2 = prow.unsafe_offset(2 * pstride + V)
-                    var which = Vec(S(k))
-                    # Deletions: this node skipped against query position j.
-                    var j = max(low, self.lo[p])
-                    var last = min(high, self.hi[p])
-                    while j <= last:
-                        var at = j - low
-                        var pat = j - self.lo[p]
-                        if j + V <= last + 1:
-                            var from_h = ph.unsafe_load[width=V](pat)
-                            var open1 = from_h - gap1
-                            var extend1 = pd1.unsafe_load[width=V](pat) - e1
-                            var cand1 = _floor(max(open1, extend1))
-                            var cur1 = d1.unsafe_load[width=V](at)
-                            var better1 = cand1.gt(cur1)
-                            d1.unsafe_store(at, better1.select(cand1, cur1))
-                            x1.unsafe_store(
-                                at, better1.select(extend1.gt(open1).select(one, nothing), x1.unsafe_load[width=V](at))
-                            )
-                            pick_d1.unsafe_store(at, better1.select(which, pick_d1.unsafe_load[width=V](at)))
-                            if convex:
-                                var open2 = from_h - gap2
-                                var extend2 = pd2.unsafe_load[width=V](pat) - e2
-                                var cand2 = _floor(max(open2, extend2))
-                                var cur2 = d2.unsafe_load[width=V](at)
-                                var better2 = cand2.gt(cur2)
-                                d2.unsafe_store(at, better2.select(cand2, cur2))
-                                x2.unsafe_store(
-                                    at,
-                                    better2.select(extend2.gt(open2).select(one, nothing), x2.unsafe_load[width=V](at)),
-                                )
-                                pick_d2.unsafe_store(at, better2.select(which, pick_d2.unsafe_load[width=V](at)))
-                            j += V
-                            continue
-                        var from_h = ph[unsafe_offset=pat]
-                        var open1 = from_h - gap1
-                        var extend1 = pd1[unsafe_offset=pat] - e1
-                        var cand1 = _floor(max(open1, extend1))
-                        if cand1 > d1[unsafe_offset=at]:
-                            d1[unsafe_offset=at] = cand1
-                            x1[unsafe_offset=at] = S(1) if extend1 > open1 else S(0)
-                            pick_d1[unsafe_offset=at] = S(k)
-                        if convex:
-                            var open2 = from_h - gap2
-                            var extend2 = pd2[unsafe_offset=pat] - e2
-                            var cand2 = _floor(max(open2, extend2))
-                            if cand2 > d2[unsafe_offset=at]:
-                                d2[unsafe_offset=at] = cand2
-                                x2[unsafe_offset=at] = S(1) if extend2 > open2 else S(0)
-                                pick_d2[unsafe_offset=at] = S(k)
-                        j += 1
-                    # Matches and mismatches: query letter j - 1 on this node.
-                    j = max(low, self.lo[p] + 1, 1)
-                    last = min(high, self.hi[p] + 1)
-                    while j <= last:
-                        var at = j - low
-                        var pat = j - 1 - self.lo[p]
-                        if j + V <= last + 1:
-                            var cand = _floor(ph.unsafe_load[width=V](pat) + letters.unsafe_load[width=V](j))
-                            var cur = h.unsafe_load[width=V](at)
-                            var better = cand.gt(cur)
-                            h.unsafe_store(at, better.select(cand, cur))
-                            pick_h.unsafe_store(at, better.select(which, pick_h.unsafe_load[width=V](at)))
-                            j += V
-                            continue
-                        var cand = _floor(ph[unsafe_offset=pat] + letters[unsafe_offset=j])
-                        if cand > h[unsafe_offset=at]:
-                            h[unsafe_offset=at] = cand
-                            pick_h[unsafe_offset=at] = S(k)
-                        j += 1
-
-                # The best of the diagonal and the deletions, and where it came from.
-                var at = 0
-                while at < span:
-                    var value = h.unsafe_load[width=V](at)
-                    var source = Vec(0)
-                    var deleted1 = d1.unsafe_load[width=V](at)
-                    var take1 = deleted1.gt(value)
-                    value = take1.select(deleted1, value)
-                    source = take1.select(Vec(S(_DELETION1)), source)
-                    if convex:
-                        var deleted2 = d2.unsafe_load[width=V](at)
-                        var take2 = deleted2.gt(value)
-                        value = take2.select(deleted2, value)
-                        source = take2.select(Vec(S(_DELETION2)), source)
-                    h.unsafe_store(at, value)
-                    source_of.unsafe_store(
-                        at, source | (x1.unsafe_load[width=V](at) << 3) | (x2.unsafe_load[width=V](at) << 4)
-                    )
-                    at += V
+                var source_of = flags.unsafe_offset(5 * (span + V))
                 if free_start and low == 0 and h[unsafe_offset=0] < zero:
                     # The alignment may start at this node: the graph before it skipped free.
                     h[unsafe_offset=0] = zero
                     source_of[unsafe_offset=0] = (source_of[unsafe_offset=0] & S(~7)) | S(_START)
-                at = 0
+                var at = 0
                 while at < span:
                     var here = h.unsafe_load[width=V](at)
-                    var reach1 = max(_prefix_max(here + e_index1), carry1)
-                    var inserted1 = _floor(reach1 - opened1 - e_index1)
-                    if at == 0:
-                        inserted1 = first_lane.select(Vec(NEG), inserted1)
-                    var extends1 = (inserted1 - e1).gt(here - gap1).select(one, nothing)
-                    carry1 = _last(reach1)
-                    var inserted2 = Vec(NEG)
-                    var extends2 = nothing
-                    if convex:
-                        var reach2 = max(_prefix_max(here + e_index2), carry2)
-                        inserted2 = _floor(reach2 - opened2 - e_index2)
-                        if at == 0:
-                            inserted2 = first_lane.select(Vec(NEG), inserted2)
-                        extends2 = (inserted2 - e2).gt(here - gap2).select(one, nothing)
-                        carry2 = _last(reach2)
-                    var value = here
                     var packed = source_of.unsafe_load[width=V](at)
-                    var source = packed & Vec(S(7))
-                    var take1 = inserted1.gt(value) | (inserted1.eq(value) & source.eq(Vec(S(_DELETION2))))
-                    value = take1.select(inserted1, value)
-                    source = take1.select(Vec(S(_INSERTION1)), source)
-                    var take2 = inserted2.gt(value)
-                    value = take2.select(inserted2, value)
-                    source = take2.select(Vec(S(_INSERTION2)), source)
-                    if local:
-                        var below = value.lt(Vec(0))
-                        value = below.select(Vec(0), value)
-                        source = below.select(Vec(S(_START)), source)
-                    var byte = source | (packed & Vec(S(~7))) | (extends1 << 5) | (extends2 << 6)
-                    h.unsafe_store(at, value)
-                    bytes.unsafe_store(at, byte.cast[DType.uint8]())
-                    var inside = cell.lt(ends)
-                    best_lanes = max(best_lanes, inside.select(value, Vec(NEG)))
-                    if stopping:
-                        var reachable = inside & value.gt(Vec(NEG))
-                        reach_lanes = max(reach_lanes, reachable.select(value - letters_on, Vec(NEG)))
-                    cell += S(V)
-                    e_index1 += e1 * S(V)
-                    e_index2 += e2 * S(V)
-                    letters_on += per_letter * S(V)
+                    var done = scan.step(here, packed, at == 0)
+                    h.unsafe_store(at, done[0])
+                    bytes.unsafe_store(at, done[1].cast[DType.uint8]())
                     at += V
-                var cbase = len(self.choices)
-                self.choice_at[r] = cbase
-                self.choices.resize(unsafe_uninit_length=cbase + 3 * span)
-                var c = self.choices.unsafe_ptr().unsafe_offset(cbase)
-                for at in range(span):
-                    c[unsafe_offset=3 * at] = UInt16(pick_h[unsafe_offset=at])
-                    c[unsafe_offset=3 * at + 1] = UInt16(pick_d1[unsafe_offset=at])
-                    c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
+                self._keep_choices[dt](r, span)
             else:
                 # One predecessor (~90% of nodes): fuse diagonal/deletions and insertion scan in one pass so `here`
                 # and `packed` stay in SIMD registers with zero `self.aux` traffic.
@@ -792,47 +644,11 @@ struct Workspace(Movable):
                     if at == 0 and free_start and low == 0 and here[0] < zero:
                         here[0] = zero
                         packed[0] = (packed[0] & S(~7)) | S(_START)
-                    var reach1 = max(_prefix_max(here + e_index1), carry1)
-                    var inserted1 = _floor(reach1 - opened1 - e_index1)
-                    if at == 0:
-                        inserted1 = first_lane.select(Vec(NEG), inserted1)
-                    var extends1 = (inserted1 - e1).gt(here - gap1).select(one, nothing)
-                    carry1 = _last(reach1)
-                    var inserted2 = Vec(NEG)
-                    var extends2 = nothing
-                    if convex:
-                        var reach2 = max(_prefix_max(here + e_index2), carry2)
-                        inserted2 = _floor(reach2 - opened2 - e_index2)
-                        if at == 0:
-                            inserted2 = first_lane.select(Vec(NEG), inserted2)
-                        extends2 = (inserted2 - e2).gt(here - gap2).select(one, nothing)
-                        carry2 = _last(reach2)
-                    var value = here
-                    var src = packed & Vec(S(7))
-                    var take1 = inserted1.gt(value) | (inserted1.eq(value) & src.eq(Vec(S(_DELETION2))))
-                    value = take1.select(inserted1, value)
-                    src = take1.select(Vec(S(_INSERTION1)), src)
-                    var take2 = inserted2.gt(value)
-                    value = take2.select(inserted2, value)
-                    src = take2.select(Vec(S(_INSERTION2)), src)
-                    if local:
-                        var below = value.lt(Vec(0))
-                        value = below.select(Vec(0), value)
-                        src = below.select(Vec(S(_START)), src)
-                    var byte = src | (packed & Vec(S(~7))) | (extends1 << 5) | (extends2 << 6)
-                    h.unsafe_store(at, value)
-                    bytes.unsafe_store(at, byte.cast[DType.uint8]())
-                    var inside = cell.lt(ends)
-                    best_lanes = max(best_lanes, inside.select(value, Vec(NEG)))
-                    if stopping:
-                        var reachable = inside & value.gt(Vec(NEG))
-                        reach_lanes = max(reach_lanes, reachable.select(value - letters_on, Vec(NEG)))
-                    cell += S(V)
-                    e_index1 += e1 * S(V)
-                    e_index2 += e2 * S(V)
-                    letters_on += per_letter * S(V)
+                    var done = scan.step(here, packed, at == 0)
+                    h.unsafe_store(at, done[0])
+                    bytes.unsafe_store(at, done[1].cast[DType.uint8]())
                     at += V
-            var row_best = best_lanes.reduce_max()
+            var row_best = scan.best.reduce_max()
             # The last vector ran into the right padding: back to sentinels for the successors.
             _fill[dt](h.unsafe_offset(span), V)
             _fill[dt](d1.unsafe_offset(span), V)
@@ -843,28 +659,15 @@ struct Workspace(Movable):
             self.left_best[r] = row_left
             self.right_best[r] = row_right
             if mode == LOCAL or mode == EXTENSION:
-                if _beats(Int(row_best), base_r, best, best_ok, Int(NEG)):
-                    best = Int(row_best) + base_r
-                    best_ok = Int(row_best) >= Int(NEG) // 2
-                    best_row = r
-                    best_col = row_left
+                end.offer(Int(row_best), base_r, r, row_left, Int(NEG))
             elif mode == PREFIX:
                 # Every query letter used, at any node; at a sink, the letters left free.
-                if high == m and _beats(Int(h[unsafe_offset=m - low]), base_r, best, best_ok, Int(NEG)):
-                    best = Int(h[unsafe_offset=m - low]) + base_r
-                    best_ok = Int(h[unsafe_offset=m - low]) >= Int(NEG) // 2
-                    best_row = r
-                    best_col = m
-                if ends_here and _beats(Int(row_best), base_r, best, best_ok, Int(NEG)):
-                    best = Int(row_best) + base_r
-                    best_ok = Int(row_best) >= Int(NEG) // 2
-                    best_row = r
-                    best_col = row_right
-            elif ends_here and high == m and _beats(Int(h[unsafe_offset=m - low]), base_r, best, best_ok, Int(NEG)):
-                best = Int(h[unsafe_offset=m - low]) + base_r
-                best_ok = Int(h[unsafe_offset=m - low]) >= Int(NEG) // 2
-                best_row = r
-                best_col = m
+                if high == m:
+                    end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
+                if ends_here:
+                    end.offer(Int(row_best), base_r, r, row_right, Int(NEG))
+            elif ends_here and high == m:
+                end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
             # A row whose best has moved far from its base moves to a new one (its scores less that best).
             var shift = 0
             if rebasing and Int(row_best) >= Int(NEG) // 2 and (Int(row_best) > REBASE or Int(row_best) < -REBASE):
@@ -873,42 +676,24 @@ struct Workspace(Movable):
                 _rebased[dt](d1, span, S(shift))
                 _rebased[dt](d2, span, S(shift))
             self.base_of[r] = base_r + shift
-            peak = max(peak, live_bytes + self.trace.capacity() + 2 * self.choices.capacity() + self.aux.capacity())
-            # Rows no successor still needs give their memory back.
-            for p in self.preds:
-                self.waiting[p] -= 1
-                if self.waiting[p] == 0:
-                    self.free.append(self.slot_of[p])
-                    self.slot_of[p] = -1
-                    if stopping:
-                        _drop(open, p)
-            if self.waiting[r] == 0:
-                self.free.append(slot)
-                self.slot_of[r] = -1
+            peak = max(peak, self.live + self.trace.capacity() + 2 * self.choices.capacity() + self.aux.capacity())
+            self._release(r, stopping, open)
             if stopping:
                 if self.waiting[r] > 0:
-                    self.reach_of[r] = Int(reach_lanes.reduce_max()) + Int(scoring.match_score) * (m - low) + base_r
+                    self.reach_of[r] = Int(scan.reach.reduce_max()) + Int(scoring.match_score) * (m - low) + base_r
                     open.append(r)
                 var top = -(1 << 62)
                 for x in open:
                     top = max(top, self.reach_of[x])
-                if best_ok and top <= best:
+                if end.reached and top <= end.score:
                     break
 
         if mode == GLOBAL or mode == SUFFIX:
             var start_row = self.pool[self.slot_of[0] if self.slot_of[0] >= 0 else 0].unsafe_ptr().unsafe_bitcast[S]()
-            if (
-                direct
-                and self.slot_of[0] >= 0
-                and self.hi[0] == m
-                and _beats(Int(start_row[unsafe_offset=V + m]), 0, best, best_ok, Int(NEG))
-            ):
-                best = Int(start_row[unsafe_offset=V + m])
-                best_ok = best >= Int(NEG) // 2
-                best_row = 0
-                best_col = m
+            if direct and self.slot_of[0] >= 0 and self.hi[0] == m:
+                end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
             # Scores near the sentinel are cells nothing reaches.
-            if not best_ok:
+            if not end.reached:
                 for r in range(n):
                     row_of[nodes[r]] = -1
                 if banded and w < width:
@@ -929,10 +714,298 @@ struct Workspace(Movable):
                     )
                 raise Error("no alignment reaches the graph's end")
 
-        var aligned = self._traceback(nodes, m, best_row, best_col, scoring)
+        var aligned = self._traceback(nodes, m, end.row, end.col, scoring)
         for k in range(n):
             row_of[nodes[k]] = -1
-        return GraphAlignment(aligned^, best, cells, peak)
+        return GraphAlignment(aligned^, end.score, cells, peak)
+
+    def _merge[
+        dt: DType
+    ](
+        mut self,
+        row: MutPointer[Scalar[dt], _],
+        stride: Int,
+        low: Int,
+        high: Int,
+        base_r: Int,
+        letters: MutPointer[Scalar[dt], _],
+        scan: _RowScan[dt, simd_width_of[dt]()],
+    ):
+        """A row of several predecessors (`preds`), before its insertions: each cell's best score by the diagonal
+        (in `row`'s H) and by a deletion (its D1 and D2) over the predecessors, the earlier one kept on ties, their
+        scores moved to this row's base `base_r`; in `aux`, six arrays of the row's cells: whether each deletion
+        extends, the predecessor each of H, D1 and D2 came from, and the move H took with the extension flags."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        comptime BYTES = size_of[S]()
+        var span = high - low + 1
+        var h = row.unsafe_offset(V)
+        var d1 = row.unsafe_offset(stride + V)
+        var d2 = row.unsafe_offset(2 * stride + V)
+        var gap1 = scan.gap1
+        var gap2 = scan.gap2
+        var e1 = scan.e1
+        var e2 = scan.e2
+        var convex = scan.convex
+        var one = Vec(1)
+        var nothing = Vec(0)
+        _fill[dt](row, 3 * stride)
+        var lanes = span + V  # a vector of slack: the last vector of a row runs whole
+        self.aux.resize(unsafe_uninit_length=BYTES * 6 * lanes)
+        var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+        var x1 = flags
+        var x2 = flags.unsafe_offset(lanes)
+        var pick_h = flags.unsafe_offset(2 * lanes)
+        var pick_d1 = flags.unsafe_offset(3 * lanes)
+        var pick_d2 = flags.unsafe_offset(4 * lanes)
+        var source_of = flags.unsafe_offset(5 * lanes)
+        _zero[dt](flags, 5 * lanes)
+        for k in range(len(self.preds)):
+            var p = self.preds[k]
+            var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
+            var prow = (
+                self.pool[self.slot_of[p]].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+            var delta = self.base_of[p] - base_r
+            if delta != 0:
+                self.shifted.resize(unsafe_uninit_length=BYTES * 3 * pstride)
+                var moved = self.shifted.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+                _moved[dt](prow, moved, 3 * pstride, delta)
+                prow = moved
+            var ph = prow.unsafe_offset(V)
+            var pd1 = prow.unsafe_offset(pstride + V)
+            var pd2 = prow.unsafe_offset(2 * pstride + V)
+            var which = Vec(S(k))
+            # Deletions: this node skipped against query position j.
+            var j = max(low, self.lo[p])
+            var last = min(high, self.hi[p])
+            while j <= last:
+                var at = j - low
+                var pat = j - self.lo[p]
+                if j + V <= last + 1:
+                    var from_h = ph.unsafe_load[width=V](pat)
+                    var open1 = from_h - gap1
+                    var extend1 = pd1.unsafe_load[width=V](pat) - e1
+                    var cand1 = _floor(max(open1, extend1))
+                    var cur1 = d1.unsafe_load[width=V](at)
+                    var better1 = cand1.gt(cur1)
+                    d1.unsafe_store(at, better1.select(cand1, cur1))
+                    x1.unsafe_store(
+                        at, better1.select(extend1.gt(open1).select(one, nothing), x1.unsafe_load[width=V](at))
+                    )
+                    pick_d1.unsafe_store(at, better1.select(which, pick_d1.unsafe_load[width=V](at)))
+                    if convex:
+                        var open2 = from_h - gap2
+                        var extend2 = pd2.unsafe_load[width=V](pat) - e2
+                        var cand2 = _floor(max(open2, extend2))
+                        var cur2 = d2.unsafe_load[width=V](at)
+                        var better2 = cand2.gt(cur2)
+                        d2.unsafe_store(at, better2.select(cand2, cur2))
+                        x2.unsafe_store(
+                            at,
+                            better2.select(extend2.gt(open2).select(one, nothing), x2.unsafe_load[width=V](at)),
+                        )
+                        pick_d2.unsafe_store(at, better2.select(which, pick_d2.unsafe_load[width=V](at)))
+                    j += V
+                    continue
+                var from_h = ph[unsafe_offset=pat]
+                var open1 = from_h - gap1
+                var extend1 = pd1[unsafe_offset=pat] - e1
+                var cand1 = _floor(max(open1, extend1))
+                if cand1 > d1[unsafe_offset=at]:
+                    d1[unsafe_offset=at] = cand1
+                    x1[unsafe_offset=at] = S(1) if extend1 > open1 else S(0)
+                    pick_d1[unsafe_offset=at] = S(k)
+                if convex:
+                    var open2 = from_h - gap2
+                    var extend2 = pd2[unsafe_offset=pat] - e2
+                    var cand2 = _floor(max(open2, extend2))
+                    if cand2 > d2[unsafe_offset=at]:
+                        d2[unsafe_offset=at] = cand2
+                        x2[unsafe_offset=at] = S(1) if extend2 > open2 else S(0)
+                        pick_d2[unsafe_offset=at] = S(k)
+                j += 1
+            # Matches and mismatches: query letter j - 1 on this node.
+            j = max(low, self.lo[p] + 1, 1)
+            last = min(high, self.hi[p] + 1)
+            while j <= last:
+                var at = j - low
+                var pat = j - 1 - self.lo[p]
+                if j + V <= last + 1:
+                    var cand = _floor(ph.unsafe_load[width=V](pat) + letters.unsafe_load[width=V](j))
+                    var cur = h.unsafe_load[width=V](at)
+                    var better = cand.gt(cur)
+                    h.unsafe_store(at, better.select(cand, cur))
+                    pick_h.unsafe_store(at, better.select(which, pick_h.unsafe_load[width=V](at)))
+                    j += V
+                    continue
+                var cand = _floor(ph[unsafe_offset=pat] + letters[unsafe_offset=j])
+                if cand > h[unsafe_offset=at]:
+                    h[unsafe_offset=at] = cand
+                    pick_h[unsafe_offset=at] = S(k)
+                j += 1
+
+        # The best of the diagonal and the deletions, and where it came from.
+        var at = 0
+        while at < span:
+            var value = h.unsafe_load[width=V](at)
+            var source = Vec(0)
+            var deleted1 = d1.unsafe_load[width=V](at)
+            var take1 = deleted1.gt(value)
+            value = take1.select(deleted1, value)
+            source = take1.select(Vec(S(_DELETION1)), source)
+            if convex:
+                var deleted2 = d2.unsafe_load[width=V](at)
+                var take2 = deleted2.gt(value)
+                value = take2.select(deleted2, value)
+                source = take2.select(Vec(S(_DELETION2)), source)
+            h.unsafe_store(at, value)
+            source_of.unsafe_store(at, source | (x1.unsafe_load[width=V](at) << 3) | (x2.unsafe_load[width=V](at) << 4))
+            at += V
+
+    def _keep_choices[dt: DType](mut self, row: Int, span: Int):
+        """The predecessor each cell of `row`'s H, D1 and D2 came from, out of `aux` (as `_merge` left it) into
+        `choices`, three a cell from `choice_at[row]`."""
+        comptime V = simd_width_of[dt]()
+        var lanes = span + V
+        var flags = self.aux.unsafe_ptr().unsafe_bitcast[Scalar[dt]]()
+        var pick_h = flags.unsafe_offset(2 * lanes)
+        var pick_d1 = flags.unsafe_offset(3 * lanes)
+        var pick_d2 = flags.unsafe_offset(4 * lanes)
+        var cbase = len(self.choices)
+        self.choice_at[row] = cbase
+        self.choices.resize(unsafe_uninit_length=cbase + 3 * span)
+        var c = self.choices.unsafe_ptr().unsafe_offset(cbase)
+        for at in range(span):
+            c[unsafe_offset=3 * at] = UInt16(pick_h[unsafe_offset=at])
+            c[unsafe_offset=3 * at + 1] = UInt16(pick_d1[unsafe_offset=at])
+            c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
+
+    @inline(.always)
+    def _release(mut self, row: Int, stopping: Bool, mut open: List[Int]):
+        """After `row`: the rows no successor still needs (its predecessors it was the last to read, itself if it
+        feeds none) give their memory back, and, `stopping`, leave the `open` rows."""
+        for p in self.preds:
+            self.waiting[p] -= 1
+            if self.waiting[p] == 0:
+                self.free.append(self.slot_of[p])
+                self.slot_of[p] = -1
+                if stopping:
+                    _drop(open, p)
+        if self.waiting[row] == 0:
+            self.free.append(self.slot_of[row])
+            self.slot_of[row] = -1
+
+    def _reset[dt: DType](mut self, n: Int, query: Span[UInt8, _], scoring: Scoring):
+        """The workspace's arrays sized to `n` rows and `query` (whatever an earlier alignment left is overwritten
+        before use), every pool slot free, and the query's profile: what letter j - 1 scores against A, C, G, T or
+        N, at [code * width + j]."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        comptime BYTES = size_of[S]()
+        var width = len(query) + 1
+        self.profile.resize(BYTES * (5 * width + V), 0)
+        var profile = self.profile.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+        var k = 0
+        while k + V <= 5 * width + V:
+            profile.unsafe_store(k, Vec(S(-Int(scoring.mismatch))))
+            k += V
+        while k < 5 * width + V:
+            profile[unsafe_offset=k] = S(-Int(scoring.mismatch))
+            k += 1
+        for j in range(1, width):
+            var code = Int(encode_base(query[j - 1]))
+            if code < 4:
+                profile[unsafe_offset=code * width + j] = S(Int(scoring.match_score))
+        self.lo.resize(n + 1, 0)
+        self.hi.resize(n + 1, 0)
+        self.trace_at.resize(n + 1, 0)
+        self.choice_at.resize(n + 1, -1)
+        self.left_best.resize(n + 1, 0)
+        self.right_best.resize(n + 1, 0)
+        self.left_best[0] = 0
+        self.right_best[0] = 0
+        self.lo[0] = 0
+        self.slot_of.resize(n + 1, -1)
+        self.waiting.resize(n + 1, 0)
+        self.waiting[0] = 0
+        self.reach_of.resize(n + 1, 0)
+        self.base_of.resize(n + 1, 0)
+        self.base_of[0] = 0
+        self.trace.clear()
+        self.choices.clear()
+        self.pred_rows.clear()
+        self.pred_at.resize(n + 2, 0)
+        self.free.clear()
+        self.live = 0
+        for slot in reversed(range(len(self.pool))):
+            self.free.append(slot)
+            self.live += self.pool[slot].capacity()
+
+    def _link_rows(mut self, graph: Graph, nodes: List[Int], left: Int, row_of: List[Int]):
+        """Each row's predecessor rows, heaviest edge first (`pred_rows` from `pred_at`); row 0, the left end, waits
+        for those it feeds."""
+        var n = len(nodes)
+        for r in range(1, n + 1):
+            self.pred_at[r] = len(self.pred_rows)
+            _heaviest_first(graph, nodes[r - 1], left, row_of, self.pred_rows, self.keys)
+            for k in range(self.pred_at[r], len(self.pred_rows)):
+                if self.pred_rows[k] == 0:
+                    self.waiting[0] += 1
+        self.pred_at[n + 1] = len(self.pred_rows)
+
+    @inline(.always)
+    def _band(self, banded: Bool, mode: Int, w: Int, m: Int, diagonal: Int) -> Tuple[Int, Int]:
+        """The query positions [low, high] of the row whose predecessors are `preds`: the cells some predecessor
+        reaches, cut, when `banded`, to `w` either side of the predecessors' best cells and of `diagonal` (where the
+        node's remaining path puts it)."""
+        var low = m + 1
+        var high = -1
+        var left = m + 1
+        var right = 0
+        for p in self.preds:
+            low = min(low, self.lo[p])
+            high = max(high, self.hi[p] + 1)
+            left = min(left, self.left_best[p] + 1)
+            right = max(right, self.right_best[p] + 1)
+        high = min(high, m)
+        # Only cells some predecessor reaches: [low, high] as they stand.
+        var reach_low = low
+        var reach_high = high
+        if banded and mode == PREFIX:
+            # No end to reach: the band follows the best cells.
+            low = max(low, left - w)
+            high = min(high, right + w)
+        elif banded and mode == SUFFIX:
+            # Anchored at the end alone: the diagonal the node's remaining path leaves, nothing else. With a free
+            # start the best cells are chance matches of the read's beginning anywhere before its place, and
+            # following them spread the band over the whole read (a 14 kb read against 37,000 nodes: 290 million
+            # cells, not 11 million).
+            low = max(low, diagonal - w)
+            high = min(high, diagonal + w)
+        elif banded:
+            low = max(low, min(left, diagonal) - w)
+            high = min(high, max(right, diagonal) + w)
+        low = min(max(low, reach_low), reach_high)
+        high = max(min(high, reach_high), low)
+        return (low, high)
+
+    @inline(.always)
+    def _claim(mut self, row: Int, bytes: Int) -> Int:
+        """A pool slot of `bytes` (uninitialized) for `row`'s scores: a free one, else a new one."""
+        var slot: Int
+        if len(self.free) > 0:
+            slot = self.free.pop()
+        else:
+            slot = len(self.pool)
+            self.pool.append(List[UInt8]())
+        self.live -= self.pool[slot].capacity()
+        self.pool[slot].resize(unsafe_uninit_length=bytes)
+        self.live += self.pool[slot].capacity()
+        self.slot_of[row] = slot
+        return slot
 
     def _traceback(self, nodes: List[Int], m: Int, best_row: Int, best_col: Int, scoring: Scoring) -> List[Int]:
         """Walks the traceback tables from `(best_row, best_col)` back to the alignment's start."""

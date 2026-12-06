@@ -100,14 +100,30 @@ def _drop(mut rows: List[Int], row: Int):
             return
 
 
-@inline(.always)
-def _beats(score: Int, base: Int, best: Int, best_ok: Bool, neg: Int) -> Bool:
-    """Whether a cell storing `score` in a row on `base` beats the best end so far: a reached cell (above half the
-    sentinel, `neg`) beats an unreached one, then the higher absolute score."""
-    var ok = score >= neg // 2
-    if ok != best_ok:
-        return ok
-    return score + base > best
+struct _End(ImplicitlyCopyable):
+    """The best end of an alignment so far: its absolute score, whether some alignment reaches it, and its cell."""
+
+    var score: Int
+    var reached: Bool
+    var row: Int
+    var col: Int
+
+    def __init__(out self, score: Int, reached: Bool):
+        self.score = score
+        self.reached = reached
+        self.row = 0
+        self.col = 0
+
+    @inline(.always)
+    def offer(mut self, score: Int, base: Int, row: Int, col: Int, neg: Int):
+        """The cell (`row`, `col`), storing `score` in a row on `base`, taken if it beats the end held: a reached
+        cell (above half the sentinel, `neg`) beats an unreached one, then the higher absolute score."""
+        var reached = score >= neg // 2
+        if reached if reached != self.reached else score + base > self.score:
+            self.score = score + base
+            self.reached = reached
+            self.row = row
+            self.col = col
 
 
 @inline(.always)
