@@ -15,10 +15,31 @@ from karan.common import spread, thread_count
 
 from .alphabet import encode_base
 from .homopolymer import FLANK_UNKNOWN, HomopolymerModel
+from .order import _before
 from .placement import _mode
 
 comptime RUN_PAIR_COSTS = Costs(4, 6, 2, -1, 0)
 """`_run_pairs`'s alignment of two consensus sequences: gap-affine, a substitution 4, a gap of k letters 6 + 2k."""
+
+
+def _run_gap(seq: List[UInt8], at: Int, count: Int, noise_run: Int) -> Bool:
+    """Whether the `count` letters of `seq` from `at`, which the other sequence lacks, are letters of one run at least
+    `noise_run` long that is still a run without them (`noise_run - 1` letters, and one at least: a run that goes
+    is no run's change)."""
+    for k in range(count):
+        if seq[at + k] != seq[at]:
+            return False
+    var length = _run_at(seq, at)
+    return length >= noise_run and length - count >= max(noise_run - 1, 1)
+
+
+def _run_beside(seq: List[UInt8], at: Int, letter: UInt8) -> Int:
+    """The start of the run of `letter` at `seq[at]` or ending just before it, -1 for neither."""
+    if at < len(seq) and seq[at] == letter:
+        return _run_start(seq, at)
+    if at > 0 and seq[at - 1] == letter:
+        return _run_start(seq, at - 1)
+    return -1
 
 
 def _apart_by_runs_alone(
@@ -26,12 +47,30 @@ def _apart_by_runs_alone(
 ) raises -> Bool:
     """Whether `a` and `b` differ only by letters added to or dropped from runs of one letter at least `noise_run`
     long (never with `noise_run` 0), each such run's start in `a` then in `runs`, and `single` whether each by one
-    letter alone."""
+    letter alone. Their unit-cost alignment decides (a substitution where one is as cheap is no run's change), taken
+    with the one that goes first by content before the other, so the answer is the same for a pair and its swap:
+    aligned as given, AACAC and ACAACC were apart by runs alone and ACAACC and AACAC were not."""
+    if _before(b, a):
+        return _runs_alone(aligner, b, a, noise_run, True, runs, single)
+    return _runs_alone(aligner, a, b, noise_run, False, runs, single)
+
+
+def _runs_alone(
+    mut aligner: Aligner,
+    first: List[UInt8],
+    second: List[UInt8],
+    noise_run: Int,
+    swapped: Bool,
+    mut runs: List[Int],
+    mut single: Bool,
+) raises -> Bool:
+    """`_apart_by_runs_alone` of `first` aligned before `second`, the runs' starts in `first`, or `swapped` in
+    `second`."""
     runs.clear()
     single = True
     if noise_run <= 0:
         return False
-    var found = aligner.align(Span(a), Span(b), Costs.edit(), Mode.GLOBAL, ties=Ties.LEFT)
+    var found = aligner.align(Span(first), Span(second), Costs.edit(), Mode.GLOBAL, ties=Ties.LEFT)
     if found.cost == 0:
         return False
     var i = 0
@@ -46,29 +85,24 @@ def _apart_by_runs_alone(
             j += count
         elif c == UInt8(ord("X")):
             return False
-        elif c == UInt8(ord("D")):
-            for k in range(count):
-                if a[i + k] != a[i]:
-                    return False
-            if _run_at(a, i) - count < noise_run - 1 or _run_at(a, i) < noise_run:
-                return False
-            runs.append(_run_start(a, i))
-            single = single and count == 1
-            i += count
         else:
-            for k in range(count):
-                if b[j + k] != b[j]:
+            # Letters one sequence has and the other lacks: the run's start is its own in the one that has them,
+            # that of the run beside them in the other.
+            var start: Int
+            if c == UInt8(ord("D")):
+                if not _run_gap(first, i, count, noise_run):
                     return False
-            if _run_at(b, j) < noise_run or _run_at(b, j) - count < noise_run - 1:
-                return False
-            if i < len(a) and a[i] == b[j]:
-                runs.append(_run_start(a, i))
-            elif i > 0 and a[i - 1] == b[j]:
-                runs.append(_run_start(a, i - 1))
+                start = _run_beside(second, j, first[i]) if swapped else _run_start(first, i)
+                i += count
             else:
+                if not _run_gap(second, j, count, noise_run):
+                    return False
+                start = _run_start(second, j) if swapped else _run_beside(first, i, second[j])
+                j += count
+            if start < 0:
                 return False
+            runs.append(start)
             single = single and count == 1
-            j += count
         count = 0
     return True
 
@@ -199,7 +233,8 @@ def _pair_runs(
 ) -> Bool:
     var la = _run_at(a, sa)
     var lb = _run_at(b, sb)
-    if abs(la - lb) != count or max(la, lb) < noise_run or min(la, lb) < noise_run - 1:
+    # The shorter of the two is a run still, of two letters at least: a homopolymer model reads no length under 2.
+    if abs(la - lb) != count or max(la, lb) < noise_run or min(la, lb) < max(noise_run - 1, 2):
         return False
     if len(runs_a) > 0 and (runs_a[len(runs_a) - 1] == sa or runs_b[len(runs_b) - 1] == sb):
         return True
