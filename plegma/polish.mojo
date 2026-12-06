@@ -22,6 +22,8 @@ from .bands import (
     _EditWorker,
     _Paths,
     _Realigned,
+    _SegmentEdits,
+    _applied,
     _backward_column,
     _code,
     _forward_column,
@@ -44,19 +46,6 @@ def _same(seq: List[UInt8], first: Int, last: Int, consensus: List[UInt8], s: In
         if seq[first + t] != consensus[s + t]:
             return False
     return True
-
-
-struct _SegmentEdits(Copyable, Movable):
-    """Edits chosen for one segment in an edit-distance polishing round."""
-
-    var starts: List[Int]
-    var ends: List[Int]
-    var texts: List[List[UInt8]]
-
-    def __init__(out self):
-        self.starts = List[Int]()
-        self.ends = List[Int]()
-        self.texts = List[List[UInt8]]()
 
 
 def _score_edit_read(
@@ -602,27 +591,6 @@ def _edits_by_segment(
             edits.starts.append(se.starts[t])
             edits.ends.append(se.ends[t])
             edits.texts.append(se.texts[t].copy())
-
-
-def _applied(current: List[UInt8], edits: _SegmentEdits, mut marks: List[Int]) -> List[UInt8]:
-    """`current` with `edits` made (they do not overlap), and in `marks` where each edit's text starts in it."""
-    var length = len(current)
-    var order = List[UInt64]()
-    for t in range(len(edits.starts)):
-        order.append((UInt64(edits.starts[t]) << 32) | UInt64(t))
-    sort(order)
-    var next = List[UInt8](capacity=length + len(order) * MAX_PERIOD)
-    var at = 0
-    for key in order:
-        var t = Int(key & 0xFFFFFFFF)
-        for q in range(at, edits.starts[t]):
-            next.append(current[q])
-        marks.append(len(next))
-        next.extend(edits.texts[t].copy())
-        at = edits.ends[t]
-    for q in range(at, length):
-        next.append(current[q])
-    return next^
 
 
 def polish(
