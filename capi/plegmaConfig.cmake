@@ -9,7 +9,7 @@
 # plegma::static links build/libplegma.a instead (`pixi run build-static`): no Mojo runtime at run time, usable in a
 # static executable. Defined when build/libplegma.a exists.
 get_filename_component(_plegma_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-set(plegma_VERSION 0.4.0)
+set(plegma_VERSION 0.5.0)
 set(_plegma_library "${_plegma_root}/build/libplegma.so")
 set(_plegma_static_library "${_plegma_root}/build/libplegma.a")
 if(NOT EXISTS "${_plegma_library}" AND NOT EXISTS "${_plegma_static_library}")

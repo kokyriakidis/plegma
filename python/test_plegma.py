@@ -210,6 +210,29 @@ class ClusteredTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             plegma.consensus(self.reads, scratch=sc)
 
+    def test_msa_gfa_ref_and_options(self):
+        rng = random.Random(29)
+        base = _random(rng, 220)
+        rc = base[::-1].translate(str.maketrans("ACGT", "TGCA"))
+        rows = plegma.msa([base, base[:110] + "AAGG" + base[110:]], pinned=False, order=plegma.ORDER_INPUT)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[0]), len(rows[1]))
+        self.assertEqual(rows[0].replace("-", ""), base)
+        text_no = plegma.gfa([base, base[:110] + "AAGG" + base[110:]], include_consensus=False, pinned=False)
+        text_yes = plegma.gfa([base, base[:110] + "AAGG" + base[110:]], include_consensus=True, pinned=False)
+        self.assertTrue(text_no.startswith("H\tVN:Z:1.0\n"))
+        self.assertNotIn("P\tConsensus_sequence\t", text_no)
+        self.assertIn("P\tConsensus_sequence\t", text_yes)
+        ref_rows = plegma.ref_msa([base, base[:100] + base[104:]], flanks=(_random(rng, 50), _random(rng, 50)), threads=2)
+        self.assertEqual(len(ref_rows), 2)
+        self.assertEqual(len(ref_rows[0]), len(ref_rows[1]))
+        cl = plegma.clustered_consensus([base, base, base, rc], strand=True, mode=plegma.MODE_GLOBAL)
+        self.assertEqual(cl.consensus, [base])
+        self.assertEqual(cl.joined, [True])
+        self.assertFalse(cl.placements[0].reversed)
+        self.assertTrue(cl.placements[3].reversed)
+        self.assertEqual(cl.placements[0].margin, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

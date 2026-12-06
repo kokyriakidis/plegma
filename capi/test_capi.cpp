@@ -279,11 +279,12 @@ int main(int argc, char** argv)
         check(plegma::version() == want, "plegma_version agrees with the header: " + plegma::version());
         plegma_options o;
         plegma_options_init(&o);
-        check(o.size == sizeof(plegma_options) and o.match == 2 and o.mismatch == 4 and o.gap_open1 == 4 and
-                  o.gap_extend1 == 2 and o.gap_open2 == 24 and o.gap_extend2 == 1 and o.band_b == 10 and
-                  std::fabs(o.band_f - 0.01f) < 1e-6 and o.band_max == 64 and o.noise_run == 3 and o.threads == 1 and
-                  o.batch_size == 1,
-              "plegma_options_init sets the size, scoring, band, threads and batch_size");
+        check(o.size == sizeof(plegma_options) and o.size == 84 and o.match == 2 and o.mismatch == 4 and
+                  o.gap_open1 == 4 and o.gap_extend1 == 2 and o.gap_open2 == 24 and o.gap_extend2 == 1 and
+                  o.band_b == 10 and std::fabs(o.band_f - 0.01f) < 1e-6 and o.band_max == 64 and o.noise_run == 3 and
+                  o.threads == 1 and o.batch_size == 1 and o.strand == 0 and o.order == PLEGMA_ORDER_GUIDE and
+                  o.mode == PLEGMA_MODE_GLOBAL,
+              "plegma_options_init sets the size, scoring, band, threads, batch_size, strand, order and mode");
         Case c = makeCase(rng, 1500);
         std::vector<std::string> full = plegma::consensus(c.reads(), nullptr, plegma::Options().pinned(false));
         plegma::Options older = plegma::Options().pinned(false);
@@ -300,6 +301,13 @@ int main(int argc, char** argv)
         prev68.values.size = 68;  // 68-byte struct: batch_size past size defaults to 1
         prev68.values.batch_size = 0;
         check(plegma::consensus(c.reads(), nullptr, prev68) == full, "68-byte plegma_options defaults batch_size to 1");
+        plegma::Options prev72 = plegma::Options().pinned(false);
+        prev72.values.size = 72;  // 0.4.0 72-byte struct: strand, order and mode past size default cleanly
+        prev72.values.strand = 1;
+        prev72.values.order = 99;
+        prev72.values.mode = 99;
+        check(plegma::consensus(c.reads(), nullptr, prev72) == full,
+              "72-byte plegma_options ignores strand/order/mode past size");
     }
 
     // Wrong arguments fail with a message, never a crash.
@@ -508,6 +516,79 @@ int main(int argc, char** argv)
             batchOk = batchOk and phb[i].consensus == ph1.consensus and phb[i].members == ph1.members;
         }
         check(batchOk, "clusteredConsensusBatch and phasedConsensusBatch match single-locus calls");
+
+        // Empty batch still validates maxClusters and minFreq.
+        bool badEmptyBatch = false;
+        try {
+            std::vector<std::vector<plegma::Read>> noneBatch;
+            plegma::clusteredConsensusBatch(noneBatch, nullptr, plegma::Options(), 0, 0.25f);
+        } catch (const std::runtime_error&) {
+            badEmptyBatch = true;
+        }
+        check(badEmptyBatch, "clusteredConsensusBatch validates maxClusters on empty batch");
+
+        // joined, margin, reversed, strand(true), order, and mode options.
+        check(got.joined.size() == got.consensus.size() and got.joined[0] and got.joined[1],
+              "clusteredConsensus exposes joined flags");
+        bool hasPositiveMargin = false;
+        for (const auto& pl : got.placements) {
+            if (pl.margin > 0) hasPositiveMargin = true;
+        }
+        check(hasPositiveMargin, "clusteredConsensus exposes positive margins");
+        std::string fwd = randomSequence(rng, 220);
+        std::string rc(fwd.rbegin(), fwd.rend());
+        for (char& ch : rc) {
+            ch = ch == 'A' ? 'T' : (ch == 'T' ? 'A' : (ch == 'C' ? 'G' : 'C'));
+        }
+        std::vector<plegma::Read> mixedStrand = {{fwd}, {fwd}, {fwd}, {rc}};
+        auto revCons = plegma::clusteredConsensus(
+            mixedStrand, nullptr, plegma::Options().strand(true).order(plegma::Order::Input).mode(plegma::Mode::Global),
+            2, 0.25f, &scratch);
+        check(revCons.consensus.size() == 1 and revCons.consensus[0] == fwd and not revCons.placements[0].reversed and
+                  revCons.placements[3].reversed,
+              "Options::strand reverse-complements opposite read and sets Placement::reversed");
+        bool badOrder = false;
+        try {
+            plegma::Options invalid;
+            invalid.values.order = 7;
+            plegma::consensus(mixedStrand, nullptr, invalid);
+        } catch (const std::runtime_error&) {
+            badOrder = true;
+        }
+        check(badOrder, "invalid order fails cleanly");
+
+        // msa, gfa, and refMsa.
+        std::vector<plegma::Read> msaReads = {{fwd}, {fwd.substr(0, 100) + "AAACCC" + fwd.substr(100)}};
+        std::vector<std::string> aligned = plegma::msa(msaReads, plegma::Options().pinned(false), &scratch);
+        check(aligned.size() == 2 and aligned[0].size() == aligned[1].size() and
+                  aligned[0].find('-') != std::string::npos,
+              "msa returns equal-length gapped rows");
+        std::string gfaPlain = plegma::gfa(msaReads, false, plegma::Options().pinned(false), &scratch);
+        std::string gfaCons = plegma::gfa(msaReads, true, plegma::Options().pinned(false), &scratch);
+        check(gfaPlain.rfind("H\tVN:Z:1.0\n", 0) == 0 and
+                  gfaPlain.find("P\tConsensus_sequence\t") == std::string::npos and
+                  gfaCons.find("P\tConsensus_sequence\t") != std::string::npos,
+              "gfa exports GFA 1.0 with optional Consensus_sequence path");
+        bool msaInsideFails = false;
+        try {
+            plegma::msa({{fwd, plegma::Anchor::Inside}});
+        } catch (const std::runtime_error&) {
+            msaInsideFails = true;
+        }
+        check(msaInsideFails, "msa rejects Anchor::Inside");
+        std::string ref = randomSequence(rng, 240);
+        std::string alt = ref.substr(0, 120) + "TTTGGG" + ref.substr(120);
+        std::vector<std::string> vecStr = {ref, alt};
+        auto refRows1 = plegma::refMsa(vecStr, plegma::Options().threads(2));
+        auto refRows2 = plegma::refMsa({std::string_view(ref), std::string_view(alt)});
+        std::string leftFlank = randomSequence(rng, 60);
+        std::string rightFlank = randomSequence(rng, 60);
+        auto refPinned = plegma::refMsa(vecStr, leftFlank, rightFlank, plegma::Options().threads(2));
+        check(refRows1.size() == 2 and refRows1 == refRows2 and refRows1[0].size() == refRows1[1].size() and
+                  refRows1[0].find('-') != std::string::npos and refPinned == refRows1,
+              "refMsa aligns exact and flank-pinned sequences identically across overloads");
+        auto refEmpty = plegma::refMsa(std::vector<std::string>{});
+        check(refEmpty.empty(), "refMsa on empty input returns empty");
     }
 
     std::cout << (failures ? "FAILED " : "all passed ") << failures << std::endl;

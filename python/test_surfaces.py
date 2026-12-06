@@ -637,5 +637,54 @@ print("finished")
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "finished"), out.stderr[-600:])
 
 
+class GraphAndRefSurfaces(unittest.TestCase):
+    def test_msa_gfa_and_ref_match_cli(self):
+        rng = random.Random(103)
+        base = random_seq(rng, 200)
+        alt = base[:90] + "TTAACC" + base[90:]
+        reads = [base, alt, base]
+        # msa matches `plegma poa -r 1`
+        cli_msa = [seq for _, seq in cli(["-r", "1", "-N"], reads)]
+        self.assertEqual(plegma.msa(reads, pinned=False), cli_msa)
+        # gfa matches `plegma poa -r 3` and `-r 4` (modulo path names read_i vs r_i; compare normalized lines)
+        with tempfile.TemporaryDirectory() as d:
+            fasta = os.path.join(d, "in.fa")
+            with open(fasta, "w") as f:
+                for i, r in enumerate(reads):
+                    f.write(f">read_{i}\n{r}\n")
+            cli_gfa3 = subprocess.check_output([CLI, "poa", "-N", "-r", "3", fasta], text=True)
+            cli_gfa4 = subprocess.check_output([CLI, "poa", "-N", "-r", "4", fasta], text=True)
+            self.assertEqual(plegma.gfa(reads, include_consensus=False, pinned=False), cli_gfa3)
+            self.assertEqual(plegma.gfa(reads, include_consensus=True, pinned=False), cli_gfa4)
+            # ref_msa matches `plegma ref` unpinned and flank-pinned (lowercase + IUPAC preserved)
+            ref_reads = [base.lower(), alt[:40] + "R" + alt[41:]]
+            with open(fasta, "w") as f:
+                for i, r in enumerate(ref_reads):
+                    f.write(f">s{i}\n{r}\n")
+            flanks_fa = os.path.join(d, "flanks.fa")
+            lf, rf = random_seq(rng, 50), random_seq(rng, 50)
+            with open(flanks_fa, "w") as f:
+                f.write(f">L\n{lf}\n>R\n{rf}\n")
+            cli_ref = subprocess.check_output([CLI, "ref", "-r", "1", "-t", "2", fasta], text=True)
+            cli_ref_rows = [line for line in cli_ref.splitlines() if line and not line.startswith(">")]
+            self.assertEqual(plegma.ref_msa(ref_reads, threads=2), cli_ref_rows)
+            cli_ref_pinned = subprocess.check_output([CLI, "ref", "-r", "1", "-F", flanks_fa, fasta], text=True)
+            cli_pinned_rows = [line for line in cli_ref_pinned.splitlines() if line and not line.startswith(">")]
+            self.assertEqual(plegma.ref_msa(ref_reads, flanks=(lf, rf)), cli_pinned_rows)
+
+    def test_ref_msa_and_new_options_errors(self):
+        seqs, lengths, keep = raw_reads(["ACGT", "ACGT"])
+        flank = ctypes.c_char_p(b"AAAA")
+        r = LIB.plegma_ref_msa(2, seqs, lengths, flank, 4, None, 0, None)
+        self.assertIn(b"both left_flank and right_flank", LIB.plegma_result_error(r))
+        LIB.plegma_result_free(r)
+        with self.assertRaises(ValueError):
+            plegma.ref_msa(["ACGT", "ACGT"], flanks=("AAAA",))
+        with self.assertRaises(plegma.Error):
+            plegma.msa(["ACGT"], anchors=["inside"])
+        with self.assertRaises(plegma.Error):
+            plegma.gfa(["ACGT"], anchors=["inside"])
+
+
 if __name__ == "__main__":
     unittest.main()
