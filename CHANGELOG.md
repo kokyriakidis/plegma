@@ -4,7 +4,7 @@
 
 ### Added
 
-- Real-region tests: 5,124 of pgphase's MSA regions of HG002 (chr18-21, chr12, chr6), each plegma's exact input with
+- Real-region tests: 5,869 of pgphase's MSA regions of HG002 (chr18-21, chr12, chr6), each plegma's exact input with
   its GIAB Q100 truth haplotypes (`tests/data/regions`, `tests/region_cases.mojo`; made by `experiments/region`).
   `pixi run test` fails on any case made worse.
 - `pixi run test` builds and runs every test in parallel on all cores (`tests/run.sh`); the fuzzer runs its cases in
@@ -121,6 +121,9 @@
 - `plegma poa -i` with a starting MSA whose rows hold no letter gave an empty consensus; it is refused.
 - `reverse_complement` (`-s`) turned U into A; U is no base anywhere else and is now left as it is.
 - `guide_order` checks `k` and `w` for one or two reads too.
+- Two application threads calling the library at once, each with `threads` above 1, could hang (one caller blocked for
+  good) or crash: the runtime's `parallelize` does not take two callers. karan 6df18c3 spreads work on threads it
+  starts itself.
 - `plegma ref` without flanks refused any pair of more than some 161,700 letters together, however alike (karan's
   bound, taken from the lengths); karan a77801a refuses only a pair whose search passes the memory allowed.
 
@@ -165,11 +168,6 @@
 - `experiments/validate/coverage.sh`: which blocks of the library each check runs. Four test files for the blocks
   none ran (`tests/test_cover_*.mojo`, `python/test_cover_surfaces.py`), and `golden.py` widened to 13,453 command
   runs with the C API's and the command line's refusals and `PLEGMA_TRACE`'s lines.
-
-### Known
-
-- Two application threads calling the shared library at once, each with `threads` above 1, can hang or crash
-  (karan's `spread` over Mojo's `parallelize`; reported). Several caller threads are safe with `threads` 1 per call.
 
 ## 0.4.0 (2026-10-27)
 

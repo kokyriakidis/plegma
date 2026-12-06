@@ -134,9 +134,8 @@ PLEGMA_TRACE=poa,polish plegma poa -N la.fa > cons.fa
 and returns what `plegma poa -r 0 [-H model]` writes, byte for byte: one sequence, or the left and right sides when
 no read spans both anchors and they could not be joined.
 
-- **Threads & batching**: every call is re-entrant; a homopolymer model is loaded once and shared read-only by every
-  thread. Calls made at once from several threads must each keep `threads` at 1: two such calls with more can hang (a
-  known fault, see the changelog). Callers assembling many windows in a loop can reuse a per-thread `plegma_scratch` (`plegma::Scratch` in C++,
+- **Threads & batching**: every call is re-entrant, whatever `threads` each asks for; a homopolymer model is loaded
+  once and shared read-only by every thread. Callers assembling many windows in a loop can reuse a per-thread `plegma_scratch` (`plegma::Scratch` in C++,
   `plegma.Scratch` in Python, `ConsensusScratch` in Mojo) to avoid reallocating buffers across calls, or pass many
   independent loci at once to `plegma_*_batch` (`plegma::consensusBatch` / `clusteredConsensusBatch` /
   `phasedConsensusBatch` in C++, `plegma.*_batch` in Python and Mojo) to parallelize across `threads` with one scratch
@@ -369,7 +368,7 @@ slower on two of the next four.
 ## Development
 
 ```sh
-pixi run test         # every unit test, in parallel on all cores, then 5,124 real HG002 regions scored against the truth
+pixi run test         # every unit test, in parallel on all cores, then 5,869 real HG002 regions scored against the truth
 pixi run test-regions # the real regions alone (experiments/region/README.md)
 pixi run test-capi    # C/C++ API: threads sharing a model, wrong arguments, empty and odd reads
 pixi run test-python  # Python bindings

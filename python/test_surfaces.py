@@ -597,5 +597,45 @@ class Letters(unittest.TestCase):
             self.assertEqual(raw_consensus(reads, raw_options()), on_cli, f"a {letter} in six of nine reads")
 
 
+class ConcurrentCallers(unittest.TestCase):
+    def test_callers_at_once_each_with_threads_finish(self):
+        """Two application threads calling at once, each with threads 2, left one blocked for good and four with four
+        crashed (the runtime's parallelize entered from two foreign threads; karan 6df18c3 spreads on threads it starts
+        itself). In a process of its own, so a hang ends as a timeout: every caller finishes its calls and gets what
+        one caller alone gets."""
+        script = """
+import random, sys, threading
+sys.path.insert(0, sys.argv[1])
+import plegma
+rng = random.Random(3)
+truth = "".join(rng.choice("ACGT") for _ in range(600))
+other = truth[:300] + "ACGTTGCA" + truth[300:]
+reads = [(truth if k % 2 else other) for k in range(16)]
+labels = [k % 2 for k in range(16)]
+def call(kind, threads):
+    if kind == "consensus":
+        return plegma.consensus(reads, pinned=False, threads=threads)
+    if kind == "clustered":
+        return sorted(plegma.clustered_consensus(reads, pinned=False, threads=threads).consensus)
+    return plegma.phased_consensus(reads, labels, pinned=False, threads=threads).consensus
+for kind, callers, threads in (("clustered", 2, 2), ("consensus", 2, 2), ("phased", 4, 4)):
+    want = call(kind, 1)
+    done = [0] * callers
+    def work(k):
+        for _ in range(40):
+            assert call(kind, threads) == want
+            done[k] += 1
+    workers = [threading.Thread(target=work, args=(k,), daemon=True) for k in range(callers)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join(timeout=100)
+    assert done == [40] * callers, (kind, done)
+print("finished")
+"""
+        out = subprocess.run([sys.executable, "-c", script, HERE], capture_output=True, text=True, timeout=400)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "finished"), out.stderr[-600:])
+
+
 if __name__ == "__main__":
     unittest.main()
