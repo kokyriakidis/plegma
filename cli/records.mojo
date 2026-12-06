@@ -100,6 +100,10 @@ def _headers(bytes: Span[UInt8, _]) -> List[String]:
         var trimmed = end
         if trimmed > start and bytes[trimmed - 1] == _RETURN:
             trimmed -= 1
+        # A FASTA header starts its line (sporos reads `>` after a space as sequence, and the records' headers
+        # went one off).
+        if not fastq:
+            start = i
         if fastq or (start < trimmed and bytes[start] == UInt8(ord(">"))):
             out.append(String(StringSpan(unsafe_from_utf8=bytes[start + 1 : max(trimmed, start + 1)])))
         if fastq:

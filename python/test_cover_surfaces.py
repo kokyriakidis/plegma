@@ -307,6 +307,19 @@ class CliRuns(unittest.TestCase):
             self.assertEqual((out.returncode, out.stderr), (0, ""), name)
             self.assertEqual([s for _, s in records(out.stdout)], want, name)
 
+    def test_a_header_starts_its_line(self):
+        """cli/records.mojo `_headers`: a `>` after a space is sequence to the FASTA reader, and no record's header.
+        Counted as one, it gave every later record the header before its own: here read b the tag `anchor=left` of a
+        line inside read a, and the trace said one left read where every read spans."""
+        rng = random.Random(127)
+        truth = random_seq(rng, 160)
+        text = f">a\n{truth[:80]}\n >fake anchor=left\n{truth[80:]}\n>b\n{truth}\n>c\n{truth}\n"
+        with open(self.path("led.fa"), "w") as f:
+            f.write(text)
+        out = run(["poa", "-r", "1", self.path("led.fa")], env={**os.environ, "PLEGMA_TRACE": "poa"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("3 reads: 3 spanning, 0 left, 0 right", out.stderr)
+
     def test_a_cluster_of_a_starting_msas_rows_alone(self):
         """cli/plegma_cli.mojo:221: `-i` with `-d 2` where the starting MSA's rows are one haplotype and the reads
         another: the first cluster holds the three rows alone (0,1,2; no read to polish against) and its consensus
