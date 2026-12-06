@@ -488,21 +488,20 @@ struct Graph(Movable, Sized):
         return path^
 
     def column_order(self) raises -> List[Int]:
-        """Each column's place left to right: a topological order of the columns (Kahn's)."""
+        """Each column's place left to right: a topological order of the columns (Kahn's), of those ready the one made
+        first, so where no path orders two columns they keep the order they were made in (`from_msa`'s, an MSA's)."""
         var count = self.column_count()
         var incoming = List[Int32](length=count, fill=0)
         for e in range(len(self.edge_to)):
             incoming[Int(self.columns[Int(self.edge_to[e])])] += 1
-        var ready = List[Int]()
+        var ready = List[Int]()  # a min-heap of column ids
         for c in range(count):
             if incoming[c] == 0:
-                ready.append(c)
+                _heap_push(ready, c)
         var place = List[Int](length=count, fill=-1)
         var next = 0
-        var head = 0
-        while head < len(ready):
-            var c = ready[head]
-            head += 1
+        while len(ready) > 0:
+            var c = _heap_pop(ready)
             place[c] = next
             next += 1
             var m = Int(self.column_first[c])
@@ -512,7 +511,7 @@ struct Graph(Movable, Sized):
                     var b = Int(self.columns[Int(self.edge_to[e])])
                     incoming[b] -= 1
                     if incoming[b] == 0:
-                        ready.append(b)
+                        _heap_push(ready, b)
                     e = Int(self.next_out[e])
                 m = Int(self.column_next[m])
         if next != count:
@@ -529,6 +528,34 @@ struct Graph(Movable, Sized):
                 row[place[Int(self.columns[Int(node)])]] = self.bases[Int(node)]
             rows.append(String(unsafe_from_utf8=row))
         return rows^
+
+
+def _heap_push(mut heap: List[Int], value: Int):
+    """`value` into the binary min-heap `heap`."""
+    heap.append(value)
+    var at = len(heap) - 1
+    while at > 0 and heap[(at - 1) // 2] > heap[at]:
+        heap.swap_elements(at, (at - 1) // 2)
+        at = (at - 1) // 2
+
+
+def _heap_pop(mut heap: List[Int]) -> Int:
+    """The least value of the non-empty binary min-heap `heap`, taken out."""
+    var least = heap[0]
+    var last = heap.pop()
+    if len(heap) > 0:
+        heap[0] = last
+        var at = 0
+        while True:
+            var low = at
+            for child in [2 * at + 1, 2 * at + 2]:
+                if child < len(heap) and heap[child] < heap[low]:
+                    low = child
+            if low == at:
+                break
+            heap.swap_elements(at, low)
+            at = low
+    return least
 
 
 def _spread_vote(

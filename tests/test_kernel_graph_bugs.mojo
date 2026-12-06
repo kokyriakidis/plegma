@@ -104,5 +104,26 @@ def test_guide_order_puts_identical_short_reads_first() raises:
         assert_true(order[0] != 0 and order[1] != 0, String(t"{length} letters: the unrelated read placed first"))
 
 
+def test_from_msa_then_msa_keeps_an_all_gap_column_in_place() raises:
+    """Claim 2. `from_msa(rows).msa()` should give the rows back. An all-gap column has no node and no edge, so
+    `column_order` (Kahn's, columns in index order among the ready) places it first among the columns ready at the
+    start: AC-G comes back A-CG. The rows still spell their sequences."""
+    var names: List[String] = ["a", "b"]
+    var rows: List[String] = ["AC-G", "AC-G"]
+    var again = Graph.from_msa(names, rows).msa()
+    assert_equal(again[0], rows[0])
+
+
+def test_from_msa_then_msa_keeps_unlinked_columns_in_place() raises:
+    """Claim 2, without an all-gap column: a column no row links to the one before it (G of --G, after AC-) is
+    ready at the start too and moves ahead of C: AC-/--G comes back A-C/-G-, an MSA with the same columns in
+    another order."""
+    var names: List[String] = ["a", "b"]
+    var rows: List[String] = ["AC-", "--G"]
+    var again = Graph.from_msa(names, rows).msa()
+    assert_equal(again[0], rows[0])
+    assert_equal(again[1], rows[1])
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
