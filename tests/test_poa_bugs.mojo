@@ -99,5 +99,35 @@ def test_poa_with_fewer_anchors_than_reads_raises() raises:
         _ = poa(names, seqs, [BOTH], PoaOptions(), Graph())
 
 
+def test_one_sided_reads_give_one_consensus_in_any_input_order() raises:
+    """`plegma poa -p` (the default) promises "the consensus is the same in any input order". With no spanning read
+    each side is built longest read first; ties went by input place (`_longest_first`), so two one-sided reads of
+    one length changed places with the input order. Ties now go by letter order. Six left and six right reads at 8% (the tenth set of seed 5): left
+    reads 2 and 3 are both 801 letters, and swapping only those two changes the unpolished consensus (1199 letters
+    one way; polished, 1200 against 1201). The guide order of spanning reads is order-free
+    (test_verify_poa.mojo::test_guide_order_gives_one_consensus_for_any_input_order)."""
+    seed(5)
+    _ = _random(600)
+    var seqs = List[List[UInt8]]()
+    var anchors = List[Int]()
+    for _ in range(10):
+        var t = _random(1200)
+        seqs = List[List[UInt8]]()
+        anchors = List[Int]()
+        for k in range(12):
+            var anchor = LEFT if k < 6 else RIGHT
+            seqs.append(_mutated(_slice(t, 0, 800) if anchor == LEFT else _slice(t, 400, 1200), 0.08))
+            anchors.append(anchor)
+    assert_equal(len(seqs[2]), len(seqs[3]))
+    var options = ConsensusOptions()
+    options.polish_rounds = 0
+    options.likely_rounds = 0
+    var swapped = seqs.copy()
+    var held = swapped[2].copy()
+    swapped[2] = swapped[3].copy()
+    swapped[3] = held^
+    assert_true(consensus(swapped^, anchors, options=options) == consensus(seqs^, anchors, options=options))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

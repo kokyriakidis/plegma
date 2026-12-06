@@ -41,7 +41,7 @@ from .kernel import (
     Topology,
     Workspace,
 )
-from .order import guide_order
+from .order import _before, guide_order
 from .pinned import (
     WindowScratch,
     _PinnedWorker,
@@ -1116,15 +1116,16 @@ def _ordered(seqs: List[List[UInt8]], reads: List[Int], order: Int, threads: Int
 
 
 def _longest_first(seqs: List[List[UInt8]], reads: List[Int]) -> List[Int]:
-    """`reads` longest first, input order among equals."""
-    var keys = List[UInt64]()
-    for r in reads:
-        var inv_len = UInt64(0xFFFFFFFF - min(len(seqs[r]), 0xFFFFFFFF))
-        keys.append((inv_len << 32) | UInt64(r))
-    sort(keys)
-    var out = List[Int](capacity=len(keys))
-    for key in keys:
-        out.append(Int(key & 0xFFFFFFFF))
+    """`reads` longest first, then in letter order (`order._before`; identical ones keep their order, being
+    interchangeable), so the order, and the consensus built in it, is the same for any input order."""
+    var out = List[Int](capacity=len(reads))
+    for r in reads:  # insertion: stable, and a region's one-sided reads are few
+        var at = len(out)
+        out.append(r)
+        while at > 0 and _before(seqs[r], seqs[out[at - 1]]):
+            out[at] = out[at - 1]
+            at -= 1
+        out[at] = r
     return out^
 
 
