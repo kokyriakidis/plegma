@@ -8,8 +8,9 @@ from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .consensus import ConsensusOptions, ConsensusScratch, consensus
-from .homopolymer import HomopolymerModel
-from .kernel import INSIDE, LEFT, RIGHT, Scoring
+from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
+from .alphabet import reverse_complement
+from .kernel import BOTH, INSIDE, LEFT, RIGHT, Scoring
 
 
 @fieldwise_init
@@ -18,7 +19,9 @@ struct Placement(Copyable, Movable):
     and the consensus not, `D` one the consensus has and the read not), its `cost` under the scoring's costs, and
     the spans it covers, consensus letters `consensus_start ..< consensus_end` and read letters `read_start ..<
     read_end` (a read anchored at one end, or inside, covers part of the consensus); and its `margin`, how much more
-    the next cheapest cluster costs it: 0 where its cluster placed it, or where two clusters tie."""
+    the next cheapest cluster costs it: 0 where its cluster placed it, or where two clusters tie; `reversed` when,
+    under `options.poa.strand`, the read was reverse-complemented to the others' strand (the CIGAR is the reverse
+    complement's)."""
 
     var cluster: Int
     var cigar: String
@@ -28,6 +31,7 @@ struct Placement(Copyable, Movable):
     var read_start: Int
     var read_end: Int
     var margin: Int
+    var reversed: Bool
 
 
 struct Clustered(Movable):
@@ -78,6 +82,33 @@ def _aligned(
     mut aligner: Aligner, consensus: List[UInt8], seq: List[UInt8], anchor: Int, costs: Costs
 ) raises -> Alignment:
     return aligner.align(Span(consensus), Span(seq), costs, _mode(anchor), ties=Ties.LEFT)
+
+
+def _oriented(
+    mut aligner: Aligner, mut seqs: List[List[UInt8]], anchors: List[Int], mut strands: List[Int]
+) raises -> List[Bool]:
+    """`options.poa.strand` for several consensus sequences: each spanning read (`BOTH`) turned to the longest
+    spanning read's strand where its reverse complement is nearer that read (unit edit distance), its `strands` entry
+    swapped (0 and 1) with it; one-sided reads as given, as `poa`'s strand check leaves them. Which reads turned."""
+    var turned = List[Bool](length=len(seqs), fill=False)
+    var longest = -1
+    for r in range(len(seqs)):
+        if anchors[r] == BOTH and (longest < 0 or len(seqs[r]) > len(seqs[longest])):
+            longest = r
+    if longest < 0:
+        return turned^
+    var guide = seqs[longest].copy()
+    for r in range(len(seqs)):
+        if r == longest or anchors[r] != BOTH:
+            continue
+        var other = reverse_complement(seqs[r])
+        var as_given = aligner.distance(Span(guide), Span(seqs[r]), Costs.edit(), Mode.GLOBAL)
+        if aligner.distance(Span(guide), Span(other), Costs.edit(), Mode.GLOBAL) < as_given:
+            seqs[r] = other^
+            turned[r] = True
+            if len(strands) > 0 and strands[r] != STRAND_UNKNOWN:
+                strands[r] = 1 - strands[r]
+    return turned^
 
 
 def _consensus_of(
@@ -142,6 +173,7 @@ def _place_one(
         found.query_start,
         found.query_end,
         margin,
+        False,
     )
 
 
@@ -171,7 +203,7 @@ def _placed(
             order.append((UInt64(weight_r) << 32) | UInt64(r))
         sort(order)
         order.reverse()
-        var placements = List[Placement](length=n, fill=Placement(0, String(), 0, 0, 0, 0, 0, 0))
+        var placements = List[Placement](length=n, fill=Placement(0, String(), 0, 0, 0, 0, 0, 0, False))
         var failed = List[Bool](length=n, fill=False)
         var placements_p = placements.unsafe_ptr()
         var failed_p = failed.unsafe_ptr()

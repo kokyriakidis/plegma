@@ -223,5 +223,58 @@ def test_g_three_clusters_keep_every_spanning_read() raises:
     )
 
 
+def test_i_strand_checked_reads_are_placed_on_their_strand() raises:
+    """i. With options.poa.strand, the POA builds on reverse-complemented copies of the reads that score poorly, but
+    clustered_consensus moved and placed each read as given: half the reads of two haplotypes given reverse-
+    complemented, every such read landed in cluster 0 at a cost of ~2,970. Every spanning read is now turned to one
+    strand first (`_oriented`), and its placement says so (`reversed`)."""
+    seed(3)
+    var one = _random(500)
+    var two = _snps(one, 25, 50)
+    var reads = List[List[UInt8]]()
+    for k in range(20):
+        var s = one.copy() if k % 2 == 0 else two.copy()
+        reads.append(reverse_complement(s) if k % 4 >= 2 else s^)
+    var o = _unpinned()
+    o.poa.strand = True
+    var got = clustered_consensus(reads.copy(), max_clusters=2, min_freq=0.25, options=o)
+    assert_equal(len(got.consensus), 2)
+    var wrong = 0
+    var worst = 0
+    for r in range(20):
+        ref p = got.placements[r]
+        var truth = one.copy() if r % 2 == 0 else two.copy()
+        if got.consensus[p.cluster] != truth:
+            wrong += 1
+        worst = max(worst, p.cost)
+        assert_equal(p.reversed, r % 4 >= 2, String(t"read {r}'s orientation"))
+    assert_equal(
+        wrong, 0, String(t"{wrong} of 20 reads in the other haplotype's cluster; worst placement cost {worst}")
+    )
+    assert_true(worst == 0, String(t"an error-free read placed at cost {worst}"))
+
+
+def test_i_phased_places_strand_checked_reads_as_given() raises:
+    """i, phased_consensus: the same reads labelled by haplotype make both haplotypes right, and the reverse-
+    complemented ones were placed as given, at cost ~2,970; they are placed on the strand they were turned to now."""
+    seed(3)
+    var one = _random(500)
+    var two = _snps(one, 25, 50)
+    var reads = List[List[UInt8]]()
+    var haps = List[Int]()
+    for k in range(20):
+        var s = one.copy() if k % 2 == 0 else two.copy()
+        reads.append(reverse_complement(s) if k % 4 >= 2 else s^)
+        haps.append(k % 2)
+    var o = _unpinned()
+    o.poa.strand = True
+    var phased = phased_consensus(reads.copy(), haps, options=o)
+    var phased_worst = 0
+    for r in range(20):
+        phased_worst = max(phased_worst, phased.placements[r].cost)
+    assert_true(phased.consensus[0] == one and phased.consensus[1] == two, "phased: the haplotypes")
+    assert_equal(phased_worst, 0, String(t"phased: an error-free read placed at cost {phased_worst}"))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -13,7 +13,7 @@ from .cigar import ALIGN_MATCH, INSERTION, MATCH, haplotype_at, query_at
 from .consensus import ConsensusOptions, ConsensusScratch, _check
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE
-from .placement import Clustered, _consensus_of, _placed, alignment_costs
+from .placement import Clustered, _consensus_of, _oriented, _placed, alignment_costs
 from .runs import (
     _align_group_reads,
     _best_length,
@@ -397,6 +397,16 @@ def phased_consensus(
     if len(haplotypes) != n:
         raise Error(t"{len(haplotypes)} haplotypes for {n} sequences")
     _check(n, anchors, strands)
+    if options.poa.strand:  # every spanning read on one strand first; then no read turns again
+        var given_anchors = anchors.copy() if len(anchors) > 0 else List[Int](length=len(seqs), fill=BOTH)
+        var given_strands = strands.copy()
+        var turned = _oriented(scratch.aligner, seqs, given_anchors, given_strands)
+        var forward = options.copy()
+        forward.poa.strand = False
+        var out = phased_consensus(scratch, seqs^, haplotypes, anchors, given_strands, forward, homopolymers)
+        for r in range(len(turned)):
+            out.placements[r].reversed = turned[r]
+        return out^
     var anchor_of = anchors.copy() if len(anchors) > 0 else List[Int](length=n, fill=BOTH)
     var strand_of = strands.copy() if len(strands) > 0 else List[Int](length=n, fill=STRAND_UNKNOWN)
     var build_anchor = anchor_of.copy()

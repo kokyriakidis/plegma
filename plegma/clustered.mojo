@@ -11,7 +11,7 @@ from .consensus import ConsensusOptions, ConsensusScratch, _check
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
-from .placement import Clustered, _aligned, _consensus_of, _placed, alignment_costs
+from .placement import Clustered, _aligned, _consensus_of, _oriented, _placed, alignment_costs
 from .poa import poa_with_scratch
 from .runs import (
     _align_group_reads,
@@ -176,6 +176,18 @@ def clustered_consensus(
     if not (min_freq >= 0.0 and min_freq <= 1.0):
         raise Error(t"min_freq {min_freq}: must be within 0 and 1")
     _check(n, anchors, strands)
+    if options.poa.strand:  # every spanning read on one strand first; then no read turns again
+        var given_anchors = anchors.copy() if len(anchors) > 0 else List[Int](length=len(seqs), fill=BOTH)
+        var given_strands = strands.copy()
+        var turned = _oriented(scratch.aligner, seqs, given_anchors, given_strands)
+        var forward = options.copy()
+        forward.poa.strand = False
+        var out = clustered_consensus(
+            scratch, seqs^, anchors, given_strands, max_clusters, min_freq, forward, homopolymers
+        )
+        for r in range(len(turned)):
+            out.placements[r].reversed = turned[r]
+        return out^
     var anchor_of = anchors.copy() if len(anchors) > 0 else List[Int](length=n, fill=BOTH)
     var strand_of = strands.copy() if len(strands) > 0 else List[Int](length=n, fill=STRAND_UNKNOWN)
     var out = Clustered()
