@@ -4,7 +4,7 @@ from std.testing import TestSuite, assert_equal, assert_true
 
 from plegma.bands import REPEAT_DISTANCE, REPEAT_K, RepeatMask, _periods, _segments
 from plegma.clusters import cluster_rows
-from plegma.order import guide_order
+from plegma.order import _before, _ranks, guide_order
 
 
 def _rng_seq(seed: UInt64, length: Int) -> List[UInt8]:
@@ -29,6 +29,24 @@ def _mutate(seq: List[UInt8], seed: UInt64) -> List[UInt8]:
         else:
             out.append(seq[i])
     return out^
+
+
+def test_ranks_are_the_content_order() raises:
+    """`_ranks` against `_before` on every pair: reads of several lengths, some identical, some alike to their last
+    letter."""
+    var base = _rng_seq(5, 300)
+    var seqs = List[List[UInt8]]()
+    for i in range(40):
+        var read = _mutate(base, UInt64(i % 13)) if i % 3 > 0 else base.copy()
+        if i % 5 == 0:
+            read.resize(280 + i, UInt8(65))
+        if i % 7 == 0:
+            read[len(read) - 1] = UInt8(67)
+        seqs.append(read^)
+    var ranks = _ranks(seqs)
+    for i in range(len(seqs)):
+        for j in range(len(seqs)):
+            assert_equal(ranks[i] < ranks[j], _before(seqs[i], seqs[j]))
 
 
 def test_guide_order_parallel_matches_serial_and_is_permutation() raises:

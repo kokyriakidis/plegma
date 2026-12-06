@@ -65,6 +65,27 @@ def _before(a: List[UInt8], b: List[UInt8]) -> Bool:
     return False
 
 
+def _ranks(seqs: List[List[UInt8]]) -> List[Int]:
+    """Each sequence's place in `_before`'s order, identical ones sharing a place: `_before(seqs[i], seqs[j])` is
+    `ranks[i] < ranks[j]`. The guide order asks it of every pair, and reads of one locus share long beginnings."""
+    var by_content = List[Int](capacity=len(seqs))
+    for i in range(len(seqs)):
+        var low = 0
+        var high = len(by_content)
+        while low < high:
+            var middle = (low + high) // 2
+            if _before(seqs[i], seqs[by_content[middle]]):
+                high = middle
+            else:
+                low = middle + 1
+        by_content.insert(low, i)
+    var ranks = List[Int](length=len(seqs), fill=0)
+    for k in range(1, len(by_content)):
+        var apart = _before(seqs[by_content[k - 1]], seqs[by_content[k]])
+        ranks[by_content[k]] = ranks[by_content[k - 1]] + (1 if apart else 0)
+    return ranks^
+
+
 def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int = 1) raises -> List[Int]:
     """abPOA's progressive order of `seqs`: the most similar pair by minimizer multiset Jaccard first, then repeatedly
     the sequence with the highest summed similarity to those placed. Of the first pair, and in ties, the sequences
@@ -133,9 +154,11 @@ def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int 
                 similar[i * n + j] = value
                 similar[j * n + i] = value
 
-    def ahead(i: Int, j: Int) {imm seqs} -> Bool:
+    var ranks = _ranks(seqs)
+
+    def ahead(i: Int, j: Int) {imm ranks} -> Bool:
         """Whether `i` goes before `j` of a pair."""
-        return _before(seqs[i], seqs[j])
+        return ranks[i] < ranks[j]
 
     var best = -1.0
     var first = 0
@@ -162,7 +185,7 @@ def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int 
         for i in range(n):
             if placed[i]:
                 continue
-            if pick < 0 or total[i] > total[pick] or (total[i] == total[pick] and _before(seqs[i], seqs[pick])):
+            if pick < 0 or total[i] > total[pick] or (total[i] == total[pick] and ranks[i] < ranks[pick]):
                 pick = i
         order.append(pick)
         placed[pick] = True
