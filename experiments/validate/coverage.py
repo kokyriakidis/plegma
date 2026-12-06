@@ -13,16 +13,31 @@ anything with PLEGMA_COV=<table>: the table is a file every process maps shared,
 `report` prints, per file, the blocks each table marked and, with --missing, every block none of the named tables
 marked (file:line, its function), which is what a byte-for-byte comparison over those corpora cannot see change.
 
-Not marked: one-line bodies (`if x: return`), conditional expressions, comprehensions, and the functions in SKIP
-(run at compile time, where no external call is allowed).
+Not marked: one-line bodies (`if x: return`), conditional expressions, comprehensions, and what runs at compile time,
+where no external call is allowed (SKIP, and constructors that take nothing).
 """
 import os
 import re
 import sys
 
 BLOCK = re.compile(r"(if|elif|else|for|while|def|case|try|except|finally)\b")
-# Run at compile time (a lane constant; default arguments: an empty model, default options).
-SKIP = {"plegma/kernel_simd.mojo:_neg", "plegma/homopolymer.mojo:__init__", "plegma/consensus.mojo:__init__"}
+# Run at compile time (a lane constant), where no external call is allowed. So is any constructor that can be called
+# with nothing: a default argument (`options: PoaOptions = PoaOptions()`) is built at compile time.
+SKIP = {"plegma/kernel_simd.mojo:_neg"}
+
+
+def takes_nothing(signature):
+    """Whether a `def __init__(out self, ...)` has a default for every argument."""
+    inside = signature[signature.index("(") + 1 : signature.rindex(")")]
+    arguments, depth, word = [], 0, ""
+    for c in inside + ",":
+        depth += (c in "([") - (c in ")]")
+        if c == "," and depth == 0:
+            arguments.append(word.strip())
+            word = ""
+        else:
+            word += c
+    return all("=" in a for a in arguments if a and a not in ("out self", "*", "/"))
 SHIM = r"""
 #include <fcntl.h>
 #include <stdlib.h>
@@ -95,11 +110,13 @@ def instrument(text, first, name):
         kind, ind = found.group(1), indent(lines[i])
         while functions and functions[-1][0] >= ind:
             functions.pop()
-        if kind == "def":
-            functions.append((ind, re.match(r"\s*def (\w+)", lines[i]).group(1)))
         j = i
         while j + 1 < len(code) and at_depth[j + 1] > 0:
             j += 1
+        if kind == "def":
+            name_of = re.match(r"\s*def (\w+)", lines[i]).group(1)
+            built = name_of == "__init__" and takes_nothing(" ".join(code[i : j + 1]))
+            functions.append((ind, "" if built else name_of))
         if not code[j].rstrip().endswith(":"):
             continue  # a one-line body, or no block at all
         b = j + 1
@@ -112,7 +129,7 @@ def instrument(text, first, name):
         if b >= len(code) or indent(lines[b]) <= ind or code[b].strip() == "...":
             continue
         function = functions[-1][1] if functions else ""
-        if name + ":" + function in SKIP:
+        if function == "" and functions or name + ":" + function in SKIP:
             continue
         marks[b] = (first + len(marks), i + 1, kind, function, indent(lines[b]))
     out = []

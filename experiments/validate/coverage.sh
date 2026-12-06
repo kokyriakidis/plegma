@@ -45,4 +45,6 @@ python3 -I experiments/validate/coverage.py report . golden="$out/golden.cov" re
 python3 -I experiments/validate/coverage.py report . golden="$out/golden.cov" regions="$out/regions.cov" \
     tests="$out/tests.cov" --missing golden+regions+tests | sed -n '/^marked by none/,$p' > "$out/all_missing.txt"
 cat "$out/report.txt"
+unbuilt=$(grep -c '^BUILD' "$out/tests.log")
+[ "$unbuilt" -eq 0 ] || echo "WARNING: $unbuilt tests did not build marked ($out/tests.log): what only they run counts as unrun"
 echo "the gate misses $(($(wc -l < "$out/gate_missing.txt") - 1)) blocks ($out/gate_missing.txt); every check together $(($(wc -l < "$out/all_missing.txt") - 1)) ($out/all_missing.txt)"
