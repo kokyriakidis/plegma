@@ -125,6 +125,71 @@ def _assign_builder_read(
     return (best, is_telling)
 
 
+def _assign_builders(
+    mut aligner: Aligner,
+    against: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    builders: List[Int],
+    build_anchor: List[Int],
+    label: List[Int],
+    threads: Int,
+    mut bests: List[Int],
+    mut tells: List[Bool],
+) raises:
+    """Each builder read's nearest consensus of `against` and whether it tells them apart (`_assign_builder_read`),
+    into `bests` and `tells` by its place in `builders`: across the workers when there are threads, a read whose
+    worker failed weighed again here (where it raises as it would have)."""
+    var moving = MOVING_COSTS
+    var n_builders = len(builders)
+    var assign_workers = thread_count(threads, n_builders)
+    var spread_them = assign_workers > 1 and n_builders >= 2
+    # Not spread: every read is weighed in the loop below, as one a worker failed on is.
+    var failed = List[Bool](length=n_builders, fill=not spread_them)
+    if spread_them:
+        var bests_p = bests.unsafe_ptr()
+        var tells_p = tells.unsafe_ptr()
+        var failed_p = failed.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+
+        def assign_worker(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_builders,
+            imm builders,
+            imm label,
+            imm against,
+            imm seqs,
+            imm build_anchor,
+            imm moving,
+            imm bests_p,
+            imm tells_p,
+            imm failed_p,
+        }:
+            var local_aligner = Aligner(warm=False)
+            while True:
+                var idx = Int(taken.fetch_add(1))
+                if idx >= n_builders:
+                    return
+                var r = builders[idx]
+                try:
+                    var assigned = _assign_builder_read(
+                        local_aligner, against, seqs[r], build_anchor[r], label[r], moving
+                    )
+                    bests_p[unsafe_offset=idx] = assigned[0]
+                    tells_p[unsafe_offset=idx] = assigned[1]
+                except:
+                    failed_p[unsafe_offset=idx] = True
+
+        spread(assign_worker, assign_workers, assign_workers)
+    for idx in range(n_builders):
+        if failed[idx]:
+            var r = builders[idx]
+            var assigned = _assign_builder_read(aligner, against, seqs[r], build_anchor[r], label[r], moving)
+            bests[idx] = assigned[0]
+            tells[idx] = assigned[1]
+
+
 def _nearest_cluster_for_read(
     mut aligner: Aligner,
     against: List[List[UInt8]],
@@ -240,79 +305,17 @@ def clustered_consensus(
             var moves = 0
             var next = List[List[Int]](length=len(made), fill=List[Int]())
             var against = _cut(scratch.aligner, made, side)
-            var assign_workers = thread_count(threads, len(builders))
-            if assign_workers > 1 and len(builders) >= 2:
-                var bests = List[Int](length=len(builders), fill=0)
-                var tells = List[Bool](length=len(builders), fill=False)
-                var failed = List[Bool](length=len(builders), fill=False)
-                var bests_p = bests.unsafe_ptr()
-                var tells_p = tells.unsafe_ptr()
-                var failed_p = failed.unsafe_ptr()
-                var taken = Atomic[Int64](0)
-                var n_builders = len(builders)
-
-                def assign_worker(
-                    slot: Int,
-                ) {
-                    mut taken,
-                    imm n_builders,
-                    imm builders,
-                    imm label,
-                    imm against,
-                    imm seqs,
-                    imm build_anchor,
-                    imm moving,
-                    imm bests_p,
-                    imm tells_p,
-                    imm failed_p,
-                }:
-                    var local_aligner = Aligner(warm=False)
-                    while True:
-                        var idx = Int(taken.fetch_add(1))
-                        if idx >= n_builders:
-                            return
-                        var r = builders[idx]
-                        try:
-                            var assigned = _assign_builder_read(
-                                local_aligner, against, seqs[r], build_anchor[r], label[r], moving
-                            )
-                            bests_p[unsafe_offset=idx] = assigned[0]
-                            tells_p[unsafe_offset=idx] = assigned[1]
-                        except:
-                            failed_p[unsafe_offset=idx] = True
-
-                spread(assign_worker, assign_workers, assign_workers)
-                for idx in range(len(builders)):
-                    var r = builders[idx]
-                    var best: Int
-                    var is_telling: Bool
-                    if failed[idx]:
-                        var assigned = _assign_builder_read(
-                            scratch.aligner, against, seqs[r], build_anchor[r], label[r], moving
-                        )
-                        best = assigned[0]
-                        is_telling = assigned[1]
-                    else:
-                        best = bests[idx]
-                        is_telling = tells[idx]
-                    telling[r] = is_telling
-                    if best != label[r]:
-                        moved = True
-                        moves += 1
-                        label[r] = best
-                    next[best].append(r)
-            else:
-                for r in builders:
-                    var assigned = _assign_builder_read(
-                        scratch.aligner, against, seqs[r], build_anchor[r], label[r], moving
-                    )
-                    var best = assigned[0]
-                    telling[r] = assigned[1]
-                    if best != label[r]:
-                        moved = True
-                        moves += 1
-                        label[r] = best
-                    next[best].append(r)
+            var bests = List[Int](length=len(builders), fill=0)
+            var tells = List[Bool](length=len(builders), fill=False)
+            _assign_builders(scratch.aligner, against, seqs, builders, build_anchor, label, threads, bests, tells)
+            for idx in range(len(builders)):
+                var r = builders[idx]
+                telling[r] = tells[idx]
+                if bests[idx] != label[r]:
+                    moved = True
+                    moves += 1
+                    label[r] = bests[idx]
+                next[bests[idx]].append(r)
             if trace.on(CLUSTERED):
                 trace.line(
                     CLUSTERED,

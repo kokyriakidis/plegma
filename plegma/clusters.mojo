@@ -70,23 +70,11 @@ def _commonest(letters: List[List[UInt8]], label: List[Int], k: Int, mode: List[
     return out^
 
 
-def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threads: Int = 1) raises -> List[List[Int]]:
-    """The rows' clusters, at most `max_clusters`, each as row indices, in order of their first rows."""
-    var n = len(rows)
-    var everyone = List[Int]()
-    for i in range(n):
-        everyone.append(i)
-    var out = List[List[Int]]()
-    if n == 0 or max_clusters < 2:
-        out.append(everyone^)
-        return out^
+def _het_columns(rows: List[String], floor: Int, mut weights: List[Int]) -> List[Int]:
+    """The columns whose second commonest letter at least `floor` rows hold (`MISSING` aside), and in `weights` what
+    a difference in each costs: `SUBSTITUTION_WEIGHT` between two letters, 1 against a gap."""
     var width = rows[0].byte_length()
-    for r in range(n):
-        if rows[r].byte_length() != width:
-            raise Error(t"cluster_rows: row {r} has {rows[r].byte_length()} columns, row 0 {width}: not one MSA")
-    var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
     var columns = List[Int]()
-    var weights = List[Int]()
     var counts = List[Int](length=256, fill=0)
     var touched = List[Int](capacity=8)
     for c in range(width):
@@ -125,26 +113,17 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
                 weights.append(SUBSTITUTION_WEIGHT if substitution else 1)
         for b in touched:
             counts[b] = 0
-    if len(columns) == 0:
-        out.append(everyone^)
-        return out^
-    # k-modes over those columns, which a few reads' errors do not move: the first mode the row nearest every other
-    # (least summed Hamming distance), each next the row furthest from the modes so far times the rows sharing its
-    # letters; then every row joins its nearest mode and each mode becomes its rows' commonest letter per column,
-    # until no row moves. Unweighted, one read's third letter in the only differing column (chr18:25,307,645, 38
-    # reads A, 38 a gap, one G) seeded the second mode, every gap row tied between the two and joined the first, and
-    # the het was lost.
-    var letters = List[List[UInt8]](capacity=n)
-    for i in range(n):
-        var key = List[UInt8](capacity=len(columns))
-        for c in columns:
-            key.append(rows[i].as_bytes()[c])
-        letters.append(key^)
+    return columns^
+
+
+def _first_mode(letters: List[List[UInt8]], weights: List[Int], threads: Int, mut sharing: List[Int]) -> Int:
+    """The row nearest every other (least summed distance, the first of equals), and in `sharing` how many rows hold
+    each row's letters."""
+    var n = len(letters)
     var first_mode = 0
     var least = Int.MAX
-    var sharing = List[Int](length=n, fill=0)
     var workers = thread_count(threads, n)
-    if workers > 1 and n >= 32 and len(columns) >= 4:
+    if workers > 1 and n >= 32 and len(weights) >= 4:
         var totals = List[Int](length=n, fill=0)
         var totals_p = totals.unsafe_ptr()
         var sharing_p = sharing.unsafe_ptr()
@@ -172,13 +151,24 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
     else:
         for i in range(n):
             var total = 0
+            var shared = 0
             for j in range(n):
                 var d = _hamming(letters[i], letters[j], weights)
                 total += d
-                sharing[i] += Int(d == 0)
+                shared += Int(d == 0)
+            sharing[i] = shared
             if total < least:
                 least = total
                 first_mode = i
+    return first_mode
+
+
+def _modes(
+    letters: List[List[UInt8]], weights: List[Int], sharing: List[Int], first_mode: Int, max_clusters: Int
+) -> List[List[UInt8]]:
+    """At most `max_clusters` starting modes: row `first_mode`'s letters, then each time the row furthest from the
+    modes so far times the rows sharing its letters, until none is apart."""
+    var n = len(letters)
     var modes = List[List[UInt8]]()
     modes.append(letters[first_mode].copy())
     while len(modes) < max_clusters:
@@ -194,9 +184,13 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
         if furthest < 0:
             break
         modes.append(letters[furthest].copy())
-    if len(modes) < 2:
-        out.append(everyone^)
-        return out^
+    return modes^
+
+
+def _k_modes(letters: List[List[UInt8]], weights: List[Int], mut modes: List[List[UInt8]]) -> List[Int]:
+    """Each row's mode after k-modes: every row joins its nearest mode (the first of equals) and each mode becomes
+    its rows' commonest letter per column, until no row moves (at most `MAX_ROUNDS`)."""
+    var n = len(letters)
     var label = List[Int](length=n, fill=-1)
     for _ in range(MAX_ROUNDS):
         var moved = False
@@ -215,6 +209,48 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
             break
         for k in range(len(modes)):
             modes[k] = _commonest(letters, label, k, modes[k])
+    return label^
+
+
+def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threads: Int = 1) raises -> List[List[Int]]:
+    """The rows' clusters, at most `max_clusters`, each as row indices, in order of their first rows."""
+    var n = len(rows)
+    var everyone = List[Int]()
+    for i in range(n):
+        everyone.append(i)
+    var out = List[List[Int]]()
+    if n == 0 or max_clusters < 2:
+        out.append(everyone^)
+        return out^
+    var width = rows[0].byte_length()
+    for r in range(n):
+        if rows[r].byte_length() != width:
+            raise Error(t"cluster_rows: row {r} has {rows[r].byte_length()} columns, row 0 {width}: not one MSA")
+    var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
+    var weights = List[Int]()
+    var columns = _het_columns(rows, floor, weights)
+    if len(columns) == 0:
+        out.append(everyone^)
+        return out^
+    # k-modes over those columns, which a few reads' errors do not move: the first mode the row nearest every other
+    # (least summed Hamming distance), each next the row furthest from the modes so far times the rows sharing its
+    # letters; then every row joins its nearest mode and each mode becomes its rows' commonest letter per column,
+    # until no row moves. Unweighted, one read's third letter in the only differing column (chr18:25,307,645, 38
+    # reads A, 38 a gap, one G) seeded the second mode, every gap row tied between the two and joined the first, and
+    # the het was lost.
+    var letters = List[List[UInt8]](capacity=n)
+    for i in range(n):
+        var key = List[UInt8](capacity=len(columns))
+        for c in columns:
+            key.append(rows[i].as_bytes()[c])
+        letters.append(key^)
+    var sharing = List[Int](length=n, fill=0)
+    var first = _first_mode(letters, weights, threads, sharing)
+    var modes = _modes(letters, weights, sharing, first, max_clusters)
+    if len(modes) < 2:
+        out.append(everyone^)
+        return out^
+    var label = _k_modes(letters, weights, modes)
     # Clusters under the floor join the nearest large cluster's mode.
     var size = List[Int](length=len(modes), fill=0)
     for i in range(n):
