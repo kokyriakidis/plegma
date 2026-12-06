@@ -534,137 +534,38 @@ def poa(
     return poa_with_scratch(names, seqs, anchors, options, start^, aligner, karan_aligner)
 
 
-def poa_with_scratch(
-    mut names: List[String],
-    mut seqs: List[List[UInt8]],
-    anchors: List[Int],
+def _side_consensus(
+    names: List[String],
+    seqs: List[List[UInt8]],
+    reads: List[Int],
     options: PoaOptions,
-    var start: Graph,
+    mode: Int,
     mut aligner: PoaScratch,
-    mut karan_aligner: Aligner,
-) raises -> Poa:
-    """As `poa`, reusing `aligner` and `karan_aligner` across calls."""
-    options.check()
-    if len(anchors) != len(seqs):
-        raise Error(t"poa: {len(anchors)} anchors for {len(seqs)} sequences")
-    for anchor in anchors:
-        if anchor != BOTH and anchor != LEFT and anchor != RIGHT:
-            raise Error(
-                t"poa: a read anchored {anchor}: only BOTH, LEFT or RIGHT reads build a POA (consensus leaves INSIDE"
-                t" reads out)"
-            )
-    if len(seqs) == 0 and len(start.paths) == 0:
-        return Poa(start^, List[Int](), List[Int]())
-    var anchor_of = ends_checked(karan_aligner, seqs, anchors, options.threads)
-    var spanning = List[Int]()
-    var left = List[Int]()
-    var right = List[Int]()
-    var strays = List[Int]()
-    for r in range(len(seqs)):
-        if anchor_of[r] == LEFT:
-            left.append(r)
-        elif anchor_of[r] == RIGHT:
-            right.append(r)
-        elif anchor_of[r] == _STRAY:
-            strays.append(r)
-        else:
-            spanning.append(r)
-    var trace = Trace()
-    if trace.on(POA):
-        for r in range(len(seqs)):
-            if anchor_of[r] != anchors[r]:
-                var now = "left" if anchor_of[r] == LEFT else ("right" if anchor_of[r] == RIGHT else "neither")
-                trace.line(POA, t"read {r} given as spanning: its ends agree with the {now} reads'")
-        var order_name = "guide" if options.order == GUIDE_ORDER else (
-            "longest first" if options.order == LONGEST_FIRST else "input"
-        )
-        trace.line(
-            POA,
-            String(
-                len(seqs),
-                " reads: ",
-                len(spanning),
-                " spanning, ",
-                len(left),
-                " left, ",
-                len(right),
-                " right; ",
-                len(start.paths),
-                " starting rows; ",
-                order_name,
-                " order, ",
-                "pinned" if options.seeded else "unpinned",
-            ),
-        )
-    var shown = List[Int]()
-    var starting = len(start.paths)
-    for p in range(starting):
-        shown.append(p)
-    var path_of = List[Int](length=len(seqs), fill=-1)
-    var graph = start^
-    if len(spanning) > 0 or len(graph.paths) > 0:
-        var reversed = _add_spanning(
-            graph, names, seqs, _ordered(seqs, spanning, options.order, options.threads), options, path_of, aligner
-        )
-        var members = List[Int]()
-        for p in range(starting):
-            members.append(p)
-        for r in spanning:
-            members.append(path_of[r])
-        var foreign = List[Int]()
-        if len(spanning) >= FOREIGN_SPANNING and len(left) + len(right) > 0:
-            var core = _letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members))
-            foreign = find_foreign(karan_aligner, core, seqs, spanning, left, right, options.threads)
-            if trace.on(POA) and len(foreign) > 0:
-                trace.line(POA, t"another copy's (no vote): reads {_listed(foreign)}")
-        var kept_left = without_reads(left, foreign)
-        var kept_right = without_reads(right, foreign)
-        _add_anchored(graph, names, seqs, _longest_first(seqs, kept_left), options, PREFIX, path_of, aligner, members)
-        _add_anchored(graph, names, seqs, _longest_first(seqs, kept_right), options, SUFFIX, path_of, aligner, members)
-        var consensus = List[List[UInt8]]()
-        if len(left) + len(right) > 0:
-            consensus.append(_letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members)))
-        _add_anchored(
-            graph,
-            names,
-            seqs,
-            _longest_first(seqs, without_reads(left, kept_left)),
-            options,
-            PREFIX,
-            path_of,
-            aligner,
-            members,
-        )
-        _add_anchored(
-            graph,
-            names,
-            seqs,
-            _longest_first(seqs, without_reads(right, kept_right)),
-            options,
-            SUFFIX,
-            path_of,
-            aligner,
-            members,
-        )
-        _add_strays(graph, names, seqs, strays, options, path_of, aligner)
-        for r in range(len(seqs)):
-            shown.append(path_of[r])
-        var out = Poa(graph^, shown^, spanning^)
-        out.consensus = consensus^
-        foreign.extend(strays.copy())
-        sort(foreign)
-        out.foreign = foreign^
-        out.anchors = as_built(anchor_of)
-        sort(reversed)
-        if trace.on(POA) and len(reversed) > 0:
-            trace.line(POA, t"reverse-complemented: reads {_listed(reversed)}")
-        out.reversed = reversed^
-        return out^
+) raises -> Tuple[List[UInt8], List[Int]]:
+    """One side's reads assembled alone (`mode` `PREFIX` for the left side, `SUFFIX` for the right): its consensus,
+    the heaviest path from its anchor, and how many reads reach each of its letters."""
+    var side = _one_side(names, seqs, reads, options, mode, aligner)
+    if mode == PREFIX:
+        var path = side[0].heaviest_path(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
+        return (_letters(side[0], path), read_reach(side[0], path, side[1], True))
+    var path = side[0].heaviest_path_backward(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
+    return (_letters(side[0], path), read_reach(side[0], path, side[1], False))
 
-    # No read spans both anchors: each side on its own (in parallel when both sides exist and threads > 1), then joined.
-    var parts = List[List[UInt8]]()
-    var left_reach = List[Int]()
-    var right_reach = List[Int]()
+
+def _two_sides(
+    names: List[String],
+    seqs: List[List[UInt8]],
+    left: List[Int],
+    right: List[Int],
+    options: PoaOptions,
+    mut aligner: PoaScratch,
+    mut parts: List[List[UInt8]],
+    mut left_reach: List[Int],
+    mut right_reach: List[Int],
+) raises:
+    """With no read spanning both anchors, each side's consensus on its own, appended to `parts` (the left first),
+    and its reads' reach: the two in parallel when both exist and there are threads, sharing them by their
+    letters."""
     if options.threads > 1 and len(left) > 0 and len(right) > 0:
         var side_parts = List[List[UInt8]](length=2, fill=List[UInt8]())
         var side_reaches = List[List[Int]](length=2, fill=List[Int]())
@@ -693,44 +594,146 @@ def poa_with_scratch(
             var local_aligner = PoaScratch()
             try:
                 if which == 0:
-                    var side = _one_side(names, seqs, left, left_options, PREFIX, local_aligner)
-                    var path = side[0].heaviest_path(local_aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-                    sp_p[unsafe_offset=0] = _letters(side[0], path)
-                    sr_p[unsafe_offset=0] = read_reach(side[0], path, side[1], True)
+                    var built = _side_consensus(names, seqs, left, left_options, PREFIX, local_aligner)
+                    sp_p[unsafe_offset=0] = built[0].copy()
+                    sr_p[unsafe_offset=0] = built[1].copy()
                 else:
-                    var side = _one_side(names, seqs, right, right_options, SUFFIX, local_aligner)
-                    var path = side[0].heaviest_path_backward(local_aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-                    sp_p[unsafe_offset=1] = _letters(side[0], path)
-                    sr_p[unsafe_offset=1] = read_reach(side[0], path, side[1], False)
+                    var built = _side_consensus(names, seqs, right, right_options, SUFFIX, local_aligner)
+                    sp_p[unsafe_offset=1] = built[0].copy()
+                    sr_p[unsafe_offset=1] = built[1].copy()
             except:
                 sf_p[unsafe_offset=which] = True
 
         spread(build_side, 2, 2)
         if side_failed[0]:
-            var side = _one_side(names, seqs, left, options, PREFIX, aligner)
-            var path = side[0].heaviest_path(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-            side_parts[0] = _letters(side[0], path)
-            side_reaches[0] = read_reach(side[0], path, side[1], True)
+            var built = _side_consensus(names, seqs, left, options, PREFIX, aligner)
+            side_parts[0] = built[0].copy()
+            side_reaches[0] = built[1].copy()
         if side_failed[1]:
-            var side = _one_side(names, seqs, right, options, SUFFIX, aligner)
-            var path = side[0].heaviest_path_backward(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-            side_parts[1] = _letters(side[0], path)
-            side_reaches[1] = read_reach(side[0], path, side[1], False)
+            var built = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
+            side_parts[1] = built[0].copy()
+            side_reaches[1] = built[1].copy()
         parts.append(side_parts[0].copy())
         parts.append(side_parts[1].copy())
         left_reach = side_reaches[0].copy()
         right_reach = side_reaches[1].copy()
     else:
         if len(left) > 0:
-            var side = _one_side(names, seqs, left, options, PREFIX, aligner)
-            var path = side[0].heaviest_path(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-            parts.append(_letters(side[0], path))
-            left_reach = read_reach(side[0], path, side[1], True)
+            var built = _side_consensus(names, seqs, left, options, PREFIX, aligner)
+            parts.append(built[0].copy())
+            left_reach = built[1].copy()
         if len(right) > 0:
-            var side = _one_side(names, seqs, right, options, SUFFIX, aligner)
-            var path = side[0].heaviest_path_backward(aligner.order_of(side[0]), side[1], ANCHOR_SPREAD)
-            parts.append(_letters(side[0], path))
-            right_reach = read_reach(side[0], path, side[1], False)
+            var built = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
+            parts.append(built[0].copy())
+            right_reach = built[1].copy()
+
+
+def _with_spanning(
+    var graph: Graph,
+    mut names: List[String],
+    mut seqs: List[List[UInt8]],
+    var spanning: List[Int],
+    left: List[Int],
+    right: List[Int],
+    var strays: List[Int],
+    anchor_of: List[Int],
+    options: PoaOptions,
+    mut aligner: PoaScratch,
+    mut karan_aligner: Aligner,
+    trace: Trace,
+) raises -> Poa:
+    """The POA of reads some of which span both anchors (or of a starting `graph`): the spanning reads in order, the
+    one-sided reads that are not another copy's, the consensus taken, then the rest (which do not vote)."""
+    var starting = len(graph.paths)
+    var shown = List[Int]()
+    for p in range(starting):
+        shown.append(p)
+    var path_of = List[Int](length=len(seqs), fill=-1)
+    var reversed = _add_spanning(
+        graph, names, seqs, _ordered(seqs, spanning, options.order, options.threads), options, path_of, aligner
+    )
+    var members = List[Int]()
+    for p in range(starting):
+        members.append(p)
+    for r in spanning:
+        members.append(path_of[r])
+    var foreign = List[Int]()
+    if len(spanning) >= FOREIGN_SPANNING and len(left) + len(right) > 0:
+        var core = _letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members))
+        foreign = find_foreign(karan_aligner, core, seqs, spanning, left, right, options.threads)
+        if trace.on(POA) and len(foreign) > 0:
+            trace.line(POA, t"another copy's (no vote): reads {_listed(foreign)}")
+    var kept_left = without_reads(left, foreign)
+    var kept_right = without_reads(right, foreign)
+    _add_anchored(graph, names, seqs, _longest_first(seqs, kept_left), options, PREFIX, path_of, aligner, members)
+    _add_anchored(graph, names, seqs, _longest_first(seqs, kept_right), options, SUFFIX, path_of, aligner, members)
+    var consensus = List[List[UInt8]]()
+    if len(left) + len(right) > 0:
+        consensus.append(_letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members)))
+    _add_anchored(
+        graph,
+        names,
+        seqs,
+        _longest_first(seqs, without_reads(left, kept_left)),
+        options,
+        PREFIX,
+        path_of,
+        aligner,
+        members,
+    )
+    _add_anchored(
+        graph,
+        names,
+        seqs,
+        _longest_first(seqs, without_reads(right, kept_right)),
+        options,
+        SUFFIX,
+        path_of,
+        aligner,
+        members,
+    )
+    _add_strays(graph, names, seqs, strays, options, path_of, aligner)
+    for r in range(len(seqs)):
+        shown.append(path_of[r])
+    var out = Poa(graph^, shown^, spanning^)
+    out.consensus = consensus^
+    foreign.extend(strays.copy())
+    sort(foreign)
+    out.foreign = foreign^
+    out.anchors = as_built(anchor_of)
+    sort(reversed)
+    if trace.on(POA) and len(reversed) > 0:
+        trace.line(POA, t"reverse-complemented: reads {_listed(reversed)}")
+    out.reversed = reversed^
+    return out^
+
+
+def _without_spanning(
+    var graph: Graph,
+    names: List[String],
+    seqs: List[List[UInt8]],
+    var spanning: List[Int],
+    left: List[Int],
+    right: List[Int],
+    var strays: List[Int],
+    anchor_of: List[Int],
+    options: PoaOptions,
+    mut aligner: PoaScratch,
+    mut karan_aligner: Aligner,
+    trace: Trace,
+) raises -> Poa:
+    """The POA of one-sided reads alone: each side's consensus, the two joined where they overlap (else a side cut
+    where its reads thin out), and every read on that backbone."""
+    var starting = len(graph.paths)
+    var shown = List[Int]()
+    for p in range(starting):
+        shown.append(p)
+    var path_of = List[Int](length=len(seqs), fill=-1)
+    # No read spans both anchors: each side on its own, then joined.
+    var parts = List[List[UInt8]]()
+    var left_reach = List[Int]()
+    var right_reach = List[Int]()
+    _two_sides(names, seqs, left, right, options, aligner, parts, left_reach, right_reach)
     if len(parts) == 0:
         _add_strays(graph, names, seqs, strays, options, path_of, aligner)
         for r in range(len(seqs)):
@@ -799,6 +802,77 @@ def poa_with_scratch(
     out.foreign = strays^
     out.anchors = as_built(anchor_of)
     return out^
+
+
+def poa_with_scratch(
+    mut names: List[String],
+    mut seqs: List[List[UInt8]],
+    anchors: List[Int],
+    options: PoaOptions,
+    var start: Graph,
+    mut aligner: PoaScratch,
+    mut karan_aligner: Aligner,
+) raises -> Poa:
+    """As `poa`, reusing `aligner` and `karan_aligner` across calls."""
+    options.check()
+    if len(anchors) != len(seqs):
+        raise Error(t"poa: {len(anchors)} anchors for {len(seqs)} sequences")
+    for anchor in anchors:
+        if anchor != BOTH and anchor != LEFT and anchor != RIGHT:
+            raise Error(
+                t"poa: a read anchored {anchor}: only BOTH, LEFT or RIGHT reads build a POA (consensus leaves INSIDE"
+                t" reads out)"
+            )
+    if len(seqs) == 0 and len(start.paths) == 0:
+        return Poa(start^, List[Int](), List[Int]())
+    var anchor_of = ends_checked(karan_aligner, seqs, anchors, options.threads)
+    var spanning = List[Int]()
+    var left = List[Int]()
+    var right = List[Int]()
+    var strays = List[Int]()
+    for r in range(len(seqs)):
+        if anchor_of[r] == LEFT:
+            left.append(r)
+        elif anchor_of[r] == RIGHT:
+            right.append(r)
+        elif anchor_of[r] == _STRAY:
+            strays.append(r)
+        else:
+            spanning.append(r)
+    var trace = Trace()
+    if trace.on(POA):
+        for r in range(len(seqs)):
+            if anchor_of[r] != anchors[r]:
+                var now = "left" if anchor_of[r] == LEFT else ("right" if anchor_of[r] == RIGHT else "neither")
+                trace.line(POA, t"read {r} given as spanning: its ends agree with the {now} reads'")
+        var order_name = "guide" if options.order == GUIDE_ORDER else (
+            "longest first" if options.order == LONGEST_FIRST else "input"
+        )
+        trace.line(
+            POA,
+            String(
+                len(seqs),
+                " reads: ",
+                len(spanning),
+                " spanning, ",
+                len(left),
+                " left, ",
+                len(right),
+                " right; ",
+                len(start.paths),
+                " starting rows; ",
+                order_name,
+                " order, ",
+                "pinned" if options.seeded else "unpinned",
+            ),
+        )
+    if len(spanning) > 0 or len(start.paths) > 0:
+        return _with_spanning(
+            start^, names, seqs, spanning^, left, right, strays^, anchor_of, options, aligner, karan_aligner, trace
+        )
+    return _without_spanning(
+        start^, names, seqs, spanning^, left, right, strays^, anchor_of, options, aligner, karan_aligner, trace
+    )
 
 
 def _add_strays(

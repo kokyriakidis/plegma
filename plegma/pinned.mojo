@@ -651,39 +651,16 @@ def align_pinned(
                     failed_p[unsafe_offset=m] = True
 
         spread(run_pin_windows, workers, workers)
+        # A window whose worker failed is aligned again below, where it raises as it would have.
+        var failed = List[Int]()
         for m in dp_windows:
             if w_failed[m]:
-                var wr0 = anchor_r[m - 1] if m > 0 else -1
-                var wq0 = anchor_q[m - 1] if m > 0 else -1
-                var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
-                var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
-                var got = _align_window(
-                    graph,
-                    topology,
-                    scratch.hp_path[wr0] if wr0 >= 0 else SOURCE,
-                    scratch.hp_path[wr1] if wr1 < path_len else SINK,
-                    Span(query)[wq0 + 1 : wq1],
-                    mode == SUFFIX and wr0 < 0,
-                    mode == PREFIX and wr1 >= path_len,
-                    scoring,
-                    window_b,
-                    scratch.marks,
-                    scratch.touched,
-                    scratch.stack,
-                    scratch.keys,
-                    workspace,
-                    row_of,
-                )
-                for j in range(len(got.nodes)):
-                    aligned[wq0 + 1 + j] = got.nodes[j]
-                score += got.score
-                cells += got.cells
-                peak = max(peak, got.peak_bytes)
+                failed.append(m)
             else:
                 score += w_scores[m]
                 cells += w_cells[m]
                 peak = max(peak, w_peaks[m])
-        return GraphAlignment(aligned^, score, cells, peak)
+        dp_windows = failed^
 
     for m in dp_windows:
         var wr0 = anchor_r[m - 1] if m > 0 else -1
