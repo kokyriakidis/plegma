@@ -6,7 +6,7 @@ from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 from karan import distance
 from sporos.fasta import read_file
 
-from plegma.homopolymer import HomopolymerModel
+from plegma.homopolymer import HomopolymerModel, _Fields
 from plegma.kernel import BOTH, INSIDE
 from plegma.polish import polish
 
@@ -128,6 +128,44 @@ def test_b5_model_values_are_correctly_rounded() raises:
     one ulp off (29,896 of the file's 76,092 values off, by up to 3 ulp). It is now atof's, correctly rounded."""
     var model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(read_file(MODEL)))), MODEL)
     assert_equal(model.table[model._at(0, 0, 4, 4, 2) + 1], -31.6376)
+
+
+def test_decimal_is_atof_on_both_paths() raises:
+    """`_Fields.decimal` reads up to 15 digits without an exponent itself (an exact integer over an exact power of
+    ten) and leaves the rest to `atof`: both give `atof`'s value, bit for bit, signs and zeros too."""
+    var texts: List[String] = [
+        "-31.6376",
+        "0.1",
+        "-0",
+        "-0.0",
+        "+7.25",
+        "123456789012345",
+        ".5",
+        "5.",
+        "0.000000000000001",
+        "99999.9999999999",
+        "1234567890123456",
+        "0.1234567890123456789",
+        "1e-3",
+        "-2.5E+10",
+        "6.02e23",
+    ]
+    seed(11)
+    for _ in range(2000):
+        var digits = 1 + Int(random_ui64(0, 16))
+        var point = Int(random_ui64(0, UInt64(digits)))
+        var text = String("-") if random_ui64(0, 1) == 1 else String()
+        for d in range(digits):
+            if d == point:
+                text += "."
+            text += String(Int(random_ui64(0, 9)))
+        texts.append(text)
+    for text in texts:
+        var bytes = text.as_bytes()
+        var fields = _Fields(0, len(bytes))
+        var got = fields.decimal(bytes.unsafe_ptr())
+        assert_true(got.to_bits() == atof(text).to_bits(), String(t"{text}: {got} is not atof's {atof(text)}"))
+        assert_equal(fields.at, len(bytes))
 
 
 def _peak_kb() raises -> Int:

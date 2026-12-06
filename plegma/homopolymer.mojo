@@ -53,17 +53,35 @@ def reads_say_one(lengths: List[Int]) -> Bool:
     return sorted_lengths[(len(sorted_lengths) - 1) // 2] == 1
 
 
+# The csv's bytes, as constants: `ord` of a literal decodes it at run time.
+comptime _A = UInt8(ord("A"))
+comptime _C = UInt8(ord("C"))
+comptime _G = UInt8(ord("G"))
+comptime _T = UInt8(ord("T"))
+comptime _STAR = UInt8(ord("*"))
+comptime _COMMA = UInt8(ord(","))
+comptime _ZERO = UInt8(ord("0"))
+comptime _NINE = UInt8(ord("9"))
+comptime _MINUS = UInt8(ord("-"))
+comptime _PLUS = UInt8(ord("+"))
+comptime _POINT = UInt8(ord("."))
+comptime _E_LOWER = UInt8(ord("e"))
+comptime _E_UPPER = UInt8(ord("E"))
+comptime _NEWLINE = UInt8(ord("\n"))
+comptime _RETURN = UInt8(ord("\r"))
+
+
 def _flank(code: UInt8) raises -> Int:
     """A, C, G, T as 0..3, `*` as `FLANK_UNKNOWN`."""
-    if code == UInt8(ord("A")):
+    if code == _A:
         return 0
-    if code == UInt8(ord("C")):
+    if code == _C:
         return 1
-    if code == UInt8(ord("G")):
+    if code == _G:
         return 2
-    if code == UInt8(ord("T")):
+    if code == _T:
         return 3
-    if code == UInt8(ord("*")):
+    if code == _STAR:
         return FLANK_UNKNOWN
     raise Error("homopolymer model: a flank or base not A, C, G, T or *")
 
@@ -82,7 +100,7 @@ struct _Fields:
     def _done(mut self, bytes: Pointer[UInt8, _]) raises:
         """Past the field's end: a comma, or the line's end on the last field."""
         if self.at < self.end:
-            if bytes[unsafe_offset=self.at] != UInt8(ord(",")):
+            if bytes[unsafe_offset=self.at] != _COMMA:
                 raise Error("homopolymer model: a malformed field")
             self.at += 1
 
@@ -97,12 +115,8 @@ struct _Fields:
     def integer(mut self, bytes: Pointer[UInt8, _]) raises -> Int:
         var got = 0
         var digits = 0
-        while (
-            self.at < self.end
-            and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
-            and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
-        ):
-            got = got * 10 + Int(bytes[unsafe_offset=self.at] - UInt8(ord("0")))
+        while self.at < self.end and bytes[unsafe_offset=self.at] >= _ZERO and bytes[unsafe_offset=self.at] <= _NINE:
+            got = got * 10 + Int(bytes[unsafe_offset=self.at] - _ZERO)
             self.at += 1
             digits += 1
             if got > _MAX_INTEGER:
@@ -113,7 +127,7 @@ struct _Fields:
         return got
 
     def skip(mut self, bytes: Pointer[UInt8, _]) raises:
-        while self.at < self.end and bytes[unsafe_offset=self.at] != UInt8(ord(",")):
+        while self.at < self.end and bytes[unsafe_offset=self.at] != _COMMA:
             self.at += 1
         self._done(bytes)
 
@@ -121,40 +135,44 @@ struct _Fields:
         """A decimal number: a sign, digits, a fraction and an exponent, each optional but the digits; its value
         correctly rounded (`atof`, as shasta2's strtod reads it)."""
         var start = self.at
-        if self.at < self.end and (
-            bytes[unsafe_offset=self.at] == UInt8(ord("-")) or bytes[unsafe_offset=self.at] == UInt8(ord("+"))
-        ):
+        if self.at < self.end and (bytes[unsafe_offset=self.at] == _MINUS or bytes[unsafe_offset=self.at] == _PLUS):
             self.at += 1
         var digits = self._digits(bytes)
-        if self.at < self.end and bytes[unsafe_offset=self.at] == UInt8(ord(".")):
+        var point = self.at
+        if self.at < self.end and bytes[unsafe_offset=self.at] == _POINT:
             self.at += 1
             digits += self._digits(bytes)
         if digits == 0:
             raise Error("homopolymer model: a number expected")
+        var mantissa_end = self.at
         if self.at < self.end and (
-            bytes[unsafe_offset=self.at] == UInt8(ord("e")) or bytes[unsafe_offset=self.at] == UInt8(ord("E"))
+            bytes[unsafe_offset=self.at] == _E_LOWER or bytes[unsafe_offset=self.at] == _E_UPPER
         ):
             self.at += 1
-            if self.at < self.end and (
-                bytes[unsafe_offset=self.at] == UInt8(ord("-")) or bytes[unsafe_offset=self.at] == UInt8(ord("+"))
-            ):
+            if self.at < self.end and (bytes[unsafe_offset=self.at] == _MINUS or bytes[unsafe_offset=self.at] == _PLUS):
                 self.at += 1
             if self._digits(bytes) == 0:
                 raise Error("homopolymer model: an exponent without digits")
-        var text = String()
-        for i in range(start, self.at):
-            text += chr(Int(bytes[unsafe_offset=i]))
         # The line's last field: what follows it (a comma, say) is the caller's to refuse.
-        return atof(text)
+        if digits <= 15 and self.at == mantissa_end:
+            # No exponent and at most 15 digits (the model's every number): the digits as an integer and the power
+            # of ten are both exact doubles, so their quotient is the correctly rounded value, as `atof` gives.
+            var mantissa = 0
+            var scale = 1.0
+            for i in range(start, mantissa_end):
+                var byte = bytes[unsafe_offset=i]
+                if byte >= _ZERO and byte <= _NINE:
+                    mantissa = mantissa * 10 + Int(byte - _ZERO)
+                    if i > point:
+                        scale *= 10.0
+            var value = Float64(mantissa) / scale
+            return -value if bytes[unsafe_offset=start] == _MINUS else value
+        return atof(StringSpan(unsafe_from_utf8=Span(unsafe_ptr=bytes.unsafe_offset(start), length=self.at - start)))
 
     def _digits(mut self, bytes: Pointer[UInt8, _]) -> Int:
         """How many digits from here, stepped over."""
         var count = 0
-        while (
-            self.at < self.end
-            and bytes[unsafe_offset=self.at] >= UInt8(ord("0"))
-            and bytes[unsafe_offset=self.at] <= UInt8(ord("9"))
-        ):
+        while self.at < self.end and bytes[unsafe_offset=self.at] >= _ZERO and bytes[unsafe_offset=self.at] <= _NINE:
             self.at += 1
             count += 1
         return count
@@ -216,10 +234,10 @@ struct HomopolymerModel(Copyable, Movable):
         var m_count = 0
         while line_start < len(bytes):
             var line_end = line_start
-            while line_end < len(bytes) and bytes[line_end] != UInt8(ord("\n")):
+            while line_end < len(bytes) and bytes[line_end] != _NEWLINE:
                 line_end += 1
             var next = line_end + 1
-            if line_end > line_start and bytes[line_end - 1] == UInt8(ord("\r")):
+            if line_end > line_start and bytes[line_end - 1] == _RETURN:
                 line_end -= 1
             line_number += 1
             if line_number == 1:
