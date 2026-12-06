@@ -56,12 +56,14 @@ struct Trace(ImplicitlyCopyable):
         if wanted.byte_length() == 0:
             return
         for word in wanted.split(","):
-            var name = String(word.strip())
+            var name = word.strip()
             if name == "all" or name == "1":  # `1`: everything, as `all`
                 self.topics = _ALL
+                return
             for topic in [POA, PINS, POLISH, CLUSTERED, PHASED, REFERENCE]:
                 if name == _name(topic):
                     self.topics |= topic
+                    break
 
     @inline(.always)
     def on(self, topic: Int) -> Bool:

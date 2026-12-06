@@ -7,7 +7,7 @@ own column. An MSA's rows make a graph directly (`from_msa`).
 """
 
 
-from .cigar import DELETION, GAP, INSERTION, Runs, cigar_runs
+from .cigar import GAP
 
 
 struct Graph(Movable, Sized):
@@ -227,7 +227,7 @@ struct Graph(Movable, Sized):
             raise Error(t"the nodes form a cycle: {count - next} of {count} unplaced")
 
     def node_order(self) raises -> List[Int]:
-        """Each node's rank in a topological order of the nodes (Kahn's, lowest node first among the ready)."""
+        """Each node's rank in a topological order of the nodes (Kahn's, FIFO among ready sources)."""
         var rank = List[Int]()
         var incoming = List[Int32]()
         var ready = List[Int]()
@@ -248,17 +248,20 @@ struct Graph(Movable, Sized):
             if rows[r].byte_length() != width:
                 raise Error(t"MSA row {names[r]} has {rows[r].byte_length()} columns, the first {width}")
         var at = List[Int](length=256, fill=-1)
+        var touched = List[Int](capacity=8)
         for c in range(width):
             var column = graph.column_count()
             graph.column_first.append(-1)
-            for b in range(256):
+            for b in touched:
                 at[b] = -1
+            touched.clear()
             for r in range(len(rows)):
                 if r == skip:
                     continue
                 var letter = rows[r].as_bytes()[c]
                 if letter != GAP and at[Int(letter)] < 0:
                     at[Int(letter)] = graph._node(letter, column)
+                    touched.append(Int(letter))
         for r in range(len(rows)):
             if r == skip:
                 continue
@@ -340,13 +343,9 @@ struct Graph(Movable, Sized):
             out.append(at)
             at = next[at]
 
-    def heaviest_path(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:
-        """`heaviest_path` with only the paths `members` weighing the edges, starts and ends; with `spread`, the start
-        voted on over that many nodes along the walk (`_spread_vote`)."""
-        var count = len(self.bases)
-        var starts = List[Int](length=count, fill=0)
-        var ends = List[Int](length=count, fill=0)
-        var weight = List[Int32](length=len(self.edge_to), fill=0)
+    def _count_member_weights(
+        self, members: List[Int], mut starts: List[Int], mut ends: List[Int], mut weight: List[Int32]
+    ):
         for p in members:
             ref path = self.paths[p]
             if len(path) == 0:
@@ -355,6 +354,15 @@ struct Graph(Movable, Sized):
             ends[Int(path[len(path) - 1])] += 1
             for k in range(len(path) - 1):
                 weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
+
+    def heaviest_path(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:
+        """`heaviest_path` with only the paths `members` weighing the edges, starts and ends; with `spread`, the start
+        voted on over that many nodes along the walk (`_spread_vote`)."""
+        var count = len(self.bases)
+        var starts = List[Int](length=count, fill=0)
+        var ends = List[Int](length=count, fill=0)
+        var weight = List[Int32](length=len(self.edge_to), fill=0)
+        self._count_member_weights(members, starts, ends, weight)
         return self._bundle(order, starts, ends, weight, spread=spread)
 
     def heaviest_path_spanning(self, order: List[Int], spanning: List[Int], bounded: Bool = True) -> List[Int]:
@@ -392,14 +400,7 @@ struct Graph(Movable, Sized):
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
         var weight = List[Int32](length=len(self.edge_to), fill=0)
-        for p in members:
-            ref path = self.paths[p]
-            if len(path) == 0:
-                continue
-            starts[Int(path[0])] += 1
-            ends[Int(path[len(path) - 1])] += 1
-            for k in range(len(path) - 1):
-                weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
+        self._count_member_weights(members, starts, ends, weight)
         var score = List[Int](length=count, fill=0)
         var before = List[Int](length=count, fill=-1)
         for node in order:
@@ -568,10 +569,9 @@ def _spread_vote(
     anchored ends differ by a letter or a few (where they were cut, or their errors there)."""
     var best = -1
     var best_votes = 0
-    var candidates = order.copy()
-    if backward:
-        candidates.reverse()
-    for node in candidates:
+    var count = len(order)
+    for idx in range(count):
+        var node = order[count - 1 - idx] if backward else order[idx]
         if votes[node] == 0:
             continue
         var total = 0

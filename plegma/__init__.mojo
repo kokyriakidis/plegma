@@ -62,7 +62,8 @@ from .bands import PolishScratch
 from .clustered import clustered_consensus, clustered_consensus_batch
 from .clusters import cluster_rows
 from .consensus import ConsensusOptions, ConsensusScratch, consensus, consensus_batch, polished
-from .graph import Graph, Runs, cigar_runs
+from .cigar import Runs, cigar_runs
+from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .kernel import (
     BOTH,

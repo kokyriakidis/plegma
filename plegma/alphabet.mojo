@@ -2,11 +2,12 @@
 matches none, as the C API makes it N and the graph keeps it apart from T)."""
 
 from std.memory import Allocation, Layout, alloc, dealloc
+from std.sys import simd_width_of
 
 comptime N_CODE: UInt8 = 4
 """Code for any byte that is not A/C/G/T in either case."""
 
-comptime _ENCODE_WIDTH = 32
+comptime _ENCODE_WIDTH = simd_width_of[DType.uint8]()
 
 
 @inline(.always)
@@ -21,16 +22,7 @@ def encode_base(c: UInt8) -> UInt8:
 @inline(.always)
 def base_code(letter: UInt8) -> Int:
     """A, C, G and T as 0..3 (upper or lower case); 4 for anything else."""
-    var lower = letter | 0x20
-    if lower == 0x61:
-        return 0
-    if lower == 0x63:
-        return 1
-    if lower == 0x67:
-        return 2
-    if lower == 0x74:
-        return 3
-    return 4
+    return Int(encode_base(letter))
 
 
 def reverse_complement(seq: List[UInt8]) -> List[UInt8]:
@@ -38,24 +30,24 @@ def reverse_complement(seq: List[UInt8]) -> List[UInt8]:
     var out = List[UInt8](capacity=len(seq))
     for i in reversed(range(len(seq))):
         var c = seq[i]
-        var lower = c | 0x20
-        if lower == 0x61:
-            out.append(UInt8(ord("T")))
-        elif lower == 0x63:
-            out.append(UInt8(ord("G")))
-        elif lower == 0x67:
-            out.append(UInt8(ord("C")))
-        elif lower == 0x74 or lower == 0x75:
-            out.append(UInt8(ord("A")))
-        else:
-            out.append(c)
+        match c | 0x20:
+            case 0x61:
+                out.append(UInt8(ord("T")))
+            case 0x63:
+                out.append(UInt8(ord("G")))
+            case 0x67:
+                out.append(UInt8(ord("C")))
+            case 0x74 | 0x75:
+                out.append(UInt8(ord("A")))
+            case _:
+                out.append(c)
     return out^
 
 
 def encode_into(seq: Span[UInt8, _], dst: MutPointer[UInt8, _], n_code: UInt8 = N_CODE):
     """Encodes `seq` into `dst`, which must hold `len(seq)` bytes; non-ACGT
     bytes become `n_code`."""
-    comptime V = SIMD[DType.uint8, _ENCODE_WIDTH]
+    comptime V = SIMD[.uint8, _ENCODE_WIDTH]
     var src = seq.unsafe_ptr()
     var n = len(seq)
     var i = 0

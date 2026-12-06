@@ -10,7 +10,7 @@ last successor is computed; what the traceback needs is one byte per cell (where
 at nodes with several predecessors three more (which predecessor each move came from).
 """
 
-from std.math import iota
+from std.math import clamp, iota
 from std.sys import simd_width_of, size_of
 
 from .alphabet import encode_base
@@ -100,7 +100,7 @@ def _fits_16_bits(scoring: Scoring, m: Int, n: Int) -> Bool:
     unreached."""
     var low = -Int(scoring.gap(n)) - Int(scoring.gap(m)) - Int(scoring.mismatch)
     var high = Int(scoring.match_score) * m + Int(max(scoring.extend1, scoring.extend2)) * (m + 1)
-    return low > Int(_neg[DType.int16]()) // 2 + 500 and high < 30000
+    return low > Int(_neg[.int16]()) // 2 + 500 and high < 30000
 
 
 def _rebased_fits(scoring: Scoring, reach: Int) -> Bool:
@@ -112,7 +112,7 @@ def _rebased_fits(scoring: Scoring, reach: Int) -> Bool:
     var index_peak = Int(max(max(scoring.extend1, scoring.extend2), scoring.match_score)) * span
     return (
         span <= REBASED_SPAN
-        and spread + 2 * REBASE < Int(-_neg[DType.int16]()) // 2 - 500
+        and spread + 2 * REBASE < Int(-_neg[.int16]()) // 2 - 500
         and index_peak < 30000 - REBASE - Int(scoring.match_score)
     )
 
@@ -336,6 +336,8 @@ struct Workspace(Movable):
     """Per row (PREFIX), the most any cell after it can score through it (absolute)."""
     var shifted: List[UInt8]
     """A predecessor row's scores moved to this row's base, when the two differ."""
+    var open: List[Int]
+    """Active rows for `PREFIX` early-stopping."""
     var live: Int
     """The bytes the pool's rows hold (live score rows: H, then the two deletion states, each over its band)."""
 
@@ -361,6 +363,7 @@ struct Workspace(Movable):
         self.base_of = List[Int]()
         self.reach_of = List[Int]()
         self.shifted = List[UInt8]()
+        self.open = List[Int]()
         self.live = 0
 
     def align(
@@ -393,7 +396,7 @@ struct Workspace(Movable):
         var found: GraphAlignment
         var fits_16 = _fits_16_bits(scoring, m, len(nodes))
         if fits_16 or (banded and _rebased_fits(scoring, reach)):
-            found = self._align[DType.int16](
+            found = self._align[.int16](
                 graph,
                 topology,
                 nodes,
@@ -409,11 +412,11 @@ struct Workspace(Movable):
                 banded and not fits_16,
             )
             if found.cells < 0:
-                found = self._align[DType.int32](
+                found = self._align[.int32](
                     graph, topology, nodes, left, right, query, scoring, row_of, mode, band_b, band_f, band_max
                 )
         else:
-            found = self._align[DType.int32](
+            found = self._align[.int32](
                 graph, topology, nodes, left, right, query, scoring, row_of, mode, band_b, band_f, band_max
             )
         # A read anchored at one end always reaches an end, so a band that lost its path is not retried as a global
@@ -492,43 +495,26 @@ struct Workspace(Movable):
         # Row 0 is the left end before every source; row r is node order[r - 1].
         var peak = 0
 
-        # Row 0, before every source: a read anchored at the graph's end alone may begin with any number of letters
-        # the graph does not hold (free), so all of it there; a single row.
-        self.hi[0] = min(m, w) if banded and not free_start else m
         var base_remaining = topology.remaining[right] + 1 if right >= 0 else 0
         self._link_rows(graph, nodes, left, row_of)
-        # The left end may reach the right one directly, every letter inserted between them: keep its row.
-        var direct = n == 0
-        if left >= 0 and right >= 0:
-            direct = direct or graph.edge(left, right) >= 0
-        if direct:
-            self.waiting[0] += 1
-        var first_stride = self.hi[0] + 1 + 2 * V
-        var first_slot = self._claim(0, BYTES * 3 * first_stride)
-        var first_row = self.pool[first_slot].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-        _fill[dt](first_row, 3 * first_stride)
-        for j in range(self.hi[0] + 1):
-            first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
-        self.trace.resize(self.hi[0] + 1, _SOURCE)
-
-        # The best end so far: its absolute score, and whether it is a cell some alignment reaches (above half the
-        # sentinel, as the row stores it). Reached ends beat unreached ones, then the higher score.
+        var direct = self._init_start_row[dt](graph, left, right, m, w, n, banded, free_start, local, scoring)
         var empty_free = n == 0 and (mode == PREFIX or mode == EXTENSION)
         var end = _End(0 if (local or empty_free) else Int(NEG), local or empty_free)
         var cells = self.hi[0] + 1
-        var rebasing = rebase and dt == DType.int16
+        var rebasing = rebase and dt == .int16
         # PREFIX: the alignment may end at any node, so rows go on past the read's end. Each row's bound, its cells'
         # scores plus a match for every query letter left (`reach_of`, absolute): once no row still feeding others
         # can reach past the best end, nothing after can beat it, and the rows stop (`open`: those rows).
         var stopping = mode == PREFIX
-        var open = List[Int]()
+        self.open.clear()
         if stopping:
+            var first_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
             var top = Int(NEG)
             for j in range(self.hi[0] + 1):
                 top = max(top, Int(first_row[unsafe_offset=V + j]) + Int(scoring.match_score) * (m - j))
             self.reach_of[0] = top
             if self.waiting[0] > 0:
-                open.append(0)
+                self.open.append(0)
         var scan = _RowScan[dt, V](scoring, local, stopping)
         for r in range(1, n + 1):
             var node = nodes[r - 1]
@@ -571,20 +557,17 @@ struct Workspace(Movable):
             var stride = span + 2 * V
             var slot = self._claim(r, BYTES * 3 * stride)
             var row = self.pool[slot].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-            var multi = len(self.preds) > 1
             var h = row.unsafe_offset(V)
             var d1 = row.unsafe_offset(stride + V)
             var d2 = row.unsafe_offset(2 * stride + V)
             var letters = profile.unsafe_offset(Int(encode_base(graph.bases[node])) * width)
-            var one = Vec(1)
-            var nothing = Vec(0)
-            var zero = S(max(Int(NEG), min(-base_r, 30000)))
+            var zero = S(clamp(-base_r, Int(NEG), 30000))
             var tbase = len(self.trace)
             self.trace_at[r] = tbase
             self.trace.resize(unsafe_uninit_length=tbase + span + V)
             var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase).unsafe_origin_cast[MutUntrackedOrigin]()
             scan.begin(span)
-            if multi:
+            if len(self.preds) > 1:
                 self._merge[dt](row, stride, low, high, base_r, letters, scan)
                 var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
                 var source_of = flags.unsafe_offset(5 * (span + V))
@@ -598,56 +581,11 @@ struct Workspace(Movable):
                     var packed = source_of.unsafe_load[width=V](at)
                     var done = scan.step(here, packed, at == 0)
                     h.unsafe_store(at, done[0])
-                    bytes.unsafe_store(at, done[1].cast[DType.uint8]())
+                    bytes.unsafe_store(at, done[1].cast[.uint8]())
                     at += V
                 self._keep_choices[dt](r, span)
             else:
-                # One predecessor (~90% of nodes): fuse diagonal/deletions and insertion scan in one pass so `here`
-                # and `packed` stay in SIMD registers with zero `self.aux` traffic.
-                for third in range(3):
-                    _fill[dt](row.unsafe_offset(third * stride), V)
-                    _fill[dt](row.unsafe_offset(third * stride + V + span), V)
-                var p = self.preds[0]
-                var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
-                var prow = (
-                    self.pool[self.slot_of[p]].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-                )
-                var ph = prow.unsafe_offset(V)
-                var pd1 = prow.unsafe_offset(pstride + V)
-                var pd2 = prow.unsafe_offset(2 * pstride + V)
-                var shift = low - self.lo[p]
-                var at = 0
-                while at < span:
-                    var pat = at + shift
-                    var from_h = ph.unsafe_load[width=V](pat)
-                    var open1 = from_h - gap1
-                    var extend1 = pd1.unsafe_load[width=V](pat) - e1
-                    var deleted1 = _floor(max(open1, extend1))
-                    var here = _floor(ph.unsafe_load[width=V](pat - 1) + letters.unsafe_load[width=V](low + at))
-                    var take_d1 = deleted1.gt(here)
-                    var source = take_d1.select(Vec(S(_DELETION1)), Vec(0))
-                    here = take_d1.select(deleted1, here)
-                    d1.unsafe_store(at, deleted1)
-                    var dflags = extend1.gt(open1).select(one, nothing) << 3
-                    if convex:
-                        var open2 = from_h - gap2
-                        var extend2 = pd2.unsafe_load[width=V](pat) - e2
-                        var deleted2 = _floor(max(open2, extend2))
-                        var take_d2 = deleted2.gt(here)
-                        source = take_d2.select(Vec(S(_DELETION2)), source)
-                        here = take_d2.select(deleted2, here)
-                        d2.unsafe_store(at, deleted2)
-                        dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
-                    else:
-                        d2.unsafe_store(at, Vec(NEG))
-                    var packed = source | dflags
-                    if at == 0 and free_start and low == 0 and here[0] < zero:
-                        here[0] = zero
-                        packed[0] = (packed[0] & S(~7)) | S(_START)
-                    var done = scan.step(here, packed, at == 0)
-                    h.unsafe_store(at, done[0])
-                    bytes.unsafe_store(at, done[1].cast[DType.uint8]())
-                    at += V
+                self._single_pred_row[dt](row, stride, low, span, self.preds[0], letters, free_start, zero, scan, bytes)
             var row_best = scan.best.reduce_max()
             # The last vector ran into the right padding: back to sentinels for the successors.
             _fill[dt](h.unsafe_offset(span), V)
@@ -677,20 +615,20 @@ struct Workspace(Movable):
                 _rebased[dt](d2, span, S(shift))
             self.base_of[r] = base_r + shift
             peak = max(peak, self.live + self.trace.capacity() + 2 * self.choices.capacity() + self.aux.capacity())
-            self._release(r, stopping, open)
+            self._release(r, stopping)
             if stopping:
                 if self.waiting[r] > 0:
                     self.reach_of[r] = Int(scan.reach.reduce_max()) + Int(scoring.match_score) * (m - low) + base_r
-                    open.append(r)
+                    self.open.append(r)
                 var top = -(1 << 62)
-                for x in open:
+                for x in self.open:
                     top = max(top, self.reach_of[x])
                 if end.reached and top <= end.score:
                     break
 
         if mode == GLOBAL or mode == SUFFIX:
-            var start_row = self.pool[self.slot_of[0] if self.slot_of[0] >= 0 else 0].unsafe_ptr().unsafe_bitcast[S]()
             if direct and self.slot_of[0] >= 0 and self.hi[0] == m:
+                var start_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
                 end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
             # Scores near the sentinel are cells nothing reaches.
             if not end.reached:
@@ -719,6 +657,113 @@ struct Workspace(Movable):
             row_of[nodes[k]] = -1
         return GraphAlignment(aligned^, end.score, cells, peak)
 
+    def _init_start_row[
+        dt: DType
+    ](
+        mut self,
+        graph: Graph,
+        left: Int,
+        right: Int,
+        m: Int,
+        w: Int,
+        n: Int,
+        banded: Bool,
+        free_start: Bool,
+        local: Bool,
+        scoring: Scoring,
+    ) -> Bool:
+        """Initializes row 0 (virtual source before every first node); returns whether `left` feeds `right` directly."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime NEG = _neg[dt]()
+        comptime BYTES = size_of[S]()
+        self.hi[0] = min(m, w) if banded and not free_start else m
+        var direct = n == 0
+        if left >= 0 and right >= 0:
+            direct = direct or graph.edge(left, right) >= 0
+        if direct:
+            self.waiting[0] += 1
+        var first_stride = self.hi[0] + 1 + 2 * V
+        var first_slot = self._claim(0, BYTES * 3 * first_stride)
+        var first_row = self.pool[first_slot].unsafe_ptr().unsafe_bitcast[S]()
+        _fill[dt](first_row, 3 * first_stride)
+        for j in range(self.hi[0] + 1):
+            first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
+        self.trace.resize(self.hi[0] + 1, _SOURCE)
+        return direct
+
+    def _single_pred_row[
+        dt: DType
+    ](
+        self,
+        row: MutPointer[Scalar[dt], _],
+        stride: Int,
+        low: Int,
+        span: Int,
+        p: Int,
+        letters: ImmPointer[Scalar[dt], _],
+        free_start: Bool,
+        zero: Scalar[dt],
+        mut scan: _RowScan[dt, simd_width_of[dt]()],
+        bytes: MutPointer[UInt8, _],
+    ):
+        """Fused diagonal/deletions + insertion scan for a row with one predecessor `p` (~90% of nodes), keeping
+        `here` and `packed` in SIMD registers with zero `self.aux` traffic."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        comptime NEG = _neg[dt]()
+        var h = row.unsafe_offset(V)
+        var d1 = row.unsafe_offset(stride + V)
+        var d2 = row.unsafe_offset(2 * stride + V)
+        var one = Vec(1)
+        var nothing = Vec(0)
+        var gap1 = scan.gap1
+        var gap2 = scan.gap2
+        var e1 = scan.e1
+        var e2 = scan.e2
+        var convex = scan.convex
+        for third in range(3):
+            _fill[dt](row.unsafe_offset(third * stride), V)
+        var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
+        var prow = self.pool[self.slot_of[p]].unsafe_ptr().unsafe_bitcast[S]()
+        var ph = prow.unsafe_offset(V)
+        var pd1 = prow.unsafe_offset(pstride + V)
+        var pd2 = prow.unsafe_offset(2 * pstride + V)
+        var shift = low - self.lo[p]
+        var at = 0
+        while at < span:
+            var pat = at + shift
+            var from_h = ph.unsafe_load[width=V](pat)
+            var open1 = from_h - gap1
+            var extend1 = pd1.unsafe_load[width=V](pat) - e1
+            var deleted1 = _floor(max(open1, extend1))
+            var here = _floor(ph.unsafe_load[width=V](pat - 1) + letters.unsafe_load[width=V](low + at))
+            var take_d1 = deleted1.gt(here)
+            var source = take_d1.select(Vec(S(_DELETION1)), Vec(0))
+            here = take_d1.select(deleted1, here)
+            d1.unsafe_store(at, deleted1)
+            var dflags = extend1.gt(open1).select(one, nothing) << 3
+            if convex:
+                var open2 = from_h - gap2
+                var extend2 = pd2.unsafe_load[width=V](pat) - e2
+                var deleted2 = _floor(max(open2, extend2))
+                var take_d2 = deleted2.gt(here)
+                source = take_d2.select(Vec(S(_DELETION2)), source)
+                here = take_d2.select(deleted2, here)
+                d2.unsafe_store(at, deleted2)
+                dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
+            else:
+                d2.unsafe_store(at, Vec(NEG))
+            var packed = source | dflags
+            if at == 0 and free_start and low == 0 and here[0] < zero:
+                here[0] = zero
+                packed[0] = (packed[0] & S(~7)) | S(_START)
+            var done = scan.step(here, packed, at == 0)
+            h.unsafe_store(at, done[0])
+            bytes.unsafe_store(at, done[1].cast[.uint8]())
+            at += V
+
     def _merge[
         dt: DType
     ](
@@ -728,7 +773,7 @@ struct Workspace(Movable):
         low: Int,
         high: Int,
         base_r: Int,
-        letters: MutPointer[Scalar[dt], _],
+        letters: ImmPointer[Scalar[dt], _],
         scan: _RowScan[dt, simd_width_of[dt]()],
     ):
         """A row of several predecessors (`preds`), before its insertions: each cell's best score by the diagonal
@@ -737,29 +782,12 @@ struct Workspace(Movable):
         extends, the predecessor each of H, D1 and D2 came from, and the move H took with the extension flags."""
         comptime V = simd_width_of[dt]()
         comptime S = Scalar[dt]
-        comptime Vec = SIMD[dt, V]
         comptime BYTES = size_of[S]()
         var span = high - low + 1
-        var h = row.unsafe_offset(V)
-        var d1 = row.unsafe_offset(stride + V)
-        var d2 = row.unsafe_offset(2 * stride + V)
-        var gap1 = scan.gap1
-        var gap2 = scan.gap2
-        var e1 = scan.e1
-        var e2 = scan.e2
-        var convex = scan.convex
-        var one = Vec(1)
-        var nothing = Vec(0)
         _fill[dt](row, 3 * stride)
         var lanes = span + V  # a vector of slack: the last vector of a row runs whole
         self.aux.resize(unsafe_uninit_length=BYTES * 6 * lanes)
         var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var x1 = flags
-        var x2 = flags.unsafe_offset(lanes)
-        var pick_h = flags.unsafe_offset(2 * lanes)
-        var pick_d1 = flags.unsafe_offset(3 * lanes)
-        var pick_d2 = flags.unsafe_offset(4 * lanes)
-        var source_of = flags.unsafe_offset(5 * lanes)
         _zero[dt](flags, 5 * lanes)
         for k in range(len(self.preds)):
             var p = self.preds[k]
@@ -773,80 +801,153 @@ struct Workspace(Movable):
                 var moved = self.shifted.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
                 _moved[dt](prow, moved, 3 * pstride, delta)
                 prow = moved
-            var ph = prow.unsafe_offset(V)
-            var pd1 = prow.unsafe_offset(pstride + V)
-            var pd2 = prow.unsafe_offset(2 * pstride + V)
-            var which = Vec(S(k))
-            # Deletions: this node skipped against query position j.
-            var j = max(low, self.lo[p])
-            var last = min(high, self.hi[p])
-            while j <= last:
-                var at = j - low
-                var pat = j - self.lo[p]
-                if j + V <= last + 1:
-                    var from_h = ph.unsafe_load[width=V](pat)
-                    var open1 = from_h - gap1
-                    var extend1 = pd1.unsafe_load[width=V](pat) - e1
-                    var cand1 = _floor(max(open1, extend1))
-                    var cur1 = d1.unsafe_load[width=V](at)
-                    var better1 = cand1.gt(cur1)
-                    d1.unsafe_store(at, better1.select(cand1, cur1))
-                    x1.unsafe_store(
-                        at, better1.select(extend1.gt(open1).select(one, nothing), x1.unsafe_load[width=V](at))
-                    )
-                    pick_d1.unsafe_store(at, better1.select(which, pick_d1.unsafe_load[width=V](at)))
-                    if convex:
-                        var open2 = from_h - gap2
-                        var extend2 = pd2.unsafe_load[width=V](pat) - e2
-                        var cand2 = _floor(max(open2, extend2))
-                        var cur2 = d2.unsafe_load[width=V](at)
-                        var better2 = cand2.gt(cur2)
-                        d2.unsafe_store(at, better2.select(cand2, cur2))
-                        x2.unsafe_store(
-                            at,
-                            better2.select(extend2.gt(open2).select(one, nothing), x2.unsafe_load[width=V](at)),
-                        )
-                        pick_d2.unsafe_store(at, better2.select(which, pick_d2.unsafe_load[width=V](at)))
-                    j += V
-                    continue
-                var from_h = ph[unsafe_offset=pat]
+            self._merge_pred_deletions[dt](p, k, low, high, scan, prow, pstride, row, stride, flags, lanes)
+            self._merge_pred_diagonal[dt](p, k, low, high, letters, prow, row, flags, lanes)
+        Self._merge_reduce[dt](span, scan.convex, row, stride, flags, lanes)
+
+    def _merge_pred_deletions[
+        dt: DType
+    ](
+        self,
+        p: Int,
+        k: Int,
+        low: Int,
+        high: Int,
+        scan: _RowScan[dt, simd_width_of[dt]()],
+        prow: ImmPointer[Scalar[dt], _],
+        pstride: Int,
+        row: MutPointer[Scalar[dt], _],
+        stride: Int,
+        flags: MutPointer[Scalar[dt], _],
+        lanes: Int,
+    ):
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        var ph = prow.unsafe_offset(V)
+        var pd1 = prow.unsafe_offset(pstride + V)
+        var pd2 = prow.unsafe_offset(2 * pstride + V)
+        var d1 = row.unsafe_offset(stride + V)
+        var d2 = row.unsafe_offset(2 * stride + V)
+        var x1 = flags
+        var x2 = flags.unsafe_offset(lanes)
+        var pick_d1 = flags.unsafe_offset(3 * lanes)
+        var pick_d2 = flags.unsafe_offset(4 * lanes)
+        var gap1 = scan.gap1
+        var gap2 = scan.gap2
+        var e1 = scan.e1
+        var e2 = scan.e2
+        var convex = scan.convex
+        var one = Vec(1)
+        var nothing = Vec(0)
+        var which = Vec(S(k))
+        var j = max(low, self.lo[p])
+        var last = min(high, self.hi[p])
+        while j <= last:
+            var at = j - low
+            var pat = j - self.lo[p]
+            if j + V <= last + 1:
+                var from_h = ph.unsafe_load[width=V](pat)
                 var open1 = from_h - gap1
-                var extend1 = pd1[unsafe_offset=pat] - e1
+                var extend1 = pd1.unsafe_load[width=V](pat) - e1
                 var cand1 = _floor(max(open1, extend1))
-                if cand1 > d1[unsafe_offset=at]:
-                    d1[unsafe_offset=at] = cand1
-                    x1[unsafe_offset=at] = S(1) if extend1 > open1 else S(0)
-                    pick_d1[unsafe_offset=at] = S(k)
+                var cur1 = d1.unsafe_load[width=V](at)
+                var better1 = cand1.gt(cur1)
+                d1.unsafe_store(at, better1.select(cand1, cur1))
+                x1.unsafe_store(at, better1.select(extend1.gt(open1).select(one, nothing), x1.unsafe_load[width=V](at)))
+                pick_d1.unsafe_store(at, better1.select(which, pick_d1.unsafe_load[width=V](at)))
                 if convex:
                     var open2 = from_h - gap2
-                    var extend2 = pd2[unsafe_offset=pat] - e2
+                    var extend2 = pd2.unsafe_load[width=V](pat) - e2
                     var cand2 = _floor(max(open2, extend2))
-                    if cand2 > d2[unsafe_offset=at]:
-                        d2[unsafe_offset=at] = cand2
-                        x2[unsafe_offset=at] = S(1) if extend2 > open2 else S(0)
-                        pick_d2[unsafe_offset=at] = S(k)
-                j += 1
-            # Matches and mismatches: query letter j - 1 on this node.
-            j = max(low, self.lo[p] + 1, 1)
-            last = min(high, self.hi[p] + 1)
-            while j <= last:
-                var at = j - low
-                var pat = j - 1 - self.lo[p]
-                if j + V <= last + 1:
-                    var cand = _floor(ph.unsafe_load[width=V](pat) + letters.unsafe_load[width=V](j))
-                    var cur = h.unsafe_load[width=V](at)
-                    var better = cand.gt(cur)
-                    h.unsafe_store(at, better.select(cand, cur))
-                    pick_h.unsafe_store(at, better.select(which, pick_h.unsafe_load[width=V](at)))
-                    j += V
-                    continue
-                var cand = _floor(ph[unsafe_offset=pat] + letters[unsafe_offset=j])
-                if cand > h[unsafe_offset=at]:
-                    h[unsafe_offset=at] = cand
-                    pick_h[unsafe_offset=at] = S(k)
-                j += 1
+                    var cur2 = d2.unsafe_load[width=V](at)
+                    var better2 = cand2.gt(cur2)
+                    d2.unsafe_store(at, better2.select(cand2, cur2))
+                    x2.unsafe_store(
+                        at,
+                        better2.select(extend2.gt(open2).select(one, nothing), x2.unsafe_load[width=V](at)),
+                    )
+                    pick_d2.unsafe_store(at, better2.select(which, pick_d2.unsafe_load[width=V](at)))
+                j += V
+                continue
+            var from_h = ph[unsafe_offset=pat]
+            var open1 = from_h - gap1
+            var extend1 = pd1[unsafe_offset=pat] - e1
+            var cand1 = _floor(max(open1, extend1))
+            if cand1 > d1[unsafe_offset=at]:
+                d1[unsafe_offset=at] = cand1
+                x1[unsafe_offset=at] = S(1) if extend1 > open1 else S(0)
+                pick_d1[unsafe_offset=at] = S(k)
+            if convex:
+                var open2 = from_h - gap2
+                var extend2 = pd2[unsafe_offset=pat] - e2
+                var cand2 = _floor(max(open2, extend2))
+                if cand2 > d2[unsafe_offset=at]:
+                    d2[unsafe_offset=at] = cand2
+                    x2[unsafe_offset=at] = S(1) if extend2 > open2 else S(0)
+                    pick_d2[unsafe_offset=at] = S(k)
+            j += 1
 
-        # The best of the diagonal and the deletions, and where it came from.
+    def _merge_pred_diagonal[
+        dt: DType
+    ](
+        self,
+        p: Int,
+        k: Int,
+        low: Int,
+        high: Int,
+        letters: ImmPointer[Scalar[dt], _],
+        prow: ImmPointer[Scalar[dt], _],
+        row: MutPointer[Scalar[dt], _],
+        flags: MutPointer[Scalar[dt], _],
+        lanes: Int,
+    ):
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        var ph = prow.unsafe_offset(V)
+        var h = row.unsafe_offset(V)
+        var pick_h = flags.unsafe_offset(2 * lanes)
+        var which = Vec(S(k))
+        var j = max(low, self.lo[p] + 1, 1)
+        var last = min(high, self.hi[p] + 1)
+        while j <= last:
+            var at = j - low
+            var pat = j - 1 - self.lo[p]
+            if j + V <= last + 1:
+                var cand = _floor(ph.unsafe_load[width=V](pat) + letters.unsafe_load[width=V](j))
+                var cur = h.unsafe_load[width=V](at)
+                var better = cand.gt(cur)
+                h.unsafe_store(at, better.select(cand, cur))
+                pick_h.unsafe_store(at, better.select(which, pick_h.unsafe_load[width=V](at)))
+                j += V
+                continue
+            var cand = _floor(ph[unsafe_offset=pat] + letters[unsafe_offset=j])
+            if cand > h[unsafe_offset=at]:
+                h[unsafe_offset=at] = cand
+                pick_h[unsafe_offset=at] = S(k)
+            j += 1
+
+    @staticmethod
+    def _merge_reduce[
+        dt: DType
+    ](
+        span: Int,
+        convex: Bool,
+        row: MutPointer[Scalar[dt], _],
+        stride: Int,
+        flags: MutPointer[Scalar[dt], _],
+        lanes: Int,
+    ):
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime Vec = SIMD[dt, V]
+        var h = row.unsafe_offset(V)
+        var d1 = row.unsafe_offset(stride + V)
+        var d2 = row.unsafe_offset(2 * stride + V)
+        var x1 = flags
+        var x2 = flags.unsafe_offset(lanes)
+        var source_of = flags.unsafe_offset(5 * lanes)
         var at = 0
         while at < span:
             var value = h.unsafe_load[width=V](at)
@@ -883,7 +984,7 @@ struct Workspace(Movable):
             c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
 
     @inline(.always)
-    def _release(mut self, row: Int, stopping: Bool, mut open: List[Int]):
+    def _release(mut self, row: Int, stopping: Bool):
         """After `row`: the rows no successor still needs (its predecessors it was the last to read, itself if it
         feeds none) give their memory back, and, `stopping`, leave the `open` rows."""
         for p in self.preds:
@@ -892,7 +993,7 @@ struct Workspace(Movable):
                 self.free.append(self.slot_of[p])
                 self.slot_of[p] = -1
                 if stopping:
-                    _drop(open, p)
+                    _drop(self.open, p)
         if self.waiting[row] == 0:
             self.free.append(self.slot_of[row])
             self.slot_of[row] = -1
@@ -974,21 +1075,23 @@ struct Workspace(Movable):
         # Only cells some predecessor reaches: [low, high] as they stand.
         var reach_low = low
         var reach_high = high
-        if banded and mode == PREFIX:
-            # No end to reach: the band follows the best cells.
-            low = max(low, left - w)
-            high = min(high, right + w)
-        elif banded and mode == SUFFIX:
-            # Anchored at the end alone: the diagonal the node's remaining path leaves, nothing else. With a free
-            # start the best cells are chance matches of the read's beginning anywhere before its place, and
-            # following them spread the band over the whole read (a 14 kb read against 37,000 nodes: 290 million
-            # cells, not 11 million).
-            low = max(low, diagonal - w)
-            high = min(high, diagonal + w)
-        elif banded:
-            low = max(low, min(left, diagonal) - w)
-            high = min(high, max(right, diagonal) + w)
-        low = min(max(low, reach_low), reach_high)
+        if banded:
+            match mode:
+                case == PREFIX:
+                    # No end to reach: the band follows the best cells.
+                    low = max(low, left - w)
+                    high = min(high, right + w)
+                case == SUFFIX:
+                    # Anchored at the end alone: the diagonal the node's remaining path leaves, nothing else. With a
+                    # free start the best cells are chance matches of the read's beginning anywhere before its place,
+                    # and following them spread the band over the whole read (a 14 kb read against 37,000 nodes: 290
+                    # million cells, not 11 million).
+                    low = max(low, diagonal - w)
+                    high = min(high, diagonal + w)
+                case _:
+                    low = max(low, min(left, diagonal) - w)
+                    high = min(high, max(right, diagonal) + w)
+        low = clamp(low, reach_low, reach_high)
         high = max(min(high, reach_high), low)
         return (low, high)
 
@@ -1035,11 +1138,8 @@ struct Workspace(Movable):
                     state = 0
             else:
                 var first = state == _INSERTION1
-                var extends: Bool
-                if at > 0:
-                    extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
-                else:
-                    extends = (scoring.open1 if first else scoring.open2) > 0
+                debug_assert(at > 0, "insertion state cannot enter cell 0")
+                var extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
                 j -= 1
                 if not extends:
                     state = 0

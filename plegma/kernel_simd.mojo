@@ -1,6 +1,6 @@
 """SIMD lane primitives and predecessor/band helpers for `plegma/kernel.mojo`."""
 
-from std.math import iota
+from std.math import clamp, iota
 from std.memory import bitcast
 from std.sys import simd_width_of, size_of
 
@@ -11,7 +11,7 @@ from .graph import Graph
 def _neg[dt: DType]() -> Scalar[dt]:
     """The score of a cell nothing reaches: far below every real score, far enough above the type's floor that
     a few gap costs taken from it cannot wrap (the kernel also clamps at it)."""
-    comptime if dt == DType.int16:
+    comptime if dt == .int16:
         return Scalar[dt](-16000)
     else:
         return Scalar[dt](-(1 << 29))
@@ -127,7 +127,7 @@ struct _End(ImplicitlyCopyable):
 
 
 @inline(.always)
-def _moved[dt: DType](source: MutPointer[Scalar[dt], _], into: MutPointer[Scalar[dt], _], count: Int, delta: Int):
+def _moved[dt: DType](source: ImmPointer[Scalar[dt], _], into: MutPointer[Scalar[dt], _], count: Int, delta: Int):
     """`count` scores from `source` into `into`, each plus `delta` (a lower base's to a higher one's: delta <= 0),
     cells at the sentinel kept at it. A delta past half the lanes' range (two predecessors' bases tens of thousands
     apart in 16 bits) is added in full width and clamped at the sentinel: narrowed, it wrapped and the lower row's
@@ -139,7 +139,7 @@ def _moved[dt: DType](source: MutPointer[Scalar[dt], _], into: MutPointer[Scalar
         for c in range(count):
             var v = source[unsafe_offset=c]
             into[unsafe_offset=c] = _neg[dt]() if v <= _neg[dt]() else Scalar[dt](
-                min(max(Int(v) + delta, floor), -2 * floor)
+                clamp(Int(v) + delta, floor, -2 * floor)
             )
         return
     var shift = Scalar[dt](delta)
@@ -174,7 +174,7 @@ def _rebased[dt: DType](row: MutPointer[Scalar[dt], _], span: Int, shift: Scalar
 
 
 @inline(.always)
-def _first_equal[dt: DType](h: MutPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Int:
+def _first_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Int:
     """The first of cells 0 ..< span of `h` holding `value` (one does), a vector at a time."""
     comptime V = simd_width_of[dt]()
     var lane = iota[dt, V]()
@@ -190,7 +190,7 @@ def _first_equal[dt: DType](h: MutPointer[Scalar[dt], _], span: Int, value: Scal
 
 
 @inline(.always)
-def _last_equal[dt: DType](h: MutPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Int:
+def _last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Int:
     """The last of cells 0 ..< span of `h` holding `value` (one does), a vector at a time from the right."""
     comptime V = simd_width_of[dt]()
     var lane = iota[dt, V]()
@@ -209,6 +209,7 @@ def _last_equal[dt: DType](h: MutPointer[Scalar[dt], _], span: Int, value: Scala
 @inline(.always)
 def _prefix_max[dt: DType, width: Int](v: SIMD[dt, width]) -> SIMD[dt, width]:
     """Each lane's maximum over itself and the lanes before it."""
+    comptime assert width <= 64, "SIMD prefix max supports up to 64 lanes"
     var floor = SIMD[dt, width](_neg[dt]())
     var out = v
     comptime for step in range(6):
@@ -225,8 +226,8 @@ def _up[k: Int, dt: DType, width: Int](v: SIMD[dt, width], fill: SIMD[dt, width]
     micro-ops on the shuffle port (Skylake-X), a 32-bit one one, and the shifts run elsewhere."""
     comptime if size_of[dt]() == 2 and width % 2 == 0:
         comptime half = width // 2
-        var pairs = bitcast[DType.uint32, half](v)
-        var filled = bitcast[DType.uint32, half](fill)
+        var pairs = bitcast[.uint32, half](v)
+        var filled = bitcast[.uint32, half](fill)
         comptime if k % 2 == 0:
             return bitcast[dt, width](filled.join(pairs).slice[half, offset=half - k // 2]())
         else:
@@ -242,7 +243,7 @@ def _last[dt: DType, width: Int](v: SIMD[dt, width]) -> SIMD[dt, width]:
     """`v`'s last lane in every lane; 16-bit lanes by a 32-bit broadcast, as `_up` moves them."""
     comptime if size_of[dt]() == 2 and width % 2 == 0:
         comptime half = width // 2
-        var top = SIMD[DType.uint32, half](bitcast[DType.uint32, half](v)[half - 1])
+        var top = SIMD[.uint32, half](bitcast[.uint32, half](v)[half - 1])
         return bitcast[dt, width]((top >> 16) | (top & 0xFFFF0000))
     else:
         return SIMD[dt, width](v[width - 1])

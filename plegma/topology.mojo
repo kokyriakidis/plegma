@@ -32,6 +32,7 @@ struct Topology(Movable):
     def recompute_remaining(mut self, graph: Graph):
         """Recomputes heaviest remaining path lengths in-place, reusing the existing full `self.order`."""
         var n = len(self.order)
+        debug_assert(n == len(graph), "recompute_remaining requires a full topological order")
         self.remaining.resize(n, 0)
         for r in reversed(range(n)):
             var node = self.order[r]
@@ -56,6 +57,7 @@ struct Topology(Movable):
         mut full: List[Int],
     ) raises:
         """Recomputes topological order over `allowed` nodes in-place."""
+        debug_assert(len(allowed) == len(graph), "compute_allowed requires a full node mask")
         graph.node_order_into(self.rank, incoming, ready)
         var n = len(self.rank)
         full.resize(n, 0)

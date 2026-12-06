@@ -2,7 +2,8 @@ from std.testing import assert_equal, assert_true, TestSuite
 
 from karan import Aligner, Costs, Mode, Ties
 
-from plegma.graph import DELETION, INSERTION, Graph, cigar_runs
+from plegma.cigar import DELETION, INSERTION, cigar_runs
+from plegma.graph import Graph
 
 
 def _bytes(text: StringSpan) -> List[UInt8]:

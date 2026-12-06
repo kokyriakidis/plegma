@@ -21,7 +21,6 @@ def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     if len(seq) < k + w - 1:  # one full window: w k-mers
         return keys^
     var positions = minimizer_positions(seq, k=k, w=w)
-    var mask = (UInt64(1) << UInt64(2 * k)) - 1
     for p in positions:
         var key = UInt64(0)
         var ok = True
@@ -30,7 +29,7 @@ def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
             if code > 3:
                 ok = False
                 break
-            key = ((key << 2) | UInt64(code)) & mask
+            key = (key << 2) | UInt64(code)
         if ok:
             keys.append(key)
     sort(keys)
@@ -102,57 +101,46 @@ def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int 
         return order^
     var keys = List[List[UInt64]](length=n, fill=List[UInt64]())
     var workers = thread_count(threads, n)
-    if workers > 1 and n >= 8:
-        var keys_p = keys.unsafe_ptr()
-        var failed = List[Bool](length=n, fill=False)
-        var failed_p = failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
+    var extract_workers = workers if workers > 1 and n >= 8 else 1
+    var keys_p = keys.unsafe_ptr()
+    var failed = List[Bool](length=n, fill=False)
+    var failed_p = failed.unsafe_ptr()
+    var taken = Atomic[Int64](0)
 
-        def extract(slot: Int) {mut taken, imm n, imm seqs, imm k, imm w, imm keys_p, imm failed_p}:
-            while True:
-                var i = Int(taken.fetch_add(1))
-                if i >= n:
-                    return
-                try:
-                    keys_p[unsafe_offset=i] = _minimizer_keys(Span(seqs[i]), k, w)
-                except:
-                    failed_p[unsafe_offset=i] = True
+    def extract(slot: Int) {mut taken, imm n, imm seqs, imm k, imm w, imm keys_p, imm failed_p}:
+        while True:
+            var i = Int(taken.fetch_add(1))
+            if i >= n:
+                return
+            try:
+                keys_p[unsafe_offset=i] = _minimizer_keys(Span(seqs[i]), k, w)
+            except:
+                failed_p[unsafe_offset=i] = True
 
-        spread(extract, workers, workers)
-        for i in range(n):
-            if failed[i]:
-                keys[i] = _minimizer_keys(Span(seqs[i]), k, w)
-    else:
-        for i in range(n):
+    spread(extract, extract_workers, extract_workers)
+    for i in range(n):
+        if failed[i]:
             keys[i] = _minimizer_keys(Span(seqs[i]), k, w)
     var similar = List[Float64](length=n * n, fill=0.0)
-    if workers > 1 and n >= 16:
-        var sim_p = similar.unsafe_ptr()
-        var taken = Atomic[Int64](0)
+    var pair_workers = workers if workers > 1 and n >= 16 else 1
+    var sim_p = similar.unsafe_ptr()
+    var pair_taken = Atomic[Int64](0)
 
-        def pairwise(slot: Int) {mut taken, imm n, imm keys, imm sim_p}:
-            while True:
-                var i = Int(taken.fetch_add(1))
-                if i >= n:
-                    return
-                for j in range(i + 1, n):
-                    var both = _shared(keys[i], keys[j])
-                    var either = len(keys[i]) + len(keys[j]) - both
-                    var value = Float64(both) / Float64(either) if either > 0 else 0.0
-                    sim_p[unsafe_offset=i * n + j] = value
-
-        spread(pairwise, workers, workers)
-        for i in range(n):
-            for j in range(i + 1, n):
-                similar[j * n + i] = similar[i * n + j]
-    else:
-        for i in range(n):
+    def pairwise(slot: Int) {mut pair_taken, imm n, imm keys, imm sim_p}:
+        while True:
+            var i = Int(pair_taken.fetch_add(1))
+            if i >= n:
+                return
             for j in range(i + 1, n):
                 var both = _shared(keys[i], keys[j])
                 var either = len(keys[i]) + len(keys[j]) - both
                 var value = Float64(both) / Float64(either) if either > 0 else 0.0
-                similar[i * n + j] = value
-                similar[j * n + i] = value
+                sim_p[unsafe_offset=i * n + j] = value
+
+    spread(pairwise, pair_workers, pair_workers)
+    for i in range(n):
+        for j in range(i + 1, n):
+            similar[j * n + i] = similar[i * n + j]
 
     var ranks = _ranks(seqs)
 
