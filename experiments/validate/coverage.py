@@ -14,16 +14,17 @@ anything with PLEGMA_COV=<table>: the table is a file every process maps shared,
 marked (file:line, its function), which is what a byte-for-byte comparison over those corpora cannot see change.
 
 Not marked: one-line bodies (`if x: return`), conditional expressions, comprehensions, and what runs at compile time,
-where no external call is allowed (SKIP, and constructors that take nothing).
+where no external call is allowed (functions a `comptime` value is made by, constructors that take nothing).
 """
 import os
 import re
 import sys
 
 BLOCK = re.compile(r"(if|elif|else|for|while|def|case|try|except|finally)\b")
-# Run at compile time (a lane constant), where no external call is allowed. So is any constructor that can be called
-# with nothing: a default argument (`options: PoaOptions = PoaOptions()`) is built at compile time.
-SKIP = {"plegma/kernel_simd.mojo:_neg"}
+# What runs at compile time, where no external call is allowed: a function a `comptime` value is made by (a lane
+# constant, a table), and any constructor that can be called with nothing, since a default argument
+# (`options: PoaOptions = PoaOptions()`) is built at compile time.
+COMPTIME_CALL = re.compile(r"comptime\s+\w+[^=\n]*=\s*(\w+)\s*[\[(]")
 
 
 def takes_nothing(signature):
@@ -94,7 +95,7 @@ def indent(line):
     return len(line) - len(line.lstrip())
 
 
-def instrument(text, first, name):
+def instrument(text, first, name, at_compile_time=frozenset()):
     """`text` with a mark before the first statement of every block, and (number, line, kind, function) of each."""
     lines = text.split("\n")
     code, inside = code_of(lines)
@@ -129,7 +130,7 @@ def instrument(text, first, name):
         if b >= len(code) or indent(lines[b]) <= ind or code[b].strip() == "...":
             continue
         function = functions[-1][1] if functions else ""
-        if function == "" and functions or name + ":" + function in SKIP:
+        if function == "" and functions or function in at_compile_time:
             continue
         marks[b] = (first + len(marks), i + 1, kind, function, indent(lines[b]))
     out = []
@@ -160,9 +161,20 @@ def main():
     command, src = sys.argv[1], sys.argv[2]
     if command == "instrument":
         rows = []
+        # The functions a `comptime` value is made by, and those they call in turn.
+        texts = "\n".join(open(os.path.join(src, name)).read() for name in sources(src))
+        bodies = {}
+        for found in re.finditer(r"(?m)^( *)def (\w+)[^\n]*\n(?:\1 +[^\n]*\n|\n)*", texts):
+            bodies.setdefault(found.group(2), found.group(0))
+        at_compile_time, queue = set(), COMPTIME_CALL.findall(texts)
+        while queue:
+            function = queue.pop()
+            if function in bodies and function not in at_compile_time:
+                at_compile_time.add(function)
+                queue += re.findall(r"(\w+)\s*[\[(]", bodies[function])
         for name in sources(src):
             path = os.path.join(src, name)
-            text, marks = instrument(open(path).read(), len(rows), name)
+            text, marks = instrument(open(path).read(), len(rows), name, at_compile_time)
             open(path, "w").write(text)
             rows += marks
         with open(os.path.join(src, "coverage.map"), "w") as f:
