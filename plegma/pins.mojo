@@ -46,8 +46,6 @@ def _fix_bad_ends(a: List[Seed], bw: Int, min_match: Int) -> Tuple[Int, Int]:
     var m = a[0].span
     var l = m
     for i in range(1, cnt - 1):
-        if a[i].flags & LONG_JOIN:
-            break
         var lr = a[i].x - a[i - 1].x
         var lq = a[i].q - a[i - 1].q
         var mn = min(lr, lq)
@@ -62,8 +60,6 @@ def _fix_bad_ends(a: List[Seed], bw: Int, min_match: Int) -> Tuple[Int, Int]:
     l = m
     var i = cnt - 2
     while i > first:
-        if a[i + 1].flags & LONG_JOIN:
-            break
         var lr = a[i + 1].x - a[i].x
         var lq = a[i + 1].q - a[i].q
         var mn = min(lr, lq)
@@ -270,6 +266,29 @@ def pins_in_context_with_index(
     return _crop_context_pins(pins_with_index(ref_index, whole_query), len(left), ref_len, len(query))
 
 
+def _append_window_pairing(
+    mut aligner: Aligner,
+    reference: List[UInt8],
+    query: List[UInt8],
+    r0: Int,
+    r1: Int,
+    q0: Int,
+    q1: Int,
+    costs: Costs,
+    mut out: List[Int],
+) raises:
+    if q1 == q0:
+        return
+    if r1 == r0:
+        for _ in range(q0, q1):
+            out.append(-1)
+        return
+    var aligned = aligner.align(
+        Span(reference)[r0:r1], Span(query)[q0:q1], costs, Mode.GLOBAL, ties=Ties.LEFT, max_memory=PIN_MEMORY
+    )
+    append_pairing_from_cigar(aligned.cigar, r0, out)
+
+
 def _align_pinned_windows(
     mut aligner: Aligner,
     reference: List[UInt8],
@@ -281,9 +300,9 @@ def _align_pinned_windows(
 ) raises -> List[Int]:
     var trace = Trace()
     if trace.on(PINS):
-        var text = String(len(found.r), " pins (reference,query):")
+        var text = String(t"{len(found.r)} pins (reference,query):")
         for m in range(len(found.r)):
-            text.write(" ", found.r[m], ",", found.q[m])
+            text.write(t" {found.r[m]},{found.q[m]}")
         trace.line(PINS, text)
     var points_r = List[Int](capacity=len(found.r) + 2)
     var points_q = List[Int](capacity=len(found.q) + 2)
@@ -330,28 +349,19 @@ def _align_pinned_windows(
                 if pos >= len(win_order):
                     return
                 var m = Int(win_order[pos] & 0xFFFFFFFF)
-                var r0 = points_r[m]
-                var r1 = points_r[m + 1]
-                var q0 = points_q[m]
-                var q1 = points_q[m + 1]
-                if q1 == q0:
-                    continue
-                var local_out = List[Int](capacity=q1 - q0)
-                if r1 == r0:
-                    for _ in range(q0, q1):
-                        local_out.append(-1)
-                    parts_p[unsafe_offset=m] = local_out^
-                    continue
+                var local_out = List[Int](capacity=points_q[m + 1] - points_q[m])
                 try:
-                    var aligned = local_aligner.align(
-                        Span(reference)[r0:r1],
-                        Span(query)[q0:q1],
+                    _append_window_pairing(
+                        local_aligner,
+                        reference,
+                        query,
+                        points_r[m],
+                        points_r[m + 1],
+                        points_q[m],
+                        points_q[m + 1],
                         costs,
-                        Mode.GLOBAL,
-                        ties=Ties.LEFT,
-                        max_memory=PIN_MEMORY,
+                        local_out,
                     )
-                    append_pairing_from_cigar(aligned.cigar, r0, local_out)
                     parts_p[unsafe_offset=m] = local_out^
                 except:
                     failed_p[unsafe_offset=m] = True
@@ -359,22 +369,19 @@ def _align_pinned_windows(
         spread(run_windows, workers, workers)
         for m in range(num_windows):
             if failed[m]:
-                var r0 = points_r[m]
-                var r1 = points_r[m + 1]
-                var q0 = points_q[m]
-                var q1 = points_q[m + 1]
-                var aligned = aligner.align(
-                    Span(reference)[r0:r1],
-                    Span(query)[q0:q1],
+                _append_window_pairing(
+                    aligner,
+                    reference,
+                    query,
+                    points_r[m],
+                    points_r[m + 1],
+                    points_q[m],
+                    points_q[m + 1],
                     costs,
-                    Mode.GLOBAL,
-                    ties=Ties.LEFT,
-                    max_memory=PIN_MEMORY,
+                    out,
                 )
-                append_pairing_from_cigar(aligned.cigar, r0, out)
             else:
-                for p in parts[m]:
-                    out.append(p)
+                out.extend(parts[m].copy())
         return _left_aligned(out, reference, query, right_flank)
 
     for m in range(num_windows):
@@ -388,10 +395,7 @@ def _align_pinned_windows(
             for _ in range(q0, q1):
                 out.append(-1)
             continue
-        var aligned = aligner.align(
-            Span(reference)[r0:r1], Span(query)[q0:q1], costs, Mode.GLOBAL, ties=Ties.LEFT, max_memory=PIN_MEMORY
-        )
-        append_pairing_from_cigar(aligned.cigar, r0, out)
+        _append_window_pairing(aligner, reference, query, r0, r1, q0, q1, costs, out)
     return _left_aligned(out, reference, query, right_flank)
 
 
@@ -502,12 +506,14 @@ def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8]
     var out = List[Int](capacity=len(pairing))
     var i = 0
     for k in range(len(ops)):
-        for _ in range(counts[k]):
-            if ops[k] == _M:
-                out.append(i)
-                i += 1
-            elif ops[k] == _I:
-                out.append(-1)
-            else:
-                i += 1
+        match ops[k]:
+            case == _M:
+                for _ in range(counts[k]):
+                    out.append(i)
+                    i += 1
+            case == _I:
+                for _ in range(counts[k]):
+                    out.append(-1)
+            case _:
+                i += counts[k]
     return out^

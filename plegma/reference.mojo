@@ -8,12 +8,11 @@ from std.atomic import Atomic
 from karan import Aligner, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
-from .cigar import pairing_from_cigar
-from .pins import ReferenceIndex, pinned_pairing_with_index
+from .cigar import GAP, pairing_from_cigar
+from .pins import ReferenceIndex, _concat3, pinned_pairing_with_index
 from .seeds import POSITION_BITS
 from .trace import REFERENCE, Trace
 
-comptime GAP = UInt8(ord("-"))
 comptime REFERENCE_MEMORY = 2 << 30
 """`on_reference`'s memory cap per pair (karan's default, 80 MB, refuses some divergent pairs of a few kb)."""
 comptime REPLACED_SEQUENCES = 0.5
@@ -23,17 +22,6 @@ comptime REPLACED_LETTERS = 0.15
 comptime REPLACEMENT = 50
 """The least length of the deletion and the insertion, within as many letters of each other, by which `_replaces`
 finds an alignment that replaced a stretch."""
-
-
-def _concat3(a: List[UInt8], b: List[UInt8], c: List[UInt8]) -> List[UInt8]:
-    var out = List[UInt8](capacity=len(a) + len(b) + len(c))
-    for x in a:
-        out.append(x)
-    for x in b:
-        out.append(x)
-    for x in c:
-        out.append(x)
-    return out^
 
 
 def _dedup(seqs: List[List[UInt8]]) -> Tuple[List[Int], List[Int]]:
@@ -72,26 +60,17 @@ def on_reference(
     var pinned = len(flanks) == 2
     var trace = Trace()
     if trace.on(REFERENCE):
+        var kind = String(
+            t"pinned between flanks of {len(flanks[0])} and {len(flanks[1])} letters"
+        ) if pinned else String("exact")
         trace.line(
             REFERENCE,
-            String(
-                n,
-                " sequences (",
-                len(distinct),
-                " distinct), reference ",
-                len(seqs[0]),
-                " letters; ",
-                String(
-                    "pinned between flanks of ", len(flanks[0]), " and ", len(flanks[1]), " letters"
-                ) if pinned else String("exact"),
-                ", ",
-                threads,
-                " threads",
-            ),
+            t"{n} sequences ({len(distinct)} distinct), reference {len(seqs[0])} letters; {kind}, {threads} threads",
         )
     var partner = _pairings(seqs, distinct, costs, threads, flanks)
-    if fallback and not pinned:
-        _fall_back(seqs, distinct, partner, fallback.value(), threads)
+    if not pinned:
+        if case .Some(fb) = fallback:
+            _fall_back(seqs, distinct, partner, fb, threads)
     var rows_of = _on_reference_columns(seqs, distinct, partner, costs, None if pinned else fallback, threads)
     var out = List[List[UInt8]](capacity=n)
     for k in range(n):
@@ -166,18 +145,12 @@ def _pairings(
                     flags[unsafe_offset=d] = True
 
         spread(pair_pinned, workers, workers)
-        var any_failed = False
+        var aligner = Aligner(warm=False)
         for d in range(1, len(distinct)):
             if failed[d]:
-                any_failed = True
-                break
-        if any_failed:
-            var aligner = Aligner(warm=False)
-            for d in range(1, len(distinct)):
-                if failed[d]:
-                    partner[d] = pinned_pairing_with_index(
-                        aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs
-                    )
+                partner[d] = pinned_pairing_with_index(
+                    aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs
+                )
         return partner^
 
     var workers = thread_count(threads, len(order))
@@ -201,16 +174,10 @@ def _pairings(
                 flags[unsafe_offset=d] = True
 
     spread(pair_exact, workers, workers)
-    var any_failed = False
+    var aligner = Aligner(warm=False)
     for d in range(1, len(distinct)):
         if failed[d]:
-            any_failed = True
-            break
-    if any_failed:
-        var aligner = Aligner(warm=False)
-        for d in range(1, len(distinct)):
-            if failed[d]:
-                partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs)
+            partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs)
     return partner^
 
 
@@ -249,47 +216,36 @@ def _fall_back(
             ),
         )
     var workers = thread_count(threads, len(replaced))
-    if workers > 1 and len(replaced) >= 2:
-        var order = List[UInt64](capacity=len(replaced))
-        for d in replaced:
-            order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
-        sort(order)
-        order.reverse()
-        var out = partner.unsafe_ptr()
-        var failed = List[Bool](length=len(distinct), fill=False)
-        var flags = failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
+    var run_workers = workers if workers > 1 and len(replaced) >= 2 else 1
+    var order = List[UInt64](capacity=len(replaced))
+    for d in replaced:
+        order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
+    sort(order)
+    order.reverse()
+    var out = partner.unsafe_ptr()
+    var failed = List[Bool](length=len(distinct), fill=False)
+    var flags = failed.unsafe_ptr()
+    var taken = Atomic[Int64](0)
 
-        def fallback_worker(
-            slot: Int,
-        ) {mut taken, imm order, imm seqs, imm distinct, imm fallback, imm out, imm flags}:
-            var aligner = Aligner(warm=False)
-            while True:
-                var k = Int(taken.fetch_add(1))
-                if k >= len(order):
-                    return
-                var d = Int(order[k] & 0xFFFFFFFF)
-                try:
-                    out[unsafe_offset=d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
-                except:
-                    flags[unsafe_offset=d] = True
+    def fallback_worker(
+        slot: Int,
+    ) {mut taken, imm order, imm seqs, imm distinct, imm fallback, imm out, imm flags}:
+        var aligner = Aligner(warm=False)
+        while True:
+            var k = Int(taken.fetch_add(1))
+            if k >= len(order):
+                return
+            var d = Int(order[k] & 0xFFFFFFFF)
+            try:
+                out[unsafe_offset=d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
+            except:
+                flags[unsafe_offset=d] = True
 
-        spread(fallback_worker, workers, workers)
-        var any_failed = False
-        for d in replaced:
-            if failed[d]:
-                any_failed = True
-                break
-        if any_failed:
-            var aligner = Aligner(warm=False)
-            for d in replaced:
-                if failed[d]:
-                    partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
-        return
-
+    spread(fallback_worker, run_workers, run_workers)
     var aligner = Aligner(warm=False)
     for d in replaced:
-        partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
+        if failed[d]:
+            partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
 
 
 def _replaces(p: List[Int], reference_length: Int) -> Bool:
@@ -349,6 +305,71 @@ struct _SlotJob(Copyable, Movable):
         self.at = at^
 
 
+def _collect_slot_jobs(
+    seqs: List[List[UInt8]],
+    distinct: List[Int],
+    partner: List[List[Int]],
+    slot: List[List[Int]],
+    slot_width: List[Int],
+    start_of: List[Dict[Int, Int]],
+    width: Int,
+) -> List[_SlotJob]:
+    """Collects independent insertion slots where differing runs must be sub-aligned."""
+    var jobs = List[_SlotJob]()
+    for place in range(width + 1):
+        if slot_width[place] < 2:
+            continue
+        var members = List[Int]()
+        var pieces = List[List[UInt8]]()
+        for d in range(len(distinct)):
+            guard case .Some(var j) = start_of[d].get(place) else:
+                continue
+            var piece = List[UInt8]()
+            while j < len(partner[d]) and partner[d][j] < 0 and slot[d][j] + 1 == place:
+                piece.append(seqs[distinct[d]][j])
+                j += 1
+            members.append(d)
+            pieces.append(piece^)
+        var differ = False
+        for k in range(1, len(pieces)):
+            if pieces[k] != pieces[0]:
+                differ = True
+                break
+        if not differ:
+            continue
+        var longest = 0
+        for k in range(1, len(pieces)):
+            if len(pieces[k]) > len(pieces[longest]):
+                longest = k
+        var ordered = List[List[UInt8]](capacity=len(pieces))
+        var at = List[Int](capacity=len(pieces))
+        ordered.append(pieces[longest].copy())
+        at.append(longest)
+        for k in range(len(pieces)):
+            if k != longest:
+                ordered.append(pieces[k].copy())
+                at.append(k)
+        jobs.append(_SlotJob(place, members^, ordered^, at^))
+    return jobs^
+
+
+def _apply_slot_sub(
+    job: _SlotJob,
+    sub: List[List[UInt8]],
+    start_of: List[Dict[Int, Int]],
+    mut slot_width: List[Int],
+    mut place_in: List[List[Int]],
+) raises:
+    slot_width[job.place] = len(sub[0])
+    for t in range(len(job.at)):
+        var d = job.members[job.at[t]]
+        var j = start_of[d][job.place]
+        for col_i in range(len(sub[t])):
+            if sub[t][col_i] != GAP:
+                place_in[d][j] = col_i
+                j += 1
+
+
 def _on_reference_columns(
     seqs: List[List[UInt8]],
     distinct: List[Int],
@@ -390,45 +411,7 @@ def _on_reference_columns(
                 starts[slot[d][j] + 1] = j
         start_of.append(starts^)
 
-    # Collect all independent insertion-slot sub-alignment jobs.
-    var jobs = List[_SlotJob]()
-    for place in range(width + 1):
-        if slot_width[place] < 2:
-            continue
-        var members = List[Int]()
-        var pieces = List[List[UInt8]]()
-        for d in range(len(distinct)):
-            var j0 = start_of[d].get(place)
-            if not j0:
-                continue
-            var j = j0.value()
-            var piece = List[UInt8]()
-            while j < len(partner[d]) and partner[d][j] < 0 and slot[d][j] + 1 == place:
-                piece.append(seqs[distinct[d]][j])
-                j += 1
-            members.append(d)
-            pieces.append(piece^)
-        var differ = False
-        for k in range(1, len(pieces)):
-            if pieces[k] != pieces[0]:
-                differ = True
-                break
-        if not differ:
-            continue
-        var longest = 0
-        for k in range(1, len(pieces)):
-            if len(pieces[k]) > len(pieces[longest]):
-                longest = k
-        var ordered = List[List[UInt8]](capacity=len(pieces))
-        var at = List[Int](capacity=len(pieces))
-        ordered.append(pieces[longest].copy())
-        at.append(longest)
-        for k in range(len(pieces)):
-            if k != longest:
-                ordered.append(pieces[k].copy())
-                at.append(k)
-        jobs.append(_SlotJob(place, members^, ordered^, at^))
-
+    var jobs = _collect_slot_jobs(seqs, distinct, partner, slot, slot_width, start_of, width)
     var n_jobs = len(jobs)
     var slot_workers = thread_count(threads, n_jobs)
     if slot_workers > 1 and n_jobs >= 2:
@@ -453,30 +436,13 @@ def _on_reference_columns(
 
         spread(run_slot, slot_workers, slot_workers)
         for idx in range(n_jobs):
-            var sub = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback) if failed[idx] else subs[
-                idx
-            ].copy()
-            ref job = jobs[idx]
-            slot_width[job.place] = len(sub[0])
-            for t in range(len(job.at)):
-                var d = job.members[job.at[t]]
-                var j = start_of[d][job.place]
-                for col_i in range(len(sub[t])):
-                    if sub[t][col_i] != GAP:
-                        place_in[d][j] = col_i
-                        j += 1
+            if failed[idx]:
+                subs[idx] = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
+            _apply_slot_sub(jobs[idx], subs[idx], start_of, slot_width, place_in)
     else:
         for idx in range(n_jobs):
-            ref job = jobs[idx]
-            var sub = on_reference(job.ordered, costs, threads, fallback=fallback)
-            slot_width[job.place] = len(sub[0])
-            for t in range(len(job.at)):
-                var d = job.members[job.at[t]]
-                var j = start_of[d][job.place]
-                for col_i in range(len(sub[t])):
-                    if sub[t][col_i] != GAP:
-                        place_in[d][j] = col_i
-                        j += 1
+            var sub = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
+            _apply_slot_sub(jobs[idx], sub, start_of, slot_width, place_in)
 
     var column_of_letter = List[Int](length=width, fill=0)
     var slot_start = List[Int](length=width + 1, fill=0)

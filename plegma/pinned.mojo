@@ -100,6 +100,28 @@ struct WindowScratch(Movable):
         self.precomp_letters.clear()
         self.precomp_anchors.clear()
 
+    def prepare_consensus(mut self, graph: Graph, order: List[Int]) -> Bool:
+        """Updates `hp_path`, `hp_letters`, and cached `ReferenceIndex`; returns whether pinning can run."""
+        graph.heaviest_path_into(
+            order,
+            self.hp_starts,
+            self.hp_ends,
+            self.hp_score,
+            self.hp_next,
+            self.hp_path,
+        )
+        self.hp_letters.clear()
+        self.hp_letters.reserve(len(self.hp_path))
+        for node in self.hp_path:
+            self.hp_letters.append(graph.bases[node])
+        if len(self.hp_letters) >= 1 << POSITION_BITS:
+            return False
+        if not self.has_cached_index or self.cached_letters != self.hp_letters:
+            self.cached_letters = self.hp_letters.copy()
+            self.cached_index = ReferenceIndex(self.cached_letters)
+            self.has_cached_index = True
+        return True
+
 
 def _window_nodes_into(
     graph: Graph,
@@ -112,6 +134,8 @@ def _window_nodes_into(
     mut stack: List[Int],
     mut keys: List[Int],
 ) -> List[Int]:
+    if left < 0 and right < 0:
+        return order.copy()
     var count = len(graph)
     if len(marks) < count:
         marks.resize(count, 0)
@@ -209,7 +233,7 @@ def _count(seq: List[UInt8], mut wanted: Dict[UInt64, Int], bloom: Array[UInt64,
     """`wanted`'s k-mers' occurrences in `seq` (each count reset first), pre-filtered by `bloom`."""
     for key in wanted.keys():
         wanted[key] = 0
-    var mask = (UInt64(1) << UInt64(2 * UNIQUE_K)) - 1
+    comptime mask = (UInt64(1) << UInt64(2 * UNIQUE_K)) - 1
     var code = UInt64(0)
     var valid = 0
     for i in range(len(seq)):
@@ -224,9 +248,8 @@ def _count(seq: List[UInt8], mut wanted: Dict[UInt64, Int], bloom: Array[UInt64,
                 continue
             if (bloom[b2 >> 6] & (UInt64(1) << UInt64(b2 & 63))) == 0:
                 continue
-            var seen = wanted.get(code)
-            if seen:
-                wanted[code] = seen.value() + 1
+            if case .Some(existing) = wanted.get(code):
+                wanted[code] = existing + 1
 
 
 def unique_pins(reference: List[UInt8], query: List[UInt8], found: Pins) -> List[Bool]:
@@ -455,6 +478,30 @@ def align_pinned_snapshot(
     )
 
 
+def _resolve_anchors(query: List[UInt8], read_id: Int, mut scratch: WindowScratch) -> PinAnchors:
+    """Returns precomputed unique pin anchors if still valid for `scratch.hp_letters`, else computes them."""
+    if (
+        read_id >= 0
+        and read_id < len(scratch.precomp_anchors)
+        and scratch.precomp_anchors[read_id].valid
+        and scratch.precomp_letters == scratch.hp_letters
+    ):
+        ref pre = scratch.precomp_anchors[read_id]
+        return PinAnchors(pre.anchor_r.copy(), pre.anchor_q.copy(), pre.raw_count)
+    if len(scratch.hp_letters) >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
+        var trace_limit = Trace()
+        trace_limit.line(
+            PINS,
+            t"no pins: {len(scratch.hp_letters)} x {len(query)} letters, past 2^{POSITION_BITS}",
+        )
+        return PinAnchors(List[Int](), List[Int](), 0)
+    if not scratch.has_cached_index or scratch.cached_letters != scratch.hp_letters:
+        scratch.cached_letters = scratch.hp_letters.copy()
+        scratch.cached_index = ReferenceIndex(scratch.cached_letters)
+        scratch.has_cached_index = True
+    return compute_pin_anchors(scratch.hp_letters, scratch.cached_index, query)
+
+
 def align_pinned(
     graph: Graph,
     topology: Topology,
@@ -488,46 +535,15 @@ def align_pinned(
     for node in scratch.hp_path:
         scratch.hp_letters.append(graph.bases[node])
 
-    var anchor_r: List[Int]
-    var anchor_q: List[Int]
-    var raw_count: Int
-    if (
-        read_id >= 0
-        and read_id < len(scratch.precomp_anchors)
-        and scratch.precomp_anchors[read_id].valid
-        and scratch.precomp_letters == scratch.hp_letters
-    ):
-        anchor_r = scratch.precomp_anchors[read_id].anchor_r.copy()
-        anchor_q = scratch.precomp_anchors[read_id].anchor_q.copy()
-        raw_count = scratch.precomp_anchors[read_id].raw_count
-    else:
-        if len(scratch.hp_letters) >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
-            var trace_limit = Trace()
-            trace_limit.line(
-                PINS,
-                t"no pins: {len(scratch.hp_letters)} x {len(query)} letters, past 2^{POSITION_BITS}",
-            )
-            anchor_r = List[Int]()
-            anchor_q = List[Int]()
-            raw_count = 0
-        else:
-            if not scratch.has_cached_index or scratch.cached_letters != scratch.hp_letters:
-                scratch.cached_letters = scratch.hp_letters.copy()
-                scratch.cached_index = ReferenceIndex(scratch.cached_letters)
-                scratch.has_cached_index = True
-            var anchors = compute_pin_anchors(scratch.hp_letters, scratch.cached_index, query)
-            raw_count = anchors.raw_count
-            anchor_r = List[Int]()
-            anchor_q = List[Int]()
-            swap(anchor_r, anchors.anchor_r)
-            swap(anchor_q, anchors.anchor_q)
-
+    var anchors = _resolve_anchors(query, read_id, scratch)
+    ref anchor_r = anchors.anchor_r
+    ref anchor_q = anchors.anchor_q
     var trace = Trace()
     if trace.on(PINS):
         trace.line(
             PINS,
             (
-                t"pinned alignment: {len(query)} letters to a path of {len(scratch.hp_path)}; {raw_count} pins,"
+                t"pinned alignment: {len(query)} letters to a path of {len(scratch.hp_path)}; {anchors.raw_count} pins,"
                 t" {len(anchor_r)} kept (19-mer unique in both, letters agreeing), {len(anchor_r) + 1} windows"
             ),
         )
@@ -563,104 +579,24 @@ def align_pinned(
 
     var workers = thread_count(threads, len(dp_windows))
     if workers > 1 and len(dp_windows) >= 2 and dp_bases >= 512:
-        # Align independent pin windows concurrently, longest first; each writes to its own disjoint query slice
-        # and reuses its own pooled worker workspace across reads and calls.
-        while len(scratch.workers) < workers:
-            scratch.workers.append(_PinnedWorker())
-        var order = List[UInt64](capacity=len(dp_windows))
-        for m in dp_windows:
-            var q_prev = anchor_q[m - 1] if m > 0 else -1
-            var q_next = anchor_q[m] if m < len(anchor_r) else len(query)
-            order.append((UInt64(q_next - q_prev) << 32) | UInt64(m))
-        sort(order)
-        order.reverse()
-        var w_scores = List[Int](length=num_windows, fill=0)
-        var w_cells = List[Int](length=num_windows, fill=0)
-        var w_peaks = List[Int](length=num_windows, fill=0)
-        var w_failed = List[Bool](length=num_windows, fill=False)
-        var path_p = scratch.hp_path.unsafe_ptr()
-        var pool_p = scratch.workers.unsafe_ptr()
-        var aligned_p = aligned.unsafe_ptr()
-        var scores_p = w_scores.unsafe_ptr()
-        var cells_p = w_cells.unsafe_ptr()
-        var peaks_p = w_peaks.unsafe_ptr()
-        var failed_p = w_failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
-        var graph_len = len(graph)
-
-        def run_pin_windows(
-            slot: Int,
-        ) {
-            mut taken,
-            imm order,
-            imm anchor_r,
-            imm anchor_q,
-            imm path_p,
-            imm path_len,
-            imm graph,
-            imm topology,
-            imm query,
-            imm scoring,
-            imm window_b,
-            imm mode,
-            imm graph_len,
-            imm pool_p,
-            imm aligned_p,
-            imm scores_p,
-            imm cells_p,
-            imm peaks_p,
-            imm failed_p,
-        }:
-            ref w = pool_p[unsafe_offset=slot]
-            w.row_of.resize(graph_len, -1)
-            while True:
-                var idx = Int(taken.fetch_add(1))
-                if idx >= len(order):
-                    return
-                var m = Int(order[idx] & 0xFFFFFFFF)
-                var wr0 = anchor_r[m - 1] if m > 0 else -1
-                var wq0 = anchor_q[m - 1] if m > 0 else -1
-                var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
-                var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
-                try:
-                    var got = _align_window(
-                        graph,
-                        topology,
-                        path_p[unsafe_offset=wr0] if wr0 >= 0 else SOURCE,
-                        path_p[unsafe_offset=wr1] if wr1 < path_len else SINK,
-                        Span(query)[wq0 + 1 : wq1],
-                        mode == SUFFIX and wr0 < 0,
-                        mode == PREFIX and wr1 >= path_len,
-                        scoring,
-                        window_b,
-                        w.marks,
-                        w.touched,
-                        w.stack,
-                        w.keys,
-                        w.workspace,
-                        w.row_of,
-                    )
-                    for j in range(len(got.nodes)):
-                        aligned_p[unsafe_offset=wq0 + 1 + j] = got.nodes[j]
-                    scores_p[unsafe_offset=m] = got.score
-                    cells_p[unsafe_offset=m] = got.cells
-                    peaks_p[unsafe_offset=m] = got.peak_bytes
-                except:
-                    for i in range(len(w.row_of)):
-                        w.row_of[i] = -1
-                    failed_p[unsafe_offset=m] = True
-
-        spread(run_pin_windows, workers, workers)
-        # A window whose worker failed is aligned again below, where it raises as it would have.
-        var failed = List[Int]()
-        for m in dp_windows:
-            if w_failed[m]:
-                failed.append(m)
-            else:
-                score += w_scores[m]
-                cells += w_cells[m]
-                peak = max(peak, w_peaks[m])
-        dp_windows = failed^
+        dp_windows = _align_windows_parallel(
+            graph,
+            topology,
+            anchor_r,
+            anchor_q,
+            dp_windows,
+            num_windows,
+            query,
+            scoring,
+            window_b,
+            mode,
+            workers,
+            scratch,
+            aligned,
+            score,
+            cells,
+            peak,
+        )
 
     for m in dp_windows:
         var wr0 = anchor_r[m - 1] if m > 0 else -1
@@ -690,3 +626,120 @@ def align_pinned(
         cells += got.cells
         peak = max(peak, got.peak_bytes)
     return GraphAlignment(aligned^, score, cells, peak)
+
+
+def _align_windows_parallel(
+    graph: Graph,
+    topology: Topology,
+    anchor_r: List[Int],
+    anchor_q: List[Int],
+    dp_windows: List[Int],
+    num_windows: Int,
+    query: List[UInt8],
+    scoring: Scoring,
+    window_b: Int,
+    mode: Int,
+    workers: Int,
+    mut scratch: WindowScratch,
+    mut aligned: List[Int],
+    mut score: Int,
+    mut cells: Int,
+    mut peak: Int,
+) -> List[Int]:
+    """Aligns `dp_windows` concurrently, returning any window indices whose worker failed."""
+    while len(scratch.workers) < workers:
+        scratch.workers.append(_PinnedWorker())
+    var order = List[UInt64](capacity=len(dp_windows))
+    for m in dp_windows:
+        var q_prev = anchor_q[m - 1] if m > 0 else -1
+        var q_next = anchor_q[m] if m < len(anchor_r) else len(query)
+        order.append((UInt64(q_next - q_prev) << 32) | UInt64(m))
+    sort(order)
+    order.reverse()
+    var path_len = len(scratch.hp_path)
+    var w_scores = List[Int](length=num_windows, fill=0)
+    var w_cells = List[Int](length=num_windows, fill=0)
+    var w_peaks = List[Int](length=num_windows, fill=0)
+    var w_failed = List[Bool](length=num_windows, fill=False)
+    var path_p = scratch.hp_path.unsafe_ptr()
+    var pool_p = scratch.workers.unsafe_ptr()
+    var aligned_p = aligned.unsafe_ptr()
+    var scores_p = w_scores.unsafe_ptr()
+    var cells_p = w_cells.unsafe_ptr()
+    var peaks_p = w_peaks.unsafe_ptr()
+    var failed_p = w_failed.unsafe_ptr()
+    var taken = Atomic[Int64](0)
+    var graph_len = len(graph)
+
+    def run_pin_windows(
+        slot: Int,
+    ) {
+        mut taken,
+        imm order,
+        imm anchor_r,
+        imm anchor_q,
+        imm path_p,
+        imm path_len,
+        imm graph,
+        imm topology,
+        imm query,
+        imm scoring,
+        imm window_b,
+        imm mode,
+        imm graph_len,
+        imm pool_p,
+        imm aligned_p,
+        imm scores_p,
+        imm cells_p,
+        imm peaks_p,
+        imm failed_p,
+    }:
+        ref w = pool_p[unsafe_offset=slot]
+        w.row_of.resize(graph_len, -1)
+        while True:
+            var idx = Int(taken.fetch_add(1))
+            if idx >= len(order):
+                return
+            var m = Int(order[idx] & 0xFFFFFFFF)
+            var wr0 = anchor_r[m - 1] if m > 0 else -1
+            var wq0 = anchor_q[m - 1] if m > 0 else -1
+            var wr1 = anchor_r[m] if m < len(anchor_r) else path_len
+            var wq1 = anchor_q[m] if m < len(anchor_r) else len(query)
+            try:
+                var got = _align_window(
+                    graph,
+                    topology,
+                    path_p[unsafe_offset=wr0] if wr0 >= 0 else SOURCE,
+                    path_p[unsafe_offset=wr1] if wr1 < path_len else SINK,
+                    Span(query)[wq0 + 1 : wq1],
+                    mode == SUFFIX and wr0 < 0,
+                    mode == PREFIX and wr1 >= path_len,
+                    scoring,
+                    window_b,
+                    w.marks,
+                    w.touched,
+                    w.stack,
+                    w.keys,
+                    w.workspace,
+                    w.row_of,
+                )
+                for j in range(len(got.nodes)):
+                    aligned_p[unsafe_offset=wq0 + 1 + j] = got.nodes[j]
+                scores_p[unsafe_offset=m] = got.score
+                cells_p[unsafe_offset=m] = got.cells
+                peaks_p[unsafe_offset=m] = got.peak_bytes
+            except:
+                for i in range(len(w.row_of)):
+                    w.row_of[i] = -1
+                failed_p[unsafe_offset=m] = True
+
+    spread(run_pin_windows, workers, workers)
+    var failed = List[Int]()
+    for m in dp_windows:
+        if w_failed[m]:
+            failed.append(m)
+        else:
+            score += w_scores[m]
+            cells += w_cells[m]
+            peak = max(peak, w_peaks[m])
+    return failed^

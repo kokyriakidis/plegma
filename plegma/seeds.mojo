@@ -4,6 +4,8 @@ Extracted from `pins.mojo` so sketching, reference index reuse (across many quer
 filtering (`mm_seed_mz_flt`, `mm_seed_select`), and radix sorting can be tested and reused independently.
 """
 
+from std.math import clamp
+
 from .alphabet import base_code
 
 comptime K = 19
@@ -62,8 +64,8 @@ def _hash64(key: UInt64, mask: UInt64) -> UInt64:
 def sketch(s: List[UInt8]) -> Sketch:
     """mm_sketch: the (W, K) minimizers, every k-mer tied for a window's least kept, symmetric k-mers skipped."""
     var out = Sketch()
-    var shift1 = UInt64(2 * (K - 1))
-    var mask = (UInt64(1) << UInt64(2 * K)) - 1
+    comptime shift1 = UInt64(2 * (K - 1))
+    comptime mask = (UInt64(1) << UInt64(2 * K)) - 1
     var fwd = UInt64(0)
     var rev = UInt64(0)
     var buf_x = Array[UInt64, W](fill=NONE)
@@ -81,8 +83,6 @@ def sketch(s: List[UInt8]) -> Sketch:
             var span = l + 1 if l + 1 < K else K
             fwd = ((fwd << 2) | UInt64(c)) & mask
             rev = (rev >> 2) | (UInt64(3 ^ c) << shift1)
-            if fwd == rev:
-                continue
             var z = 0 if fwd < rev else 1
             l += 1
             if l >= K and span < 256:
@@ -139,37 +139,50 @@ struct ReferenceIndex(Movable):
 
     var length: Int
     var slot_of: Dict[UInt64, Int]
-    var slots: List[List[UInt64]]
+    var offsets: List[Int]
+    var hits: List[UInt64]
     var max_occ: Int
 
     def __init__(out self):
         self.length = 0
         self.slot_of = Dict[UInt64, Int]()
-        self.slots = List[List[UInt64]]()
+        self.offsets = List[Int]()
+        self.hits = List[UInt64]()
         self.max_occ = MIN_MID_OCC
 
     def __init__(out self, reference: List[UInt8]):
         self.length = len(reference)
         var r = sketch(reference)
         self.slot_of = Dict[UInt64, Int]()
-        self.slots = List[List[UInt64]]()
+        var counts = List[Int]()
+        var slot_of_m = List[Int](capacity=len(r.x))
         for m in range(len(r.x)):
             var h = r.x[m] >> 8
-            var at = self.slot_of.get(h)
-            if at:
-                self.slots[at.value()].append(r.y[m])
+            var s: Int
+            if case .Some(existing) = self.slot_of.get(h):
+                s = existing
+                counts[s] += 1
             else:
-                self.slot_of[h] = len(self.slots)
-                var hits: List[UInt64] = [r.y[m]]
-                self.slots.append(hits^)
-        var counts = List[Int](capacity=len(self.slots))
-        for s in self.slots:
-            counts.append(len(s))
+                s = len(counts)
+                self.slot_of[h] = s
+                counts.append(1)
+            slot_of_m.append(s)
+        var n_slots = len(counts)
+        self.offsets = List[Int](capacity=n_slots + 1)
+        self.offsets.append(0)
+        for s in range(n_slots):
+            self.offsets.append(self.offsets[s] + counts[s])
+        var cursor = self.offsets.copy()
+        self.hits = List[UInt64](unsafe_uninit_length=len(r.x))
+        for m in range(len(r.x)):
+            var s = slot_of_m[m]
+            self.hits[cursor[s]] = r.y[m]
+            cursor[s] += 1
         sort(counts)
         var max_occ = MIN_MID_OCC
         if len(counts) > 0:
             max_occ = counts[min(Int((1.0 - MID_OCC_FRAC) * Float64(len(counts))), len(counts) - 1)] + 1
-        self.max_occ = min(max(max_occ, MIN_MID_OCC), MAX_MID_OCC)
+        self.max_occ = clamp(max_occ, MIN_MID_OCC, MAX_MID_OCC)
 
 
 comptime _DIGIT_BITS = 11
@@ -177,10 +190,26 @@ comptime _INSERTION = 32
 """Fewer keys than this are insertion sorted."""
 
 
+def _insertion_sort(keys: MutPointer[UInt64, _], n: Int):
+    for i in range(1, n):
+        var k = keys[unsafe_offset=i]
+        var at = i
+        while at > 0 and keys[unsafe_offset=at - 1] > k:
+            keys[unsafe_offset=at] = keys[unsafe_offset=at - 1]
+            at -= 1
+        keys[unsafe_offset=at] = k
+
+
 def radix_sort(mut keys: List[UInt64]):
     """`keys` sorted (all keys distinct here, so any sort gives this order)."""
-    var scratch = List[UInt64](unsafe_uninit_length=len(keys))
-    radix_sort(keys.unsafe_ptr(), scratch.unsafe_ptr(), len(keys))
+    var n = len(keys)
+    if n <= 1:
+        return
+    if n <= _INSERTION:
+        _insertion_sort(keys.unsafe_ptr(), n)
+        return
+    var scratch = List[UInt64](unsafe_uninit_length=n)
+    radix_sort(keys.unsafe_ptr(), scratch.unsafe_ptr(), n)
 
 
 def radix_sort(keys: MutPointer[UInt64, _], scratch: MutPointer[UInt64, _], n: Int):
@@ -189,13 +218,7 @@ def radix_sort(keys: MutPointer[UInt64, _], scratch: MutPointer[UInt64, _], n: I
     if n <= 1:
         return
     if n <= _INSERTION:
-        for i in range(1, n):
-            var k = keys[unsafe_offset=i]
-            var at = i
-            while at > 0 and keys[unsafe_offset=at - 1] > k:
-                keys[unsafe_offset=at] = keys[unsafe_offset=at - 1]
-                at -= 1
-            keys[unsafe_offset=at] = k
+        _insertion_sort(keys, n)
         return
     var differ = UInt64(0)
     for i in range(1, n):
@@ -240,7 +263,7 @@ def _key(a: Seed) -> UInt64:
 
 
 def _seed_of(key: UInt64) -> Seed:
-    var mask = (UInt64(1) << UInt64(POSITION_BITS)) - 1
+    comptime mask = (UInt64(1) << UInt64(POSITION_BITS)) - 1
     return Seed(
         Int(key >> 34),
         Int(key & mask),
@@ -282,6 +305,7 @@ def _seed_select(mut seeds: List[_Hits], qlen: Int, max_occ: Int):
     for s in seeds:
         if s.count > max_occ:
             high = True
+            break
     if not high:
         return
     var last0 = -1
@@ -325,22 +349,18 @@ def collect_anchors(index: ReferenceIndex, query: List[UInt8]) -> List[Seed]:
     var seeds = List[_Hits]()
     for i in range(len(mv.x)):
         var h = mv.x[i] >> 8
-        var at = index.slot_of.get(h)
-        if not at:
+        guard case .Some(slot) = index.slot_of.get(h) else:
             continue
-        var slot = at.value()
         var tandem = (i > 0 and mv.x[i - 1] >> 8 == h) or (i + 1 < len(mv.x) and mv.x[i + 1] >> 8 == h)
-        seeds.append(_Hits(mv.y[i], Int(mv.x[i] & 0xFF), slot, len(index.slots[slot]), tandem, False))
-    if MAX_MAX_OCC > max_occ:
-        _seed_select(seeds, len(query), max_occ)
-    else:
-        for ref s in seeds:
-            s.flt = s.count > max_occ
+        var occ = index.offsets[slot + 1] - index.offsets[slot]
+        seeds.append(_Hits(mv.y[i], Int(mv.x[i] & 0xFF), slot, occ, tandem, False))
+    _seed_select(seeds, len(query), max_occ)
     var out = List[Seed]()
     for s in seeds:
         if s.flt:
             continue
-        for hit in index.slots[s.slot]:
+        for k in range(index.offsets[s.slot], index.offsets[s.slot + 1]):
+            var hit = index.hits[k]
             if (hit & 1) == (s.q_pos & 1):
                 out.append(Seed(Int(hit >> 1), Int(s.q_pos >> 1), s.span, TANDEM if s.tandem else 0))
     return sorted_seeds(out)
