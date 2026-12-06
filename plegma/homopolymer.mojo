@@ -27,8 +27,10 @@ comptime FLANK_UNKNOWN = 4
 comptime _STRANDS = 2
 comptime _BY_N_STRANDS = 3
 comptime _FLANKS = 5
-comptime MAX_RUN = 1000
-"""The longest run length (n or m) a model's line may give: shasta2's models stop near 100; the table is n times m."""
+comptime MAX_RUN = 200
+"""The longest run length (n or m) a model's line may give. shasta2's models stop at 50 (HiFi) to 60 (ONT R10); the
+tables are dense in n and m, 3,000 values for each (n, m), so 200 caps a model at about 160 MB where 1,000 let one
+line allocate 4 GB."""
 comptime _MAX_INTEGER = 1 << 40
 """Integers past this in the csv are malformed (and would wrap)."""
 comptime ONE_LETTER_READS = 3

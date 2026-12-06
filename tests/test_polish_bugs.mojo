@@ -130,5 +130,33 @@ def test_b5_model_values_are_correctly_rounded() raises:
     assert_equal(model.table[model._at(0, 0, 4, 4, 2) + 1], -31.6376)
 
 
+def _peak_kb() raises -> Int:
+    """The process's peak resident memory (VmHWM) in kB."""
+    var status: String
+    with open("/proc/self/status", "r") as f:
+        status = f.read()
+    for line in status.split("\n"):
+        if line.startswith("VmHWM:"):
+            var words = line.split()
+            return Int(String(words[1]))
+    raise Error("no VmHWM")
+
+
+def test_b6_one_model_line_stays_small() raises:
+    """B6. An 86-byte csv, its one line a run of n = m = 1000 (then `MAX_RUN`), sized the model's table n_count by
+    m_count over 200 rows a length: 200 M floats, 1.6 GB, filled before the file was refused for a missing row.
+    MAX_RUN is 200 now (shasta2's models stop at 50-60): 1000 is refused as it is read, and the longest line allowed
+    stays under 500 MB."""
+    for longest in [1000, 200]:
+        var csv = String(
+            t"base,strand,left,right,n,m,count,probability,logProbabilityDb\nA,0,*,*,{longest},{longest},1,1,0\n"
+        )
+        try:
+            _ = HomopolymerModel.parse(csv)
+        except:
+            pass
+    assert_true(_peak_kb() < 500_000, String(t"peak {_peak_kb()} kB for one model line"))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
