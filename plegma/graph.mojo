@@ -345,24 +345,32 @@ struct Graph(Movable, Sized):
 
     def _count_member_weights(
         self, members: List[Int], mut starts: List[Int], mut ends: List[Int], mut weight: List[Int32]
-    ):
+    ) -> Int:
+        """The paths `members` counted into `starts`, `ends` and the edges' `weight`; how many have no node."""
+        var empty = 0
         for p in members:
             ref path = self.paths[p]
             if len(path) == 0:
+                empty += 1
                 continue
             starts[Int(path[0])] += 1
             ends[Int(path[len(path) - 1])] += 1
             for k in range(len(path) - 1):
                 weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
+        return empty
 
     def heaviest_path(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:
-        """`heaviest_path` with only the paths `members` weighing the edges, starts and ends; with `spread`, the start
-        voted on over that many nodes along the walk (`_spread_vote`)."""
+        """`heaviest_path` with only the paths `members` weighing the edges, starts and ends. No node when most
+        members have none: a sequence of no letter is a path from the source straight to the sink, and where most are
+        that, no sequence is fewer edits from them all. With `spread`, the start voted on over that many nodes along
+        the walk (`_spread_vote`), and a member of no node says nothing (reads fixed at one end)."""
         var count = len(self.bases)
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
         var weight = List[Int32](length=len(self.edge_to), fill=0)
-        self._count_member_weights(members, starts, ends, weight)
+        var empty = self._count_member_weights(members, starts, ends, weight)
+        if spread == 0 and 2 * empty > len(members):
+            return List[Int]()
         return self._bundle(order, starts, ends, weight, spread=spread)
 
     def heaviest_path_spanning(self, order: List[Int], spanning: List[Int], bounded: Bool = True) -> List[Int]:
@@ -373,10 +381,11 @@ struct Graph(Movable, Sized):
         otherwise the reads going on past their ends carry the walk on (an assembly from one anchor alone). Where the
         votes tie, the paths `spanning` break the tie: a read on both anchors is the surer of a local assembly (a read
         fixed at one may be a paralog's, sharing that anchor alone); so every edge weighs its paths times one more than
-        there are paths, plus its paths of `spanning`."""
+        there are paths, plus its paths of `spanning`. No node when most of the paths `spanning` have none."""
         var count = len(self.bases)
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
+        var empty = 0
         var scale = len(self.paths) + 1
         # 64 bits: the paths squared pass 32 bits at some 46,000 paths.
         var weight = List[Int64](capacity=len(self.edge_weight))
@@ -387,8 +396,12 @@ struct Graph(Movable, Sized):
             if len(path) > 0:
                 starts[Int(path[0])] += 1
                 ends[Int(path[len(path) - 1])] += scale + 1
+            else:
+                empty += 1
             for k in range(len(path) - 1):
                 weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
+        if 2 * empty > len(spanning):
+            return List[Int]()
         return self._bundle(order, starts, ends, weight, bounded)
 
     def heaviest_path_backward(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:
@@ -400,7 +413,7 @@ struct Graph(Movable, Sized):
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
         var weight = List[Int32](length=len(self.edge_to), fill=0)
-        self._count_member_weights(members, starts, ends, weight)
+        _ = self._count_member_weights(members, starts, ends, weight)
         var score = List[Int](length=count, fill=0)
         var before = List[Int](length=count, fill=-1)
         for node in order:

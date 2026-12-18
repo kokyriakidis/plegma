@@ -108,8 +108,9 @@ void plegma_model_free(plegma_model* model);
  * PLEGMA_ANCHOR_BOTH), on strand strands[i] (NULL: all unknown). With a model every homopolymer run takes its most
  * likely length (plegma poa -H). options NULL: plegma poa's defaults. Never NULL; free it with plegma_result_free.
  * One part, polished; two (the left and the right side, unpolished) when no read spans both anchors and the two
- * sides could not be joined. A read may be empty (a read between adjacent anchors); reads far from the consensus
- * (more than 30% edits, an empty one among real ones) shape the graph but are left out of polishing. */
+ * sides could not be joined. A read may be empty (a read between adjacent anchors): on both anchors it is a vote for
+ * no letter between them, and where most such reads are empty the consensus is; fixed at one end it says nothing.
+ * Reads far from the consensus (more than 30% edits) shape the graph but are left out of polishing. */
 plegma_result* plegma_consensus(size_t count, const uint8_t* const* sequences, const size_t* lengths,
                                 const int32_t* anchors, const int32_t* strands, const plegma_model* model,
                                 const plegma_options* options);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A spanning read of no letter votes for no letter: where most reads on both anchors are empty the consensus is
+  empty (`Graph.heaviest_path` over members, `heaviest_path_spanning`). Before, empty reads had no say, so one read
+  of `T` beside eleven empty ones gave `T`. Reads fixed at one end still say nothing when empty.
+
 ## 0.5.0 (2026-12-06)
 
 ### Added

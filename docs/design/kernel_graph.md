@@ -196,11 +196,16 @@ node. Among equal weights it prefers the heavier rest of the walk, and among ful
 `<=`). A node's score is its chosen weight plus its successor's score. The walk starts at the node where the most
 paths start, ties to the higher score and then to the earlier node in `order`. The variants:
 
-- `heaviest_path(order, members, spread)`: only `members` weigh edges, starts and ends.
+- `heaviest_path(order, members, spread)`: only `members` weigh edges, starts and ends. Without `spread`, no node
+  when most members have none: a sequence of no letter is a path from the source straight to the sink, and where
+  most are that no sequence is fewer edits from them all. Before, such members had no say, so one read of `T`
+  beside eleven of no letter gave `T` (`test_empty_reads.mojo`, found in vg call's sites of 0 to 2 bases). With
+  `spread` (reads fixed at one end) a member of no node says nothing.
 - `heaviest_path_backward(order, members, spread)`: the mirror image, over in-edges.
 - `heaviest_path_spanning(order, spanning, bounded)`: each edge weighs its paths times (paths + 1), plus its
   spanning paths. A node's end weighs (paths + 1) + 1 for each spanning path that ends there. Starts come from the
-  spanning paths only. With `bounded`, edges into nodes from which no end is reachable weigh 0.
+  spanning paths only. With `bounded`, edges into nodes from which no end is reachable weigh 0. No node when most
+  of the spanning paths have none.
 - `_spread_vote` (a module function): with `spread > 0`, the head is the median start of the run of `spread` nodes
   along the walk that holds the most starts (ties to the heavier walk).
 - `heaviest_path_into`: `heaviest_path(order)` with caller-owned scratch, reset on every call.

@@ -153,8 +153,9 @@ call matches the corresponding `plegma` CLI output byte for byte.
   per worker.
 - **Errors**: wrong arguments and failures come back as messages (C), `std::runtime_error` (C++) or `plegma.Error`
   (Python), never an abort.
-- **Input**: letters other than A, C, G, T are read as N; empty reads are allowed (adjacent anchors); reads with
-  more than 30% edits to the consensus shape the graph but are left out of polishing.
+- **Input**: letters other than A, C, G, T are read as N; empty reads are allowed (adjacent anchors), and where most
+  reads on both anchors are empty the consensus is empty; reads with more than 30% edits to the consensus shape the
+  graph but are left out of polishing.
 - **Compatibility**: `plegma_options` starts with its own size, so a tool built against an older `plegma.h` keeps
   working with a newer library. `plegma_version()`, `plegma::version()`, `plegma.version()` and `plegma --version`
   give the version.
