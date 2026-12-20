@@ -182,5 +182,42 @@ def test_most_likely_avoids_bimodal_valley() raises:
     assert_equal(broad.most_likely(0, any, any, broad_lens, broad_strands), 3)
 
 
+def test_most_likely_bounds_sparse_high_n_jumps() raises:
+    # A sparse model where n=2 has a huge prior and n=29 has a slightly flatter tail than n=21 must not
+    # jump from obs=[46]*16 to n=2 or from obs=[21]*16 to n=29, while still allowing +2 correction at 20 -> 22.
+    var text = String("base,strand,left,right,n,m,count,probability,logProbabilityDb\n")
+    for base in [String("A"), String("C"), String("G"), String("T")]:
+        for strand in range(2):
+            for n in [2, 20, 21, 22, 29, 46]:
+                var row_count = 100000 if n == 2 else (500 if n in [20, 21, 22] else 10)
+                for m in range(50):
+                    var p = 0.001
+                    if n == 2 and m == 46:
+                        p = 0.02  # combined with huge prior, beats n=46 if unbounded
+                    elif n == 46 and m == 46:
+                        p = 0.05
+                    elif n == 29 and m == 21:
+                        p = 0.40  # beats n=21 if unbounded
+                    elif n == 21 and m == 21:
+                        p = 0.25
+                    elif n == 22 and m == 20:
+                        p = 0.60  # genuine +2 shift within [p10 - margin, p90 + margin]
+                    elif n == 20 and m == 20:
+                        p = 0.20
+                    elif m == n:
+                        p = 0.50
+                    var c = row_count if m == n else 0
+                    text.write(base, ",", strand, ",*,*,", n, ",", m, ",", c, ",", p, ",", 10.0 * log10(p), "\n")
+    var model = HomopolymerModel.parse(text)
+    var obs46 = List[Int](length=16, fill=46)
+    var obs21 = List[Int](length=16, fill=21)
+    var obs20 = List[Int](length=16, fill=20)
+    var s = List[Int](length=16, fill=0)
+    var any = FLANK_UNKNOWN
+    assert_equal(model.most_likely(1, any, any, obs46, s), 46)
+    assert_equal(model.most_likely(1, any, any, obs21, s), 21)
+    assert_equal(model.most_likely(1, any, any, obs20, s), 22)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

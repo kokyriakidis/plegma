@@ -444,12 +444,14 @@ struct HomopolymerModel(Copyable, Movable):
         cnt.resize(self.n_count, 0)
         for n in range(self.n_count):
             cnt[n] = 0
+        var obs = List[Int](capacity=len(lengths))
         var out = scores.unsafe_ptr()
         var rows = self.by_n.unsafe_ptr()
         for k in range(len(lengths)):
             var len_k = lengths[k]
             if len_k < 0:
                 continue  # the read has no length here (`_length_in`'s -1): no vote, as `reads_say_one` counts
+            obs.append(len_k)
             if len_k < self.n_count:
                 cnt[len_k] += 1
             var raw_s = strands[k] if k < len(strands) else STRAND_UNKNOWN
@@ -459,9 +461,28 @@ struct HomopolymerModel(Copyable, Movable):
             while n < self.n_pad:
                 out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))
                 n += W
+        # Guard against sparse/pseudocount high-n rows or high log_prior[2] pulling the MAP call far from
+        # the observed reads (e.g. C*46 -> C*2, C*21 -> C*29). Fall back to all n if the window has none.
+        var lo_n = 0
+        var hi_n = self.n_count - 1
+        if len(obs) > 0:
+            sort(obs)
+            var p10 = obs[len(obs) // 10]
+            var p90 = obs[len(obs) - 1 - len(obs) // 10]
+            var margin = max(2, min(4, p90 // 8))
+            var cand_lo = max(0, p10 - margin)
+            var cand_hi = min(self.n_count - 1, p90 + margin)
+            var any_in_window = False
+            for n in range(cand_lo, cand_hi + 1):
+                if self.start[first + n] != -Float64.MAX:
+                    any_in_window = True
+                    break
+            if any_in_window:
+                lo_n = cand_lo
+                hi_n = cand_hi
         var best_n = -1
         var best_value = -Float64.MAX
-        for n in range(self.n_count):
+        for n in range(lo_n, hi_n + 1):
             if self.start[first + n] == -Float64.MAX:
                 continue
             if scores[n] > best_value:
@@ -499,7 +520,7 @@ struct HomopolymerModel(Copyable, Movable):
             if max_cnt >= 3 and (zero_valley or dip_valley):
                 var alt_n = -1
                 var alt_value = -Float64.MAX
-                for n in range(self.n_count):
+                for n in range(lo_n, hi_n + 1):
                     if self.start[first + n] == -Float64.MAX:
                         continue
                     if cnt[n] * 2 >= max_cnt and cnt[n] >= 2 and scores[n] > alt_value:
