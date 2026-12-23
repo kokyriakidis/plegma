@@ -327,7 +327,7 @@ def _edits_by_task(
     var seg_rank = List[Int](capacity=n_active)
     for pos in range(n_active):
         seg_rank.append(Int(seg_order[pos] & 0xFFFFFFFF))
-    var pool = Span(scratch.edit_workers)
+    var pool = scratch.edit_workers.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var taken = Atomic[Int64](0)
 
     def score_edit_flat(
@@ -356,7 +356,7 @@ def _edits_by_task(
         imm site,
         imm pool,
     }:
-        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        ref w = pool[unsafe_offset=slot]
         w.gains.resize(total_gains, 0)
         for x in range(total_gains):
             w.gains[x] = 0
@@ -458,7 +458,7 @@ def _edits_by_segment(
     var seg_order = _longest_first_indices(bounds, active)
     var seg_edits = List[_SegmentEdits](length=n_active, fill=_SegmentEdits())
     var seg_edits_p = seg_edits.unsafe_ptr()
-    var pool = Span(scratch.edit_workers)
+    var pool = scratch.edit_workers.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var taken = Atomic[Int64](0)
 
     def score_edit_segments(
@@ -481,7 +481,7 @@ def _edits_by_segment(
         imm pool,
         imm seg_edits_p,
     }:
-        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        ref w = pool[unsafe_offset=slot]
         while True:
             var pos = Int(taken.fetch_add(1))
             if pos >= len(seg_order):
@@ -658,7 +658,7 @@ def _edit_rounds(
     var dirty = List[Bool](length=len(current) + 1, fill=True)
     var previous = List[UInt8]()
     var previous_dirty = List[Bool]()
-    var previous_total = Int.MAX
+    var previous_total = Int.max
     var one_each = False
     var unchecked = False
     for round in range(rounds):
@@ -686,7 +686,7 @@ def _edit_rounds(
             dirty = previous_dirty^
             previous_dirty = List[Bool]()
             one_each = True
-            previous_total = Int.MAX
+            previous_total = Int.max
             continue
         previous_total = paths.total
         var length = len(current)

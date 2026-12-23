@@ -353,14 +353,14 @@ def _rescored(graph: Graph, query: Span[UInt8, _], nodes: List[Int], s: Scoring,
         last_j = j
     if last < 0:
         return _oracle(graph, query, s, mode, placing=False)
-    var from_source = Int.MAX
+    var from_source = Int.max
     var first = nodes[first_j]
     for u in range(len(graph)):
         if len(graph.predecessors(u)) == 0:
             var hops = _hops(graph, u)[first]
             if hops >= 0:
                 from_source = min(from_source, hops)
-    var to_sink = Int.MAX
+    var to_sink = Int.max
     var after = _hops(graph, last)
     for u in range(len(graph)):
         if len(graph.successors(u)) == 0 and after[u] >= 0:

@@ -291,7 +291,7 @@ def repeat_period(seq: List[UInt8], start: Int, end: Int) -> Int:
         if valid < JOIN_PERIOD_K:
             continue
         kmers += 1
-        if case .Some(prev) = last.get(key):
+        if case .some(prev) = last.get(key):
             if x - prev <= JOIN_MAX_PERIOD:
                 at_distance[x - prev] += 1
         last[key] = x

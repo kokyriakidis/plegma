@@ -40,7 +40,7 @@ def rescored(graph: Graph, query: Span[UInt8, _], nodes: List[Int], s: Scoring) 
         var node = nodes[j]
         if node < 0:
             continue
-        var skipped = Int.MAX
+        var skipped = Int.max
         if last < 0:
             for start in starts:
                 var hops = _hops(graph, start)[node]
@@ -48,13 +48,13 @@ def rescored(graph: Graph, query: Span[UInt8, _], nodes: List[Int], s: Scoring) 
                     skipped = min(skipped, hops)
         else:
             skipped = _hops(graph, last)[node] - 1
-        assert_true(skipped >= 0 and skipped < Int.MAX, "an aligned node not reached from the one before")
+        assert_true(skipped >= 0 and skipped < Int.max, "an aligned node not reached from the one before")
         score -= Int(s.gap(skipped)) + Int(s.gap(j - last_j - 1))
         score += Int(s.match_score) if graph.bases[node] == query[j] else -Int(s.mismatch)
         last = node
         last_j = j
     assert_true(last >= 0, "no letter aligned")
-    var trailing = Int.MAX
+    var trailing = Int.max
     var from_last = _hops(graph, last)
     for end in ends:
         if from_last[end] >= 0:

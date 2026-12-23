@@ -195,7 +195,7 @@ struct HomopolymerModel(Copyable, Movable):
     """log P(m | n, ...) for every n at once: the row (base, strand, left, right, m) from `_by_n(...)`, n_pad
     long, each n's value as `_offset` resolves it (its flanks' row, else the `*` row; 0 where neither)."""
     var start: List[Float64]
-    """Per (base, left, right) and n: log P(n), or -Float64.MAX where n is not possible (not in the model for
+    """Per (base, left, right) and n: log P(n), or -Float64.max where n is not possible (not in the model for
     either strand)."""
 
     def __init__(out self):
@@ -319,7 +319,7 @@ struct HomopolymerModel(Copyable, Movable):
             if any_base:
                 prior[n] += 1.0
             total += prior[n]
-        model.log_prior = List[Float64](length=n_count, fill=-Float64.MAX)
+        model.log_prior = List[Float64](length=n_count, fill=-Float64.max)
         for n in range(n_count):
             if prior[n] > 0.0:
                 model.log_prior[n] = 10.0 * log10(prior[n] / total)
@@ -338,14 +338,14 @@ struct HomopolymerModel(Copyable, Movable):
         comptime W = simd_width_of[DType.float64]()
         self.n_pad = (self.n_count + W - 1) // W * W
         self.by_n = List[Float64](length=4 * _BY_N_STRANDS * _FLANKS * _FLANKS * self.m_count * self.n_pad, fill=0.0)
-        self.start = List[Float64](length=4 * _FLANKS * _FLANKS * self.n_pad, fill=-Float64.MAX)
+        self.start = List[Float64](length=4 * _FLANKS * _FLANKS * self.n_pad, fill=-Float64.max)
         for base in range(4):
             for left in range(_FLANKS):
                 for right in range(_FLANKS):
                     for n in range(self.n_count):
                         var at0 = self._offset(base, 0, left, right, n)
                         var at1 = self._offset(base, 1, left, right, n)
-                        if self.log_prior[n] != -Float64.MAX and at0 >= 0 and at1 >= 0:
+                        if self.log_prior[n] != -Float64.max and at0 >= 0 and at1 >= 0:
                             self.start[((base * _FLANKS + left) * _FLANKS + right) * self.n_pad + n] = self.log_prior[n]
                         for strand in range(2):
                             var at = at0 if strand == 0 else at1
@@ -391,7 +391,7 @@ struct HomopolymerModel(Copyable, Movable):
     def log_probability(self, base: Int, left: Int, right: Int, n: Int, m: Int, strand: Int) -> Float64:
         """10 log10 P(m | n): a read on `strand` (0, 1 or `STRAND_UNKNOWN`, the two strands' probabilities
         half each) reporting a run of `base` between `left` and `right` m long where it is n long (the flanks' row,
-        else the `*` row); -Float64.MAX when n is not in the model."""
+        else the `*` row); -Float64.max when n is not in the model."""
         if (
             base < 0
             or base > 3
@@ -402,11 +402,11 @@ struct HomopolymerModel(Copyable, Movable):
             or n < 0
             or n >= self.n_count
         ):
-            return -Float64.MAX
+            return -Float64.max
         var at0 = self._offset(base, 0, left, right, n)
         var at1 = self._offset(base, 1, left, right, n)
         if at0 < 0 or at1 < 0:
-            return -Float64.MAX
+            return -Float64.max
         var k = min(max(m, 0), self.m_count - 1)
         if strand == 0:
             return self.table[at0 + k]
@@ -474,16 +474,16 @@ struct HomopolymerModel(Copyable, Movable):
             var cand_hi = min(self.n_count - 1, p90 + margin)
             var any_in_window = False
             for n in range(cand_lo, cand_hi + 1):
-                if self.start[first + n] != -Float64.MAX:
+                if self.start[first + n] != -Float64.max:
                     any_in_window = True
                     break
             if any_in_window:
                 lo_n = cand_lo
                 hi_n = cand_hi
         var best_n = -1
-        var best_value = -Float64.MAX
+        var best_value = -Float64.max
         for n in range(lo_n, hi_n + 1):
-            if self.start[first + n] == -Float64.MAX:
+            if self.start[first + n] == -Float64.max:
                 continue
             if scores[n] > best_value:
                 best_n = n
@@ -519,9 +519,9 @@ struct HomopolymerModel(Copyable, Movable):
             )
             if max_cnt >= 3 and (zero_valley or dip_valley):
                 var alt_n = -1
-                var alt_value = -Float64.MAX
+                var alt_value = -Float64.max
                 for n in range(lo_n, hi_n + 1):
-                    if self.start[first + n] == -Float64.MAX:
+                    if self.start[first + n] == -Float64.max:
                         continue
                     if cnt[n] * 2 >= max_cnt and cnt[n] >= 2 and scores[n] > alt_value:
                         alt_n = n

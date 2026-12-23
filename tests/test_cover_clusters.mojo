@@ -539,7 +539,7 @@ def _noisy_set(
 def _moving_cost(a: List[UInt8], b: List[UInt8]) -> Int:
     """The least global alignment cost of `a` and `b` at the moving rounds' costs as their docstring states them (a
     substitution 5, a gap of k letters 2 + k): Gotoh, one gap state per direction."""
-    comptime BIG = Int.MAX // 4
+    comptime BIG = Int.max // 4
     var w = len(b) + 1
     var h = List[Int](length=(len(a) + 1) * w, fill=BIG)
     var down = h.copy()

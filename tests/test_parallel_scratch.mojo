@@ -337,7 +337,7 @@ def test_audit_fixes_and_flattened_polish_bit_exact() raises:
         model.most_likely(0, FLANK_UNKNOWN, FLANK_UNKNOWN, [3, 3, 3, 4], [STRAND_UNKNOWN, 0, 1, STRAND_UNKNOWN]), 3
     )
     assert_equal(model.most_likely(4, FLANK_UNKNOWN, FLANK_UNKNOWN, [3], [0]), -1)
-    # `_best_length` with 1 valid read on uncovered `n` must return -1 (not accept -Float64.MAX tie).
+    # `_best_length` with 1 valid read on uncovered `n` must return -1 (not accept -Float64.max tie).
     var sc = 0.0
     assert_equal(_best_length(model, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, [3], [0], [0], 10, 12, sc), -1)
 

@@ -131,7 +131,7 @@ def _replayed_cost(
 def _cheapest(a: List[UInt8], b: List[UInt8], s: Scoring) -> Int:
     """The least global alignment cost of `a` and `b` at the placement costs (`_gap`): Gotoh with one gap state per
     piece and direction."""
-    comptime BIG = Int.MAX // 4
+    comptime BIG = Int.max // 4
     var m = Int(s.match_score)
     var x = 2 * (Int(s.mismatch) + m)
     var o1 = 2 * Int(s.open1)
@@ -179,7 +179,7 @@ def _check_clustered(
         assert_equal(seen[r], 1, String(t"read {r} in {seen[r]} clusters"))
     assert_equal(len(got.placements), n)
     for k in range(len(got.consensus)):
-        var best = Int.MAX
+        var best = Int.max
         for t in truths:
             best = min(best, _edit(got.consensus[k], t))
         assert_true(best <= max_edits, String(t"cluster {k}: {best} edits from every haplotype"))

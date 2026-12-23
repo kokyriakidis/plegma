@@ -458,7 +458,7 @@ def _likely_edits_by_task(
         seg_rank.append(Int(seg_order[pos] & 0xFFFFFFFF))
     var per_read_gains = List[Float64](length=seg_goff[n_active], fill=0.0)
     var per_read_blocks = List[Float64](length=seg_boff[n_active], fill=0.0)
-    var pool = Span(scratch.likely_workers)
+    var pool = scratch.likely_workers.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var prg_p = per_read_gains.unsafe_ptr()
     var prb_p = per_read_blocks.unsafe_ptr()
     var taken = Atomic[Int64](0)
@@ -493,7 +493,7 @@ def _likely_edits_by_task(
         imm prg_p,
         imm prb_p,
     }:
-        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        ref w = pool[unsafe_offset=slot]
         while True:
             var task = Int(taken.fetch_add(1))
             if task >= total_tasks:
@@ -619,7 +619,7 @@ def _likely_edits_by_segment(
     var seg_order = _longest_first_indices(bounds, active)
     var seg_edits = List[_LikelyEdit](length=n_active, fill=_LikelyEdit())
     var seg_edits_p = seg_edits.unsafe_ptr()
-    var pool = Span(scratch.likely_workers)
+    var pool = scratch.likely_workers.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var taken = Atomic[Int64](0)
 
     def score_segments(
@@ -644,7 +644,7 @@ def _likely_edits_by_segment(
         imm pool,
         imm seg_edits_p,
     }:
-        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        ref w = pool[unsafe_offset=slot]
         while True:
             var pos = Int(taken.fetch_add(1))
             if pos >= len(seg_order):

@@ -9,18 +9,15 @@ mkdir -p build/tests
 names=("$@")
 [ ${#names[@]} -eq 0 ] && names=($(ls tests/test_*.mojo | xargs -n1 basename | sed 's/\.mojo$//') region_cases)
 inc="-I . -I deps/sporos -I deps/karan -I tests"
-cores=$(nproc)
+cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
 for n in "${names[@]}"; do rm -f build/tests/$n.failed build/tests/$n.log; done
-printf "%s\n" "${names[@]}" | xargs -P "$cores" -I{} sh -c \
-    "mojo build $inc tests/{}.mojo -o build/tests/{} > build/tests/{}.build.log 2>&1 || echo {} > build/tests/{}.failed"
+export INC="$inc"
+printf "%s\n" "${names[@]}" | xargs -P "$cores" -n 1 sh -c 'n="$1"; mojo build $INC "tests/$n.mojo" -o "build/tests/$n" > "build/tests/$n.build.log" 2>&1 || echo "$n" > "build/tests/$n.failed"' _
 R=tests/data/regions
-printf "%s\n" "${names[@]}" | grep -v '^region_cases$' | xargs -P "$cores" -I{} sh -c \
-    "[ -e build/tests/{}.failed ] || ./build/tests/{} > build/tests/{}.log 2>&1 || echo {} > build/tests/{}.failed"
+printf "%s\n" "${names[@]}" | grep -v '^region_cases$' | xargs -P "$cores" -n 1 sh -c     'n="$1"; [ -e "build/tests/$n.failed" ] || "./build/tests/$n" > "build/tests/$n.log" 2>&1 || echo "$n" > "build/tests/$n.failed"' _
 if printf "%s\n" "${names[@]}" | grep -q '^region_cases$' && [ ! -e build/tests/region_cases.failed ]; then
-    { ./build/tests/region_cases --threads "$cores" --consensus --write build/tests/regions.tsv \
-        $R/hifi_homopolymer_model.csv.gz $R/cases.fa.gz &&
-        python3 -I tests/score_regions.py $R build/tests/regions.tsv --threads "$cores"; } \
-        > build/tests/region_cases.log 2>&1 || echo region_cases > build/tests/region_cases.failed
+    { ./build/tests/region_cases --threads "$cores" --consensus --write build/tests/regions.tsv         $R/hifi_homopolymer_model.csv.gz $R/cases.fa.gz &&
+        python3 -I tests/score_regions.py $R build/tests/regions.tsv --threads "$cores"; }         > build/tests/region_cases.log 2>&1 || echo region_cases > build/tests/region_cases.failed
 fi
 status=0
 for n in "${names[@]}"; do

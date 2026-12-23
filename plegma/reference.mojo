@@ -73,7 +73,7 @@ def on_reference(
         )
     var partner = _pairings(seqs, distinct, costs, threads, flanks)
     if not pinned:
-        if case .Some(fb) = fallback:
+        if case .some(fb) = fallback:
             _fall_back(seqs, distinct, partner, fb, threads)
     var rows_of = _on_reference_columns(seqs, distinct, partner, costs, None if pinned else fallback, threads)
     var out = List[List[UInt8]](capacity=n)
@@ -326,7 +326,7 @@ def _collect_slot_jobs(
         var members = List[Int]()
         var pieces = List[List[UInt8]]()
         for d in range(len(distinct)):
-            guard case .Some(var j) = start_of[d].get(place) else:
+            guard case .some(var j) = start_of[d].get(place) else:
                 continue
             var piece = List[UInt8]()
             while j < len(partner[d]) and partner[d][j] < 0 and slot[d][j] + 1 == place:

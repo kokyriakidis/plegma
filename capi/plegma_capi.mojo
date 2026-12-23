@@ -64,7 +64,7 @@ def _box[T: Movable](var value: T) -> Pointer[T, MutUntrackedOrigin]:
 
 
 def _unbox[T: Movable & Deinitable](pointer: Optional[Pointer[T, MutUntrackedOrigin]]):
-    if case .Some(p) = pointer:
+    if case .some(p) = pointer:
         _ = p.unsafe_take_pointee()
         p.unsafe_free()
 

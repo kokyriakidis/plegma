@@ -413,9 +413,9 @@ def _score_run_lengths(
     var shared = -1
     var own0 = -1
     var own1 = -1
-    shared_score = -Float64.MAX
-    score0 = -Float64.MAX
-    score1 = -Float64.MAX
+    shared_score = -Float64.max
+    score0 = -Float64.max
+    score1 = -Float64.max
     for n in range(low, high + 1):
         if not model.covers(base, n):
             continue

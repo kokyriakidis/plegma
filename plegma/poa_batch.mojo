@@ -136,7 +136,7 @@ def _align_snapshot_batch(
     sort(order)
     order.reverse()
     var failed = List[Optional[String]](length=count, fill=None)
-    var pool = Span(aligner.scratch.workers)
+    var pool = aligner.scratch.workers.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var nodes_p = out_nodes.unsafe_ptr()
     var flipped_p = out_flipped.unsafe_ptr()
     var seqs_p = out_seqs.unsafe_ptr()
@@ -175,7 +175,7 @@ def _align_snapshot_batch(
         imm seqs_p,
         imm failed_p,
     }:
-        ref w = pool.unsafe_ptr()[unsafe_offset=slot]
+        ref w = pool[unsafe_offset=slot]
         w.row_of.resize(graph_len, -1)
         while True:
             var pos = Int(taken.fetch_add(1))
@@ -234,7 +234,7 @@ def _align_snapshot_batch(
     # One worker runs on the caller's thread (`spread`); an error is raised as the first failing read's.
     spread(batch_worker, workers, workers)
     for message in failed:
-        if case .Some(text) = message:
+        if case .some(text) = message:
             raise Error(text)
 
 

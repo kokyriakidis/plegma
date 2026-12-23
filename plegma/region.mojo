@@ -375,7 +375,7 @@ def _pick_consensus(
     var ov_second = ov0 if swap_order else ov1
     if ov_second > 0 and Int(s.gap(ov_second)) > cap:
         return first_idx
-    guard case .Some(s_second) = scratch.aligner.distance(
+    guard case .some(s_second) = scratch.aligner.distance(
         Span(c0) if swap_order else Span(c1), Span(seq), costs, mode, max_cost=cap
     ) else:
         return first_idx  # past the cap: the second is clearly worse

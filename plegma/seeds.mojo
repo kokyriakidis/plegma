@@ -19,7 +19,7 @@ comptime Q_OCC_FRAC = 0.01
 comptime LONG_JOIN = 1
 comptime IGNORE = 2
 comptime TANDEM = 4
-comptime NONE = UInt64.MAX
+comptime NONE = UInt64.max
 comptime POSITION_BITS = 25
 """Sequences past 2^25 letters are not pinned (the sort key's room)."""
 
@@ -160,7 +160,7 @@ struct ReferenceIndex(Movable):
         for m in range(len(r.x)):
             var h = r.x[m] >> 8
             var s: Int
-            if case .Some(existing) = self.slot_of.get(h):
+            if case .some(existing) = self.slot_of.get(h):
                 s = existing
                 counts[s] += 1
             else:
@@ -350,7 +350,7 @@ def collect_anchors(index: ReferenceIndex, query: List[UInt8]) -> List[Seed]:
     var seeds = List[_Hits]()
     for i in range(len(mv.x)):
         var h = mv.x[i] >> 8
-        guard case .Some(slot) = index.slot_of.get(h) else:
+        guard case .some(slot) = index.slot_of.get(h) else:
             continue
         var tandem = (i > 0 and mv.x[i - 1] >> 8 == h) or (i + 1 < len(mv.x) and mv.x[i + 1] >> 8 == h)
         var occ = index.offsets[slot + 1] - index.offsets[slot]

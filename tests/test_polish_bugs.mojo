@@ -1,6 +1,7 @@
 """Regression tests for the bugs the stage review found in polishing (docs/refactor.md): each failed before its fix."""
 
 from std.random import random_ui64, seed
+from std.sys import CompilationTarget
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 
 from karan import distance
@@ -193,7 +194,8 @@ def test_b6_one_model_line_stays_small() raises:
             _ = HomopolymerModel.parse(csv)
         except:
             pass
-    assert_true(_peak_kb() < 500_000, String(t"peak {_peak_kb()} kB for one model line"))
+    comptime if CompilationTarget.is_linux():
+        assert_true(_peak_kb() < 500_000, String(t"peak {_peak_kb()} kB for one model line"))
 
 
 def main() raises:

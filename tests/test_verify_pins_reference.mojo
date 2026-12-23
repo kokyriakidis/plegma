@@ -586,7 +586,7 @@ def test_nested_spread_finishes_and_matches() raises:
             ).score
             msas_p[unsafe_offset=k] = on_reference(seqs, costs, threads=10, flanks=flanks)
         except:
-            nested_p[unsafe_offset=k] = Int.MIN
+            nested_p[unsafe_offset=k] = Int.min
 
     for _ in range(5):
         spread(outer, 10, 10)

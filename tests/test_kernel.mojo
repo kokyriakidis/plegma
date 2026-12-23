@@ -149,7 +149,7 @@ def test_graph_score_is_the_best_path_score() raises:
             if len(graph.predecessors(node)) == 0:
                 var prefix = List[UInt8]()
                 _paths(graph, node, prefix, spelled)
-        var want = Int.MIN
+        var want = Int.min
         for path in spelled:
             want = max(want, _score_from_cost(path, query, s))
         var topology = Topology(graph)

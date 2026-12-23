@@ -121,7 +121,7 @@ def _whole(letters: List[List[UInt8]]) -> List[Bool]:
     for what it lacks (one lacking every column is at distance 0 from all: as the first mode it left no second,
     and one short read undid a split)."""
     var lacking = List[Int](capacity=len(letters))
-    var least = Int.MAX
+    var least = Int.max
     for row in letters:
         var count = 0
         for letter in row:
@@ -191,7 +191,7 @@ def _first_mode(
             totals[i] += row_total
             sharing[i] += row_shared
     var first_mode = 0
-    var least = Int.MAX
+    var least = Int.max
     for i in range(n):
         if whole[i] and totals[i] < least:
             least = totals[i]
@@ -241,7 +241,7 @@ def _k_modes(letters: List[List[UInt8]], weights: List[Int], mut modes: List[Lis
         var moved = False
         for i in range(n):
             var best = 0
-            var best_d = Int.MAX
+            var best_d = Int.max
             for k in range(len(modes)):
                 var d = _hamming(letters[i], modes[k], weights)
                 if d < best_d:
@@ -312,7 +312,7 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
         if size[label[i]] >= floor:
             continue
         var best = label[i]
-        var best_d = Int.MAX
+        var best_d = Int.max
         for k in range(len(modes)):
             if size[k] >= floor:
                 var d = _hamming(letters[i], modes[k], weights)

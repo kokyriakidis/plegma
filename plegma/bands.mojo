@@ -846,7 +846,7 @@ def _segments(consensus: List[UInt8], discord: List[Int32], mask: RepeatMask) ->
         var e = length
         if s + 2 * SEGMENT < length:
             var best = -1
-            var best_discord = Int.MAX
+            var best_discord = Int.max
             var seen = 0
             var p = s + SEGMENT
             while p < length - SEGMENT and seen < 32:

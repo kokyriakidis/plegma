@@ -433,17 +433,17 @@ def _two_lengths_from(
                 rights.append(f[1])
         said.append(mine^)
     if base > 3 or len(lengths) < 2:
-        return -Float64.MAX
+        return -Float64.max
     var low = max(2, min(run_length[0], run_length[1]) - 4)
     var high = max(run_length[0], run_length[1]) + 4
     if not model.covers(base, high):
         shorter = min(run_length[0], run_length[1])
         longer = max(run_length[0], run_length[1])
-        return Float64.MAX if longer - shorter > 1 else -Float64.MAX
+        return Float64.max if longer - shorter > 1 else -Float64.max
     var n_len = len(lengths)
     var n_span = high - low + 1
     var lp = List[Float64](length=n_span * n_len, fill=0.0)
-    var one = -Float64.MAX
+    var one = -Float64.max
     for n in range(low, high + 1):
         var row = (n - low) * n_len
         var total = 0.0
@@ -454,7 +454,7 @@ def _two_lengths_from(
         if total >= one:
             one = total
             single = n
-    var two = -Float64.MAX
+    var two = -Float64.max
     shorter = run_length[0]
     longer = run_length[0] + 1
     for n1 in range(low, high + 1):
@@ -558,7 +558,7 @@ def _best_length(
 ) -> Int:
     """The run length in `low ..= high` the reads' lengths make most likely under `model` (ties to the longer)."""
     var best = -1
-    score = -Float64.MAX
+    score = -Float64.max
     for n in range(low, high + 1):
         if not model.covers(base, n):
             continue
@@ -591,7 +591,7 @@ def _best_shared_length(
 ) -> Int:
     """`_best_length` over two haplotypes' reads together, each read scored with its own haplotype's flanks."""
     var best = -1
-    score = -Float64.MAX
+    score = -Float64.max
     for n in range(low, high + 1):
         if not model.covers(base, n):
             continue

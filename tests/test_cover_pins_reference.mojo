@@ -230,7 +230,7 @@ def _check_sketch(s: List[UInt8], name: StringSpan) raises -> Int:
     letter not ACGT: mm_sketch holds a window's least until a lesser K-mer or the window's end, and drops the one
     it holds at such a letter (minimap2's own seeds in `least_before_n` of the fixture lack it too). Returns how
     many were given."""
-    comptime NONE = UInt64.MAX
+    comptime NONE = UInt64.max
     var hashes = List[UInt64](length=len(s), fill=NONE)
     var strand = List[Int](length=len(s), fill=0)
     for end in range(K - 1, len(s)):

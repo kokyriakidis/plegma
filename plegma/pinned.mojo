@@ -226,7 +226,7 @@ def _count(seq: List[UInt8], mut wanted: Dict[UInt64, Int], bloom: Array[UInt64,
                 continue
             if (bloom[b2 >> 6] & (UInt64(1) << UInt64(b2 & 63))) == 0:
                 continue
-            if case .Some(existing) = wanted.get(code):
+            if case .some(existing) = wanted.get(code):
                 wanted[code] = existing + 1
 
 
@@ -301,7 +301,7 @@ def prefetch_pin_anchors(
         return
     scratch.precomp_letters = scratch.cached_letters.copy()
     scratch.precomp_anchors = List[PinAnchors](length=len(seqs), fill=PinAnchors())
-    var out = Span(scratch.precomp_anchors)
+    var out = scratch.precomp_anchors.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     ref letters = scratch.precomp_letters
     ref index = scratch.cached_index
     var taken = Atomic[Int64](0)
@@ -315,7 +315,7 @@ def prefetch_pin_anchors(
                 return
             var r = read_ids[start_idx + offset]
             if len(seqs[r]) < 1 << POSITION_BITS:
-                out.unsafe_ptr()[unsafe_offset=r] = compute_pin_anchors(letters, index, seqs[r])
+                out[unsafe_offset=r] = compute_pin_anchors(letters, index, seqs[r])
 
     spread(seed_worker, workers, workers)
 

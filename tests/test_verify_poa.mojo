@@ -813,7 +813,7 @@ def test_placement_cost_cigar_and_margin() raises:
             for c in range(1, len(each)):
                 if each[c] < each[best]:
                     best = c
-            var second = Int.MAX
+            var second = Int.max
             for c in range(len(each)):
                 if c != best:
                     second = min(second, each[c])

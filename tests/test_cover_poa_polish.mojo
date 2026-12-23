@@ -342,10 +342,10 @@ def test_model_reads_windows_line_ends_and_blank_lines() raises:
 
 
 def test_model_outside_its_rows_is_impossible() raises:
-    """Oracle: `log_probability`'s docstring. A base, flank or n the model has no row for is -Float64.MAX (never a
+    """Oracle: `log_probability`'s docstring. A base, flank or n the model has no row for is -Float64.max (never a
     read past the table's end): codes out of range, and n 0 and 1, which no model holds."""
     var model = HomopolymerModel.parse(_model_text(5, "\n"))
-    comptime NEVER = -Float64.MAX
+    comptime NEVER = -Float64.max
     assert_equal(model.log_probability(-1, 0, 0, 3, 3, 0), NEVER)
     assert_equal(model.log_probability(4, 0, 0, 3, 3, 0), NEVER)
     assert_equal(model.log_probability(0, -1, 0, 3, 3, 0), NEVER)
@@ -658,7 +658,7 @@ def test_best_shared_length_searches_only_the_models_lengths() raises:
             strands.append(Int(random_ui64(0, 1)))
             lengths1.append(-1 if random_ui64(0, 5) == 0 else max(0, around + Int(random_ui64(0, 2)) - 1))
         var best = -1
-        var best_total = -Float64.MAX
+        var best_total = -Float64.max
         for n in range(2, N_MAX + 1):
             var total = 0.0
             var any = False
@@ -705,7 +705,7 @@ def test_best_shared_length_searches_only_the_models_lengths() raises:
 def test_two_lengths_need_two_reads_and_a_letter() raises:
     """Oracle: the reads as built. Each read is its haplotype's consensus, so it reports that consensus's run length
     (4 and 6) and, with two reads, two lengths (4 and 6) explain them better than one. One read with a length, or a run
-    of a letter the model does not hold (N), gives -Float64.MAX: no evidence of two lengths."""
+    of a letter the model does not hold (N), gives -Float64.max: no evidence of two lengths."""
     var model = HomopolymerModel.parse(_model_text(12, "\n"))
     var aligner = Aligner(warm=False)
     for letter in ["A", "N"]:
@@ -744,7 +744,7 @@ def test_two_lengths_need_two_reads_and_a_letter() raises:
                 assert_equal(shorter, 4)
                 assert_equal(longer, 6)
             else:
-                assert_equal(gain, -Float64.MAX)
+                assert_equal(gain, -Float64.max)
                 assert_equal(single, -1)
 
 
@@ -944,7 +944,7 @@ def _most_likely(strands: List[Int], reported: Int, n_max: Int) -> Int:
     """The n the test model finds most likely when every read reports `reported`, each on its strand (an unknown
     strand: the two strands' probabilities halved); the shorter of two as likely."""
     var best = -1
-    var best_total = -Float64.MAX
+    var best_total = -Float64.max
     var m = min(reported, n_max + 1)
     for n in range(2, n_max + 1):
         var total = 0.0
@@ -1109,7 +1109,7 @@ def test_poa_options_name_the_value_they_refuse() raises:
     o = PoaOptions()
     o.band_f = -0.5
     cases.append((o.copy(), String("band_f -0.5: must be 0 or more")))
-    o.band_f = Float64.MAX * 2.0
+    o.band_f = Float64.max * 2.0
     cases.append((o.copy(), String("band_f")))
     o = PoaOptions()
     o.min_cover = 0
@@ -1339,8 +1339,8 @@ def test_a_round_that_does_not_lower_the_distance_is_taken_back() raises:
     var members: List[Int] = [0, 1, 2, 3, 4, 5]
     assert_equal(len(start), 128)
     assert_equal(_summed(start, reads), 120)
-    var best = Int.MAX
-    var best_two = Int.MAX
+    var best = Int.max
+    var best_two = Int.max
     for at in range(len(start) - 19):
         var shorter = _slice(start, 0, at)
         shorter.extend(_slice(start, at + 20, len(start)))

@@ -151,7 +151,7 @@ def _cost(consensus: List[UInt8], query: List[UInt8], anchor: Int) raises -> Int
     var d = _table(c, r)
     var n = len(c)
     var m = len(r)
-    var best = Int.MAX
+    var best = Int.max
     for i in range(n + 1):
         best = min(best, d[i * (m + 1) + m])
     for j in range(m + 1):
@@ -345,9 +345,7 @@ def _edit_gains(
                 if slot < 4 or i < length:
                     out.append(_slot_edit(consensus, i, slot, Float64(gains[(i - s) * SLOTS + slot])))
         for b in range(len(block_at)):
-            out.append(
-                _block_edit(consensus, block_at[b], block_period[b], block_copy[b], Float64(block_gain[b]))
-            )
+            out.append(_block_edit(consensus, block_at[b], block_period[b], block_copy[b], Float64(block_gain[b])))
     return out^
 
 
@@ -458,12 +456,12 @@ def test_oracle_likelihood_is_a_distribution() raises:
     var reads = List[List[UInt8]]()
     reads.append(List[UInt8]())
     for length in range(6):
-        for read in reads:
-            total += exp(_log_likelihood(template, read, pd, pi, ps))
+        for seq in reads:
+            total += exp(_log_likelihood(template, seq, pd, pi, ps))
         var longer = List[List[UInt8]]()
-        for read in reads:
+        for seq in reads:
             for c in LETTERS.as_bytes():
-                var r = read.copy()
+                var r = seq.copy()
                 r.append(c)
                 longer.append(r^)
         reads = longer^
@@ -484,7 +482,9 @@ def test_edit_gains_equal_the_true_distance_change() raises:
     for _ in range(60):
         var truth = _random(Int(random_ui64(6, 20)))
         if random_ui64(0, 2) == 0:
-            truth = List[UInt8]("ACAC".as_bytes()) + _random(Int(random_ui64(2, 8))) + List[UInt8]("TGATGATGA".as_bytes())
+            truth = (
+                List[UInt8]("ACAC".as_bytes()) + _random(Int(random_ui64(2, 8))) + List[UInt8]("TGATGATGA".as_bytes())
+            )
         var consensus = _mutated(truth, 0.15)
         var reads = List[List[UInt8]]()
         var members = List[Int]()
@@ -625,7 +625,9 @@ def test_likelihood_gains_equal_the_forward_oracle() raises:
     for trial in range(40):
         var truth = _random(Int(random_ui64(4, 18)))
         if trial % 4 == 0:
-            truth = List[UInt8]("GTGT".as_bytes()) + _random(Int(random_ui64(2, 8))) + List[UInt8]("AAGAAGAAG".as_bytes())
+            truth = (
+                List[UInt8]("GTGT".as_bytes()) + _random(Int(random_ui64(2, 8))) + List[UInt8]("AAGAAGAAG".as_bytes())
+            )
         var consensus = _mutated(truth, 0.2)
         var reads = List[List[UInt8]]()
         var members = List[Int]()
@@ -655,7 +657,12 @@ def test_likelihood_gains_equal_the_forward_oracle() raises:
 
 
 def _rates(
-    consensus: List[UInt8], reads: List[List[UInt8]], members: List[Int], mut pd: Float64, mut pi: Float64, mut ps: Float64
+    consensus: List[UInt8],
+    reads: List[List[UInt8]],
+    members: List[Int],
+    mut pd: Float64,
+    mut pi: Float64,
+    mut ps: Float64,
 ) raises:
     """The rates `_likely` estimates from the reads' alignments to `consensus` (its documented formulas)."""
     var same_as = List[Int]()
@@ -778,7 +785,7 @@ struct _CsvModel(Movable):
                 self.prior[n] += 1.0
             total += self.prior[n]
         for n in range(1001):
-            self.prior[n] = 10.0 * log10(self.prior[n] / total) if self.prior[n] > 0 else -Float64.MAX
+            self.prior[n] = 10.0 * log10(self.prior[n] / total) if self.prior[n] > 0 else -Float64.max
 
     @staticmethod
     def key(base: Int, strand: Int, left: Int, right: Int, n: Int) -> Int:
@@ -792,13 +799,40 @@ struct _CsvModel(Movable):
             return Self.key(base, strand, 4, 4, n)
         return -1
 
-    def most_likely(self, base: Int, left: Int, right: Int, lengths: List[Int], strands: List[Int], mut margin: Float64) raises -> Int:
+    def most_likely(
+        self, base: Int, left: Int, right: Int, lengths: List[Int], strands: List[Int], mut margin: Float64
+    ) raises -> Int:
         """argmax over n of log P(n) + sum log P(m | n), the shorter on ties; `margin` to the runner-up."""
         var best = -1
-        var best_value = -Float64.MAX
-        var second = -Float64.MAX
-        for n in range(1001):
-            if self.prior[n] == -Float64.MAX:
+        var best_value = -Float64.max
+        var second = -Float64.max
+        var obs = List[Int](capacity=len(lengths))
+        for length in lengths:
+            if length >= 0:
+                obs.append(length)
+        var lo_n = 0
+        var hi_n = 1000
+        if len(obs) > 0:
+            sort(obs)
+            var p10 = obs[len(obs) // 10]
+            var p90 = obs[len(obs) - 1 - len(obs) // 10]
+            var pad = max(2, min(4, p90 // 8))
+            var cand_lo = max(0, p10 - pad)
+            var cand_hi = min(1000, p90 + pad)
+            var any_in_window = False
+            for n in range(cand_lo, cand_hi + 1):
+                if (
+                    self.prior[n] != -Float64.max
+                    and self.row(base, 0, left, right, n) >= 0
+                    and self.row(base, 1, left, right, n) >= 0
+                ):
+                    any_in_window = True
+                    break
+            if any_in_window:
+                lo_n = cand_lo
+                hi_n = cand_hi
+        for n in range(lo_n, hi_n + 1):
+            if self.prior[n] == -Float64.max:
                 continue
             var r0 = self.row(base, 0, left, right, n)
             var r1 = self.row(base, 1, left, right, n)
@@ -876,7 +910,7 @@ def test_most_likely_matches_a_brute_force_over_the_csv() raises:
 
 
 def test_periods_mask_and_sites_match_brute_force() raises:
-    """Oracle: brute force from each helper's definition. `_periods`: the two shortest p in 2..MAX_PERIOD whose p
+    """Oracle: brute force from each helper's definition. `_periods`: the two shortest p in 2..max_PERIOD whose p
     letters before boundary i (inside the segment) and p after differ at no more than p // 6 places. `RepeatMask`:
     a k-mer start masked when the same k-mer of ACGT starts elsewhere within `distance`. `_segments`: boundaries
     from 0 to the end, each segment at least SEGMENT letters, no boundary within REPEAT_K of a masked k-mer.
