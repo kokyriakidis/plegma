@@ -80,7 +80,7 @@ def _exact_upper_tail(k: Int, n: Int) -> Float64:
 
 
 def test_j_thin_stands_even_votes_past_1074_reads() raises:
-    """j. 550 reads over an end bearing each cluster out are as even as can be: the cluster stands. The tail is summed
+    """J. 550 reads over an end bearing each cluster out are as even as can be: the cluster stands. The tail is summed
     from (1/2)^n, which is 0 in a Float64 at n >= 1075, so the tail comes out 1 and the cluster falls."""
     var exact = _exact_upper_tail(551, 1100)
     assert_true(abs(exact - 0.4880) < 1e-3, String(t"oracle {exact}"))
@@ -95,7 +95,7 @@ def test_j_thin_stands_even_votes_past_1074_reads() raises:
 
 
 def test_c_pick_costs_follow_the_scoring_when_affine() raises:
-    """c. With open2 0 the scoring is affine (Scoring.gap(k) = open1 + k extend1); the region's pick costs are karan's
+    """C. With open2 0 the scoring is affine (Scoring.gap(k) = open1 + k extend1); the region's pick costs are karan's
     two-piece costs of all four values regardless, so a k-letter gap costs min(open1 + k extend1, open2 + k extend2)."""
     var options = _unpinned()
     options.poa.scoring.open2 = 0
@@ -127,7 +127,7 @@ def _thin_region() -> RegionReads:
 
 
 def test_c_affine_scoring_with_extend2_zero_raises_in_the_thin_check() raises:
-    """c. -O 4,0 -E 2,0 passes ConsensusOptions.check (open2 0: affine, extend2 unused), and clustered_consensus runs
+    """C. -O 4,0 -E 2,0 passes ConsensusOptions.check (open2 0: affine, extend2 unused), and clustered_consensus runs
     with it; clustered_region's thin check builds karan two_piece(..., 0, 0), which raises."""
     var options = _unpinned()
     options.poa.scoring.open2 = 0
@@ -144,7 +144,7 @@ def test_c_affine_scoring_with_extend2_zero_raises_in_the_thin_check() raises:
 
 
 def test_f_cluster_rows_refuses_rows_of_another_width() raises:
-    """f. Rows of one MSA share a width; cluster_rows read past a shorter row's end (an abort, or silently past it
+    """F. Rows of one MSA share a width; cluster_rows read past a shorter row's end (an abort, or silently past it
     under ASSERT=none). It raises now."""
     var raised = False
     try:
@@ -155,7 +155,7 @@ def test_f_cluster_rows_refuses_rows_of_another_width() raises:
 
 
 def test_h_a_hap_label_past_2_counts_for_the_other_cluster() raises:
-    """h. RegionReads' labels are 1 or 2 (0 none), unchecked. Reads over the left end that bear out cluster 0 and are
+    """H. RegionReads' labels are 1 or 2 (0 none), unchecked. Reads over the left end that bear out cluster 0 and are
     labelled 3 are counted at labels[2 * 0 + 3 - 1] = labels[2], cluster 1's haplotype-1 count. (Cluster 1's such
     reads wrote labels[4] of a 4-element list.) Only labels 1 and 2 count now."""
     var reads = _thin_region()
@@ -170,7 +170,7 @@ def test_h_a_hap_label_past_2_counts_for_the_other_cluster() raises:
 
 
 def test_k_a_long_read_makes_no_consensus_in_any_position() raises:
-    """k. 'Longer read segments make no consensus' (MAX_READ_SEGMENT 50,000): only the first spanning read was checked; any is now.
+    """K. 'Longer read segments make no consensus' (MAX_READ_SEGMENT 50,000): only the first spanning read was checked; any is now.
     Permutation oracle: a 49,999-letter read and the same read with one more letter, either order, the same outcome."""
     seed(3)
     var short = _random(49999)
@@ -193,7 +193,7 @@ def test_k_a_long_read_makes_no_consensus_in_any_position() raises:
 
 
 def test_g_three_clusters_keep_every_spanning_read() raises:
-    """g. max_clusters 3, three haplotypes of 6 spanning reads each and reads over the left end of the first two:
+    """G. max_clusters 3, three haplotypes of 6 spanning reads each and reads over the left end of the first two:
     `_polish_thin` remade clusters 0 and 1 and replaced the call, the third cluster's reads gone from `reads`; the
     two-cluster rules now run on two clusters alone."""
     seed(5)
@@ -224,7 +224,7 @@ def test_g_three_clusters_keep_every_spanning_read() raises:
 
 
 def test_i_strand_checked_reads_are_placed_on_their_strand() raises:
-    """i. With options.poa.strand, the POA builds on reverse-complemented copies of the reads that score poorly, but
+    """I. With options.poa.strand, the POA builds on reverse-complemented copies of the reads that score poorly, but
     clustered_consensus moved and placed each read as given: half the reads of two haplotypes given reverse-
     complemented, every such read landed in cluster 0 at a cost of ~2,970. Every spanning read is now turned to one
     strand first (`_oriented`), and its placement says so (`reversed`)."""
@@ -255,7 +255,7 @@ def test_i_strand_checked_reads_are_placed_on_their_strand() raises:
 
 
 def test_i_phased_places_strand_checked_reads_as_given() raises:
-    """i, phased_consensus: the same reads labelled by haplotype make both haplotypes right, and the reverse-
+    """I, phased_consensus: the same reads labelled by haplotype make both haplotypes right, and the reverse-
     complemented ones were placed as given, at cost ~2,970; they are placed on the strand they were turned to now."""
     seed(3)
     var one = _random(500)

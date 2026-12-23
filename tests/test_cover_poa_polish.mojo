@@ -1000,7 +1000,7 @@ def test_consensus_keeps_each_reads_strand_through_inside_reads_and_turned_reads
     var anchors = List[Int]()
     var strands = List[Int]()
     # The INSIDE reads first and between: strands taken by the wrong index would put most spanning reads on strand 0.
-    for k in range(5):
+    for _ in range(5):
         seqs.append(_slice(read, 100, 220))
         anchors.append(INSIDE)
         strands.append(0)

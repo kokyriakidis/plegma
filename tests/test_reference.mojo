@@ -262,7 +262,7 @@ def test_pinned_gaps_shift_left_as_minimap2_writes_them() raises:
 
 
 def test_left_aligned_shifts_each_gap_through_the_run_before_it() raises:
-    """mm_fix_cigar's first loop on a pairing: a deletion or an insertion between two matched runs moves left while
+    """Mm_fix_cigar's first loop on a pairing: a deletion or an insertion between two matched runs moves left while
     the letters allow; one at the sequence's end only with a right flank after it; none before the first match."""
     var reference = _b("GATTTTC")
     # GATTT_C against GATTTTC: the deletion of the last T moves to the first.

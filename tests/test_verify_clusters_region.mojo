@@ -1,4 +1,4 @@
-"""cluster_rows, clustered_consensus, phased_consensus and the region rules checked against oracles written here from
+"""Cluster_rows, clustered_consensus, phased_consensus and the region rules checked against oracles written here from
 first principles: a partition check, an edit-distance DP, a CIGAR replay, the placement cost recomputed from the
 scoring alone, a two-piece global DP for the cheapest cost, and an exact binomial tail. All pass on the current code."""
 
@@ -434,7 +434,7 @@ def test_phased_region_takes_the_reads_its_rules_say() raises:
 
 
 def test_clustered_region_two_haplotypes() raises:
-    """clustered_region on 12 spanning reads of each haplotype and reads over the left end: its reads the spanning
+    """Clustered_region on 12 spanning reads of each haplotype and reads over the left end: its reads the spanning
     ones (no thin cluster, no polish), the clusters the haplotypes, the placements one per read."""
     seed(303)
     var one = _random(500)

@@ -455,7 +455,7 @@ def test_oracle_likelihood_is_a_distribution() raises:
     var total = 0.0
     var reads = List[List[UInt8]]()
     reads.append(List[UInt8]())
-    for length in range(6):
+    for _ in range(6):
         for seq in reads:
             total += exp(_log_likelihood(template, seq, pd, pi, ps))
         var longer = List[List[UInt8]]()

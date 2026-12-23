@@ -53,7 +53,7 @@ def test_pinned_alignment_spells_every_sequence_and_keeps_the_consensus() raises
         truth.extend(unit.copy())
     truth.extend(_random(1500))
     var seqs = List[List[UInt8]]()
-    for k in range(6):
+    for _ in range(6):
         seqs.append(_mutated(truth, 0.02))
     # One copy-number change: four copies fewer.
     var shorter = truth.copy()
@@ -157,7 +157,7 @@ def test_window_scratch_cache_hit_invalidation_and_shrink() raises:
     var row_reused = List[Int](length=len(g1), fill=-1)
 
     # First alignment populates the cache.
-    var a1 = align_pinned(g1, t1, q1, scoring, 10, 0.01, row_reused, reused, ws_reused, threads=4)
+    var _ = align_pinned(g1, t1, q1, scoring, 10, 0.01, row_reused, reused, ws_reused, threads=4)
     assert_true(reused.has_cached_index)
     assert_equal(reused.cached_letters, s0)
 

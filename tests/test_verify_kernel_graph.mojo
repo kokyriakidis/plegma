@@ -789,7 +789,7 @@ def test_fused_graph_keeps_its_invariants() raises:
     anchored assembly fuses them) and identical reads added as twins (`add_twin_path`): the graph and its columns
     stay acyclic, the paths spell the reads, the weights count the paths."""
     var rng = _Rng(4)
-    for case_id in range(25):
+    for _ in range(25):
         var base = _letters(rng, 10 + rng.below(50))
         var graph = Graph()
         var reads = List[List[UInt8]]()
@@ -1052,7 +1052,7 @@ def test_heaviest_paths_follow_the_brute_force_bundle() raises:
     var score_scratch = List[Int]()
     var next_scratch = List[Int]()
     var out = List[Int]()
-    for case_id in range(80):
+    for _ in range(80):
         var graph = _bundle_graph(rng)
         var n = len(graph)
         var order = Topology(graph).order.copy()
@@ -1197,7 +1197,7 @@ def test_cigar_walkers_against_the_columns() raises:
     column (-1 under I), `query_at` gives each reference letter the query letters before its column, `haplotype_at`
     each query letter the reference letters before its column."""
     var rng = _Rng(8)
-    for case_id in range(200):
+    for _ in range(200):
         var columns = List[UInt8]()
         for _ in range(rng.below(30)):
             columns.append("==XID".as_bytes()[rng.below(5)])
@@ -1246,7 +1246,7 @@ def test_cigar_walkers_agree_with_karans_rows() raises:
     before each column from the spans' starts."""
     var rng = _Rng(9)
     var aligner = Aligner()
-    for case_id in range(60):
+    for _ in range(60):
         var a = _letters(rng, 5 + rng.below(40))
         var b = _mutated(rng, a, 20)
         var mode = Mode.GLOBAL
@@ -1318,7 +1318,7 @@ def test_guide_order_is_a_permutation_independent_of_input_order() raises:
     same order (ties decided by the reads, not their places); of reads from two unrelated families, an identical
     pair goes first (Jaccard 1, the most similar)."""
     var rng = _Rng(11)
-    for case_id in range(12):
+    for _ in range(12):
         var family_a = _letters(rng, 80 + rng.below(60))
         var family_b = _letters(rng, 80 + rng.below(60))
         var seqs = List[List[UInt8]]()

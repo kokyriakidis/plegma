@@ -255,7 +255,7 @@ def _cluster_of_truth(got: Clustered, truth: List[UInt8]) raises -> Int:
 
 
 def test_clustered_reads_all_inside_build_as_spanning() raises:
-    """clustered.mojo:204-205. Every read INSIDE: all of them build as if spanning, so two haplotypes' reads still
+    """Clustered.mojo:204-205. Every read INSIDE: all of them build as if spanning, so two haplotypes' reads still
     make two clusters, each consensus its haplotype; the reads are placed INFIX (their CIGARs replay)."""
     seed(401)
     var one = _random(300)
@@ -276,7 +276,7 @@ def test_clustered_reads_all_inside_build_as_spanning() raises:
 
 
 def test_a_cluster_dropped_in_a_moving_round_leaves_the_others() raises:
-    """clustered.mojo:330-333. Three haplotypes' spanning reads (4, 4, 3) split three ways; ten reads anchored at
+    """Clustered.mojo:330-333. Three haplotypes' spanning reads (4, 4, 3) split three ways; ten reads anchored at
     the left end, five of each of the first two haplotypes, raise the floor (0.25 of 21 telling reads: 6) past the
     third cluster's 3 reads. It is dropped in the first moving round and two stay: each consensus its haplotype
     exactly, and the third haplotype's reads with the haplotype they are fewer edits from."""
@@ -333,7 +333,7 @@ def _runs_apart(mut one: List[UInt8], mut two: List[UInt8]):
 
 
 def test_clusters_apart_by_single_letters_in_runs_are_one_without_a_model() raises:
-    """clustered.mojo:421. Two haplotypes apart only by one letter in each of three runs (6 and 7 long): the MSA
+    """Clustered.mojo:421. Two haplotypes apart only by one letter in each of three runs (6 and 7 long): the MSA
     splits their reads, and without a model the two clusters join, the runs `noise_run` (3) or longer; the consensus
     is the reads' majority. With `noise_run` past the runs (10), or 0, they stay two, each its haplotype."""
     seed(405)
@@ -360,7 +360,7 @@ def test_clusters_apart_by_single_letters_in_runs_are_one_without_a_model() rais
 
 
 def test_two_of_three_clusters_join_and_the_third_stays() raises:
-    """clustered.mojo:530, 541, 552, 557. Three groups of six reads: two apart by run lengths alone (which join) and a
+    """Clustered.mojo:530, 541, 552, 557. Three groups of six reads: two apart by run lengths alone (which join) and a
     third apart by letters. Two clusters come out: the third haplotype's six reads with its consensus, untouched,
     and the twelve others, their consensus made again from all of them: one of the two run haplotypes. The same on
     four threads."""
@@ -389,7 +389,7 @@ def test_two_of_three_clusters_join_and_the_third_stays() raises:
 
 
 def test_a_run_at_the_consensus_start_keeps_each_clusters_length_with_a_model() raises:
-    """clustered.mojo:485 and phased.mojo:527. Two haplotypes apart by letters and by a run at their very start (A4,
+    """Clustered.mojo:485 and phased.mojo:527. Two haplotypes apart by letters and by a run at their very start (A4,
     A5): no read measures a run with no letter before it, so a model has nothing to judge and each haplotype keeps
     its own consensus's run. Both calls give the two haplotypes exactly."""
     seed(409)
@@ -418,11 +418,11 @@ def test_a_run_at_the_consensus_start_keeps_each_clusters_length_with_a_model() 
 
 
 def test_one_letter_against_a_run_stays_one_letter_at_noise_run_2() raises:
-    """clustered.mojo:488, 490 and phased.mojo:537, 539. At `noise_run` 2 a place where one haplotype has T and the
+    """Clustered.mojo:488, 490 and phased.mojo:537, 539. At `noise_run` 2 a place where one haplotype has T and the
     other TTT counts as a run they differ by. The model holds no length under 2, so its search would make the T two
     or three letters; the reads of that haplotype, all showing one letter, keep it one. Both calls give T and TTT
     exactly, whichever haplotype comes first. (The haplotypes are letters apart too: apart by this place alone the
-    clusters join, tests/test_clusters_bugs.mojo.)"""
+    clusters join, tests/test_clusters_bugs.mojo.)."""
     seed(427)
     var left = _no_runs(100)
     var right = _no_runs(100)
@@ -561,7 +561,7 @@ def _moving_cost(a: List[UInt8], b: List[UInt8]) -> Int:
 
 
 def test_reads_of_a_cluster_dropped_in_the_last_round_join_their_nearest() raises:
-    """clustered.mojo:128-140, 349-354, 362-381, 389, 395-396. Three noisy read sets whose fourth (last) moving round
+    """Clustered.mojo:128-140, 349-354, 362-381, 389, 395-396. Three noisy read sets whose fourth (last) moving round
     leaves a cluster under the floor (6, 4 and 1 reads): no round is left to move its reads, so each joins the
     consensus it is cheapest against. Every read is placed once, its CIGAR replays; one thread and four agree (the
     reads are placed by workers on four, when two or more); and every spanning read sits in a cluster no dearer to
@@ -701,7 +701,7 @@ def test_strand_swaps_a_turned_reads_strand_for_the_model() raises:
 
 
 def test_phased_checks_the_label_count_and_values() raises:
-    """phased.mojo:397. A label list of another length than the reads is refused, the message naming both counts."""
+    """Phased.mojo:397. A label list of another length than the reads is refused, the message naming both counts."""
     var reads: List[List[UInt8]] = [List[UInt8]("ACGTACGT".as_bytes()), List[UInt8]("ACGTACGT".as_bytes())]
     with assert_raises(contains="3 haplotypes for 2 sequences"):
         _ = phased_consensus(reads.copy(), [0, 1, 0])
@@ -712,7 +712,7 @@ def test_phased_checks_the_label_count_and_values() raises:
 
 
 def test_phased_haplotype_0_without_labels_is_its_unlabelled_reads() raises:
-    """phased.mojo:444. Reads labelled 1 alone (8, of one haplotype) and 5 unlabelled reads of the other: haplotype
+    """Phased.mojo:444. Reads labelled 1 alone (8, of one haplotype) and 5 unlabelled reads of the other: haplotype
     0 is made from the unlabelled reads, so consensus 1 is the labelled reads' haplotype and consensus 0 the
     other's; labelled reads sit on their label, the unlabelled ones on the cheaper consensus."""
     seed(417)
@@ -747,7 +747,7 @@ def test_phased_haplotype_0_without_labels_is_its_unlabelled_reads() raises:
 
 
 def test_a_failed_worker_raises_what_one_thread_raises() raises:
-    """clustered.mojo:281, 289, 659, 664 and phased.mojo:226, 231, 352, 357. A read holding byte 0xFF, which karan
+    """Clustered.mojo:281, 289, 659, 664 and phased.mojo:226, 231, 352, 357. A read holding byte 0xFF, which karan
     refuses, makes a worker's alignment fail: of a cluster's consensus (polishing on), of a moving round (polishing
     off), of a haplotype's consensus (a labelled read) and of the unlabelled reads' spelling (an unlabelled one,
     polishing off). The work is run again on the caller's thread and its error raised: on four threads the same
@@ -815,7 +815,7 @@ def _loci(
 
 
 def test_clustered_batch_is_the_single_calls() raises:
-    """clustered.mojo:733, 735, 740 and the batch itself: each locus's outcome is `clustered_consensus`'s of that
+    """Clustered.mojo:733, 735, 740 and the batch itself: each locus's outcome is `clustered_consensus`'s of that
     locus alone (an empty locus and a one-read locus among them), on 1 thread, on 4 and on more threads than loci,
     with and without anchor and strand lists and a model; no loci give no outcomes; anchor or strand lists of
     another count than the loci are refused."""
@@ -854,7 +854,7 @@ def test_clustered_batch_is_the_single_calls() raises:
 
 
 def test_clustered_batch_raises_what_a_bad_locus_raises() raises:
-    """clustered.mojo:795, 801. One locus of a batch with an anchor too few: on four threads its worker fails, the
+    """Clustered.mojo:795, 801. One locus of a batch with an anchor too few: on four threads its worker fails, the
     locus is run again on the caller's thread and its error is raised, as on one thread and as the single call
     raises it."""
     seed(421)
@@ -877,7 +877,7 @@ def test_clustered_batch_raises_what_a_bad_locus_raises() raises:
 
 
 def test_phased_batch_is_the_single_calls() raises:
-    """phased.mojo:562, 564, 566, 571, 624, 630 and the batch itself: each locus's outcome is `phased_consensus`'s
+    """Phased.mojo:562, 564, 566, 571, 624, 630 and the batch itself: each locus's outcome is `phased_consensus`'s
     (threads 1, 4, 16; anchors, strands and a model given or not); no loci, no outcomes; label, anchor or strand
     lists of another count are refused; a locus with a label out of range raises its error on one thread and four."""
     seed(423)
@@ -931,7 +931,7 @@ def test_phased_batch_is_the_single_calls() raises:
 
 
 def test_phased_region_makes_nothing_without_labelled_reads_or_past_the_length() raises:
-    """region.mojo:186. No read of the phase set labelled 1 or 2: nothing (no reads, no consensus), whatever
+    """Region.mojo:186. No read of the phase set labelled 1 or 2: nothing (no reads, no consensus), whatever
     unlabelled or other sets' reads there are. A labelled read of MAX_READ_SEGMENT (50,000) letters: nothing; the
     same region with that read a letter shorter makes both haplotypes."""
     seed(425)
@@ -968,7 +968,7 @@ def test_phased_region_makes_nothing_without_labelled_reads_or_past_the_length()
 
 
 def test_thin_rules_read_a_letter_that_is_not_acgt_as_no_letter() raises:
-    """region.mojo:141. tests/test_verify_clusters_region.mojo's thin-polish region with an N written into every read
+    """Region.mojo:141. tests/test_verify_clusters_region.mojo's thin-polish region with an N written into every read
     over the left end: N is a letter apart from each consensus alike, so each such read still fits the haplotype it
     was drawn from and the remade call is the two haplotypes, every read with its own. And the codes themselves, as
     `_code` states them: A, C, G, T upper case 0 to 3, anything else 4."""
@@ -995,7 +995,7 @@ def test_thin_rules_read_a_letter_that_is_not_acgt_as_no_letter() raises:
 
 
 def test_binomial_tail_at_the_ends_of_p() raises:
-    """region.mojo:512, 514. P(X >= k) at p 0 is 0 for any k past 0; at p 1 it is 1 for k up to n (X is n). No
+    """Region.mojo:512, 514. P(X >= k) at p 0 is 0 for any k past 0; at p 1 it is 1 for k up to n (X is n). No
     caller passes either (`_thin_stands` passes 1/2)."""
     for n in [1, 5, 40]:
         for k in range(1, n + 1):

@@ -43,7 +43,7 @@ def _exact_model(longest: Int) raises -> HomopolymerModel:
 
 
 def test_a_row_missing_at_every_heterozygous_column_undoes_the_split() raises:
-    """clusters.mojo:143-199 (the only way into the block at 197). A row MISSING (`.`) at every heterozygous column
+    """Clusters.mojo:143-199 (the only way into the block at 197). A row MISSING (`.`) at every heterozygous column
     is at distance 0 from every row, so it has the least summed distance and becomes the first mode; every row is
     then at distance 0 from the modes so far, no second mode is found, and all rows come back as one cluster.
 
@@ -107,7 +107,7 @@ def test_one_empty_read_at_one_end_undoes_the_split_of_one_sided_reads() raises:
 
 
 def test_binomial_tail_at_p_1_is_0_past_n() raises:
-    """region.mojo:514. P(X >= k) for X binomial(n, 1): X is n, so the tail is 0 for k > n. `_binomial_upper_tail`
+    """Region.mojo:514. P(X >= k) for X binomial(n, 1): X is n, so the tail is 0 for k > n. `_binomial_upper_tail`
     returns 1.0 for any k > 0 at p >= 1. No caller passes p other than 1/2 (`_thin_stands`), where k = n + 1 does
     give 0, so nothing is wrong today; the branch is dead and wrong for a later caller."""
     assert_equal(_binomial_upper_tail(6, 5, 0.5), 0.0)  # passes
@@ -115,7 +115,7 @@ def test_binomial_tail_at_p_1_is_0_past_n() raises:
 
 
 def test_one_letter_against_a_run_joins_the_clusters_at_noise_run_2_with_a_model() raises:
-    """clustered.mojo:438-500. Two haplotypes apart only where one has T and the other TTT, six exact reads each, a
+    """Clustered.mojo:438-500. Two haplotypes apart only where one has T and the other TTT, six exact reads each, a
     model given, `noise_run` 2 (so a run of one letter against three counts as a run pair). The two-lengths test
     searches lengths from 2 up (the model has no row for 1), so six reads showing 1 and six showing 3 are never two
     lengths (here 5 dB for the pair 2, 3 against the one length 3; `two_lengths_db` 15), and the clusters join on
@@ -153,7 +153,7 @@ def test_one_letter_against_a_run_joins_the_clusters_at_noise_run_2_with_a_model
 
 
 def test_phased_labelled_haplotype_outnumbered_by_unlabelled_reads_keeps_its_consensus() raises:
-    """phased.mojo:441-472. Three reads labelled 0, exact copies of haplotype A; none labelled 1; six unlabelled
+    """Phased.mojo:441-472. Three reads labelled 0, exact copies of haplotype A; none labelled 1; six unlabelled
     reads, exact copies of haplotype B (4 letters apart). Haplotype 1 starts as a copy of haplotype 0's consensus,
     so `_sides` finds no place the two differ and sends every unlabelled read to BOTH haplotypes; haplotype 0 is
     then made again from 3 reads of A and 6 of B and comes out B. Both consensus sequences are B, the heterozygote

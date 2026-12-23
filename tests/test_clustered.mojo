@@ -472,9 +472,9 @@ def test_one_repeat_unit_splits_a_haplotype_only_with_enough_reads() raises:
     eleven.extend(right.copy())
     for minority in [4, 8]:
         var reads = List[List[UInt8]]()
-        for k in range(16 - minority):
+        for _ in range(16 - minority):
             reads.append(ten.copy())
-        for k in range(minority):
+        for _ in range(minority):
             reads.append(eleven.copy())
         var got = clustered_consensus(reads^, max_clusters=2, min_freq=0.2, options=_unpinned())
         assert_equal(len(got.consensus), 1 if minority == 4 else 2, String(t"{minority} of 16 reads one TG longer"))
@@ -794,7 +794,7 @@ def _pairs(a: String, b: String) raises -> List[Tuple[Int, Int]]:
     var aligner = Aligner()
     var runs_a = List[Int]()
     var runs_b = List[Int]()
-    _run_pairs(aligner, List[UInt8](a.as_bytes()), List[UInt8](b.as_bytes()), 3, runs_a, runs_b)
+    _ = _run_pairs(aligner, List[UInt8](a.as_bytes()), List[UInt8](b.as_bytes()), 3, runs_a, runs_b)
     var out = List[Tuple[Int, Int]]()
     for k in range(len(runs_a)):
         out.append((runs_a[k], runs_b[k]))
