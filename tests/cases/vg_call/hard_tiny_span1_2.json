@@ -1,0 +1,1295 @@
+{
+  "category": "vg_call",
+  "cases": [
+    {
+      "id": "chr20_14904915_14904916_1_111224549_111224562",
+      "description": "vg call span1_2_hard_pass: chr20:14904915-14904916.1.111224549_111224562 (span=1, d_called=0, d_vg=7, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14904915-14904916.1.111224549_111224562",
+      "input": {
+        "sequences": [
+          "TTTTTT",
+          "",
+          "TTTTTTTTTT",
+          "TT",
+          "",
+          "T",
+          "TTTT",
+          "TTTTTTT",
+          "T",
+          "TTTTTTTTTT",
+          "T",
+          "TTTTTTTT",
+          "",
+          "TTTTTTTT",
+          "TTTTTTTTTT",
+          "TTTTTTTT",
+          "T",
+          "TTTTTT",
+          "TTTTTTT",
+          "TTTTTTT",
+          "T",
+          "",
+          "TTTTTTTTT",
+          "T"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_48778007_48778008_0_115719299_115719307",
+      "description": "vg call span1_2_hard_pass: chr20:48778007-48778008.0.115719299_115719307 (span=1, d_called=5, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:48778007-48778008.0.115719299_115719307",
+      "input": {
+        "sequences": [
+          "TTTTT",
+          "TT",
+          "",
+          "",
+          "",
+          "TTTTT",
+          "TTT",
+          "",
+          "TTT",
+          "",
+          "",
+          "T",
+          "",
+          "TTT",
+          "TTTTTT",
+          "TTTTT",
+          "",
+          "TT",
+          "",
+          "",
+          "T",
+          "",
+          "",
+          "TT",
+          "TTTTTTTTTTTT",
+          "TT",
+          "TTTTTT",
+          "",
+          "TTTTTTT"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr21_23297987_23297988_1_121511717_121511730",
+      "description": "vg call span1_2_hard_pass: chr21:23297987-23297988.1.121511717_121511730 (span=1, d_called=5, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr21:23297987-23297988.1.121511717_121511730",
+      "input": {
+        "sequences": [
+          "TT",
+          "TTTT",
+          "",
+          "TTTTT",
+          "TT",
+          "",
+          "TT",
+          "TTT",
+          "TT",
+          "",
+          "",
+          "TTTTT",
+          "",
+          "",
+          "",
+          "TTTTTT",
+          "",
+          "T",
+          "",
+          "",
+          "T",
+          "",
+          "TT",
+          "T",
+          "TTTT",
+          "TT",
+          "TTTTTT"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_37105822_37105823_0_115100136_115100147",
+      "description": "vg call span1_2_hard_pass: chr20:37105822-37105823.0.115100136_115100147 (span=1, d_called=4, d_vg=0, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:37105822-37105823.0.115100136_115100147",
+      "input": {
+        "sequences": [
+          "A",
+          "A",
+          "AA",
+          "AAAAA",
+          "AAAA",
+          "",
+          "A",
+          "AAA",
+          "A",
+          "AA",
+          "",
+          "AAAA",
+          "AAAAAAAAAAAA",
+          "",
+          "",
+          "A",
+          "AAAAAA",
+          "AAAA",
+          "A",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_60460703_60460704_0_116295967_116295973",
+      "description": "vg call span1_2_hard_pass: chr20:60460703-60460704.0.116295967_116295973 (span=1, d_called=3, d_vg=0, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:60460703-60460704.0.116295967_116295973",
+      "input": {
+        "sequences": [
+          "A",
+          "",
+          "AAAA",
+          "A",
+          "",
+          "A",
+          "A",
+          "AAAA",
+          "",
+          "AAAA",
+          "AAAA",
+          "AAAAAA",
+          "AAAA",
+          "A",
+          "A",
+          "",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr21_15045246_15045247_0_121092860_121092866",
+      "description": "vg call span1_2_hard_pass: chr21:15045246-15045247.0.121092860_121092866 (span=1, d_called=2, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr21:15045246-15045247.0.121092860_121092866",
+      "input": {
+        "sequences": [
+          "AAAAAAA",
+          "",
+          "AAA",
+          "",
+          "AA",
+          "A",
+          "AA",
+          "AAA",
+          "AAAA",
+          "",
+          "",
+          "",
+          "AAAA",
+          "",
+          "",
+          "",
+          "",
+          "AA",
+          "",
+          "AAA",
+          "AAAAA"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr21_39833010_39833011_0_122267999_122268006",
+      "description": "vg call span1_2_hard_pass: chr21:39833010-39833011.0.122267999_122268006 (span=1, d_called=2, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr21:39833010-39833011.0.122267999_122268006",
+      "input": {
+        "sequences": [
+          "",
+          "TTT",
+          "TTT",
+          "",
+          "",
+          "TTT",
+          "T",
+          "TTTTTTTTTT",
+          "TTTTTT",
+          "TT",
+          "",
+          "T",
+          "",
+          "TTTTT",
+          "T",
+          "T",
+          "TTT",
+          "",
+          "",
+          "TT",
+          "",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr21_41315230_41315231_0_122354206_122354212",
+      "description": "vg call span1_2_hard_pass: chr21:41315230-41315231.0.122354206_122354212 (span=1, d_called=1, d_vg=2, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr21:41315230-41315231.0.122354206_122354212",
+      "input": {
+        "sequences": [
+          "TTTTTTTTTT",
+          "",
+          "",
+          "TTT",
+          "TTTTT",
+          "",
+          "",
+          "TTTT",
+          "TTT",
+          "T",
+          "TTT",
+          "TT",
+          "",
+          "T"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "G",
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_12519687_12519688_0_111127095_111127108",
+      "description": "vg call span1_2_hard_pass: chr20:12519687-12519688.0.111127095_111127108 (span=1, d_called=1, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:12519687-12519688.0.111127095_111127108",
+      "input": {
+        "sequences": [
+          "TT",
+          "",
+          "",
+          "TT",
+          "",
+          "TT",
+          "",
+          "",
+          "T",
+          "TT",
+          "TT",
+          "",
+          "TT",
+          "TT",
+          "",
+          "",
+          "TT",
+          "",
+          "CT",
+          "",
+          "",
+          "TT",
+          "TT",
+          "",
+          "",
+          "TT",
+          "TT",
+          "TT",
+          "TT",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "CT",
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_13995450_13995452_1_111192354_111192361",
+      "description": "vg call span1_2_hard_pass: chr20:13995450-13995452.1.111192354_111192361 (span=2, d_called=1, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:13995450-13995452.1.111192354_111192361",
+      "input": {
+        "sequences": [
+          "",
+          "AAA",
+          "AAAA",
+          "AAAA",
+          "",
+          "",
+          "AAAA",
+          "A",
+          "A",
+          "AAAA",
+          "AA",
+          "",
+          "",
+          "AAA",
+          "A",
+          "AAAAA",
+          "AAA",
+          "AAA",
+          "AAA",
+          "",
+          "AAAAAAA",
+          "",
+          "AA",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_14116055_14116056_0_111196252_111196257",
+      "description": "vg call span1_2_hard_pass: chr20:14116055-14116056.0.111196252_111196257 (span=1, d_called=1, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14116055-14116056.0.111196252_111196257",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "T",
+          "",
+          "T",
+          "",
+          "",
+          "T",
+          "",
+          "TT",
+          "TT",
+          "TT",
+          "TTTT",
+          "TT",
+          "TT",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_14132678_14132679_1_111196879_111196881",
+      "description": "vg call span1_2_hard_pass: chr20:14132678-14132679.1.111196879_111196881 (span=1, d_called=1, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14132678-14132679.1.111196879_111196881",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "A",
+          "A",
+          "A",
+          "",
+          "",
+          "A",
+          "AAAA",
+          "",
+          "A",
+          "",
+          "AAA",
+          "A",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_14535657_14535658_0_111210798_111210803",
+      "description": "vg call span1_2_hard_pass: chr20:14535657-14535658.0.111210798_111210803 (span=1, d_called=2, d_vg=0, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14535657-14535658.0.111210798_111210803",
+      "input": {
+        "sequences": [
+          "TTT",
+          "TTT",
+          "TTT",
+          "T",
+          "T",
+          "TTTTTT",
+          "",
+          "TTTTTTT",
+          "",
+          "TT",
+          "",
+          "",
+          "TTT",
+          "",
+          "T",
+          "T",
+          "T",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_17453339_17453340_1_111337453_111337456",
+      "description": "vg call span1_2_hard_pass: chr20:17453339-17453340.1.111337453_111337456 (span=1, d_called=1, d_vg=1, d_plegma=0)",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:17453339-17453340.1.111337453_111337456",
+      "input": {
+        "sequences": [
+          "AAAA",
+          "",
+          "",
+          "AA",
+          "",
+          "AAAAA",
+          "A",
+          "",
+          "A",
+          "A",
+          "A",
+          "",
+          "",
+          "A",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_10753305_10753307_1_111052516_111052522",
+      "description": "vg call span1_2_hard_xfail: chr20:10753305-10753307.1.111052516_111052522 (span=2, d_called=1, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:10753305-10753307.1.111052516_111052522",
+      "input": {
+        "sequences": [
+          "A",
+          "A",
+          "",
+          "AA",
+          "AA",
+          "A",
+          "",
+          "",
+          "AAAA",
+          "A",
+          "AA",
+          "AA",
+          "AA",
+          "AAAAAA",
+          "",
+          "",
+          "AA",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_12850960_12850961_1_111144546_111144548",
+      "description": "vg call span1_2_hard_xfail: chr20:12850960-12850961.1.111144546_111144548 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:12850960-12850961.1.111144546_111144548",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "A",
+          "",
+          "",
+          "AA",
+          "A",
+          "",
+          "AAA",
+          "",
+          "AAAAAAAA",
+          "",
+          "A",
+          "A",
+          "",
+          "",
+          "A",
+          "",
+          "",
+          "A",
+          "",
+          "",
+          "A",
+          "A",
+          "A",
+          "A",
+          "",
+          "",
+          "A",
+          "AAAAA"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_1334154_1334156_0_110604751_110604756",
+      "description": "vg call span1_2_hard_xfail: chr20:1334154-1334156.0.110604751_110604756 (span=2, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:1334154-1334156.0.110604751_110604756",
+      "input": {
+        "sequences": [
+          "AA",
+          "AA",
+          "A",
+          "AA",
+          "",
+          "A",
+          "AA",
+          "AA",
+          "",
+          "",
+          "AAA",
+          "",
+          "A",
+          "AAAA",
+          "",
+          "AA",
+          "",
+          "",
+          "AA",
+          "A",
+          "AA",
+          "AA",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_13932625_13932626_0_111188414_111188417",
+      "description": "vg call span1_2_hard_xfail: chr20:13932625-13932626.0.111188414_111188417 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:13932625-13932626.0.111188414_111188417",
+      "input": {
+        "sequences": [
+          "TTTT",
+          "TTTTTTT",
+          "TT",
+          "T",
+          "",
+          "TTT",
+          "",
+          "TT",
+          "TT",
+          "TTTT",
+          "T",
+          "T",
+          "",
+          "T",
+          "TT",
+          "",
+          "T",
+          "TTT",
+          "TT",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_14129689_14129691_0_111196783_111196787",
+      "description": "vg call span1_2_hard_xfail: chr20:14129689-14129691.0.111196783_111196787 (span=2, d_called=1, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14129689-14129691.0.111196783_111196787",
+      "input": {
+        "sequences": [
+          "AAA",
+          "",
+          "",
+          "AA",
+          "A",
+          "AA",
+          "AAAA",
+          "",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_14987752_14987753_1_111229557_111229561",
+      "description": "vg call span1_2_hard_xfail: chr20:14987752-14987753.1.111229557_111229561 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:14987752-14987753.1.111229557_111229561",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "T",
+          "T",
+          "T",
+          "T",
+          "",
+          "",
+          "G",
+          "",
+          "T",
+          "T",
+          "T",
+          "",
+          "T",
+          "",
+          "",
+          "",
+          "",
+          "T",
+          "T",
+          "",
+          "",
+          "T"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_17996756_17996757_0_111362166_111362170",
+      "description": "vg call span1_2_hard_xfail: chr20:17996756-17996757.0.111362166_111362170 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:17996756-17996757.0.111362166_111362170",
+      "input": {
+        "sequences": [
+          "",
+          "T",
+          "A",
+          "A",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "T",
+          "A",
+          "",
+          "",
+          "A",
+          "",
+          "A",
+          "A",
+          "AAA",
+          "T",
+          "AA",
+          "",
+          "",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A",
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_18191895_18191896_1_111371527_111371533",
+      "description": "vg call span1_2_hard_xfail: chr20:18191895-18191896.1.111371527_111371533 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:18191895-18191896.1.111371527_111371533",
+      "input": {
+        "sequences": [
+          "T",
+          "",
+          "",
+          "T",
+          "T",
+          "T",
+          "",
+          "",
+          "T",
+          "G",
+          "",
+          "",
+          "",
+          "",
+          "T",
+          "",
+          "T",
+          "T",
+          "T",
+          "",
+          "T",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_23865992_23865993_0_111622209_111622214",
+      "description": "vg call span1_2_hard_xfail: chr20:23865992-23865993.0.111622209_111622214 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:23865992-23865993.0.111622209_111622214",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "AAATCTTTTT",
+          "",
+          "T",
+          "TTT",
+          "",
+          "",
+          "T",
+          "",
+          "T",
+          "T",
+          "",
+          "T",
+          "",
+          "T",
+          "",
+          "",
+          "TTT",
+          "T"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_276689_276691_0_110540157_110540161",
+      "description": "vg call span1_2_hard_xfail: chr20:276689-276691.0.110540157_110540161 (span=2, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:276689-276691.0.110540157_110540161",
+      "input": {
+        "sequences": [
+          "TT",
+          "T",
+          "TTT",
+          "TT",
+          "",
+          "T",
+          "TTTTTTTTT",
+          "",
+          "",
+          "",
+          "",
+          "TT",
+          "TT",
+          "T",
+          "",
+          "TTT",
+          "TT",
+          "TT",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "TT"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_2820857_2820858_1_110700664_110700668",
+      "description": "vg call span1_2_hard_xfail: chr20:2820857-2820858.1.110700664_110700668 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:2820857-2820858.1.110700664_110700668",
+      "input": {
+        "sequences": [
+          "",
+          "A",
+          "",
+          "",
+          "",
+          "",
+          "A",
+          "",
+          "A",
+          "A",
+          "",
+          "A",
+          "AAA",
+          "AAAAAAAA",
+          "",
+          "A",
+          "AAAAAAAAA",
+          "",
+          "",
+          "A",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_31398005_31398007_1_113915145_113915149",
+      "description": "vg call span1_2_hard_xfail: chr20:31398005-31398007.1.113915145_113915149 (span=2, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:31398005-31398007.1.113915145_113915149",
+      "input": {
+        "sequences": [
+          "AA",
+          "AAA",
+          "AAA",
+          "",
+          "A",
+          "AA",
+          "",
+          "AA",
+          "A",
+          "",
+          "A",
+          "",
+          "",
+          "AA",
+          "AAAA",
+          "A",
+          "AAA",
+          ""
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_33160304_33160306_1_114945685_114945693",
+      "description": "vg call span1_2_hard_xfail: chr20:33160304-33160306.1.114945685_114945693 (span=2, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:33160304-33160306.1.114945685_114945693",
+      "input": {
+        "sequences": [
+          "",
+          "AA",
+          "AAAAA",
+          "AA",
+          "",
+          "AA",
+          "",
+          "AAA",
+          "AA",
+          "AA",
+          "",
+          "",
+          "A",
+          "AA",
+          "",
+          "",
+          "A",
+          "",
+          "",
+          "",
+          "AA",
+          "",
+          "A",
+          "AAA"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_33256747_33256748_1_114949763_114949766",
+      "description": "vg call span1_2_hard_xfail: chr20:33256747-33256748.1.114949763_114949766 (span=1, d_called=0, d_vg=0, d_plegma=1)",
+      "status": "xfail",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:33256747-33256748.1.114949763_114949766",
+      "input": {
+        "sequences": [
+          "TTC",
+          "",
+          "TT",
+          "",
+          "TTTT",
+          "T",
+          "C",
+          "",
+          "TT",
+          "",
+          "",
+          "",
+          "T",
+          "T",
+          "",
+          "",
+          "",
+          "",
+          "C",
+          "",
+          "T",
+          "TT",
+          "TT"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "C",
+          "T"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

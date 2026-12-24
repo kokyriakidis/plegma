@@ -528,7 +528,7 @@ def evaluate_case_result(case: dict[str, Any], obs: dict[str, Any]) -> str:
 
     err = obs.get("error")
     parts = list(obs.get("parts") or [])
-    is_empty = (not parts) or all(p == "" for p in parts)
+    is_empty = (not parts) or (all(p == "" for p in parts) and not expect.get("allow_empty", False))
     if err or is_empty:
         return "CALIBRATION_FAIL"
     return "XFAIL"
