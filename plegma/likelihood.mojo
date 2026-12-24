@@ -38,6 +38,8 @@ consensus worse, and `_likely` leaves it as it is. Uniform errors copy a neighbo
 comptime MIN_INSERTED = 20
 """The fewest inserted letters `MAX_COPYING`'s share is judged on: on clean reads one insertion copying its
 neighbour was all of them, and the stage was left out."""
+comptime MIN_LIKELY_LEN = 20
+"""Minimum consensus length for pair-HMM rate estimation; shorter windows cannot reliably estimate error/copying rates."""
 comptime RUN_GAIN = 1.0
 """A likelihood edit lengthening a run (a letter inserted beside its like, or a one-letter unit copied) gains at
 least this much."""
@@ -1020,7 +1022,7 @@ def _likely(
 ) raises -> List[UInt8]:
     """The edits of `polish`, scored by the sequences' summed log-likelihood instead of their edit distance."""
     var count = len(members)
-    if count == 0 or rounds <= 0 or len(current) == 0:
+    if count == 0 or rounds <= 0 or len(current) < MIN_LIKELY_LEN:
         return current^
     ref paths = scratch.paths
     ref site = scratch.site

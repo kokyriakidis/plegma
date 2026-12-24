@@ -11,6 +11,7 @@ from .bands import (
     APART,
     INF,
     MAX_PERIOD,
+    MIN_OUTLIER_SPAN,
     OUTLIER,
     REPEAT_DISTANCE,
     REPEAT_K,
@@ -770,7 +771,7 @@ def _without_outliers(
     for k in range(count):
         ref found = realigned.found[unique[k]].value()
         var extent = max(found.reference_end - found.reference_start, found.query_end - found.query_start)
-        if Float64(found.cost) > OUTLIER * Float64(max(1, extent)):
+        if Float64(found.cost) > OUTLIER * Float64(max(MIN_OUTLIER_SPAN, extent)):
             outlier[unique[k]] = True
         else:
             kept.append(unique[k])

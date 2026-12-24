@@ -198,5 +198,50 @@ def test_b6_one_model_line_stays_small() raises:
         assert_true(_peak_kb() < 500_000, String(t"peak {_peak_kb()} kB for one model line"))
 
 
+def test_b7_short_window_empty_reads_not_dropped_as_outliers() raises:
+    """B7. On tiny windows (e.g. vg call 0-4 bp snarls), `_without_outliers` previously dropped empty reads and 1-bp
+    variants because `cost / extent > 0.3` whenever `extent <= 3`. With `MIN_OUTLIER_SPAN`, empty and shorter reads
+    remain voters so edit-distance polishing reaches the true Levenshtein minimum."""
+    var raw: List[String] = ["", "", "", "", "AAA", "AAA", "AA", "AAAA", "", "", "AAAA", "A"]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(len(raw)):
+        seqs.append(List[UInt8](raw[i].as_bytes()))
+        members.append(i)
+    var start = List[UInt8]("AAAA".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_true(len(out) <= 1, String(t"expected length <= 1 (edit sum 17), got length {len(out)}"))
+
+
+def test_b8_short_window_likelihood_no_homopolymer_inflation() raises:
+    """B8. On short windows (< MIN_LIKELY_LEN), pair-HMM rate estimation has too few bases for `MAX_COPYING` to fire,
+    which previously inflated short homopolymers (e.g. TTTT -> TTTTTT, AAAT -> AAAAT) that edit polishing solved."""
+    var raw: List[String] = [
+        "AAAA",
+        "AAAAT",
+        "T",
+        "AAAT",
+        "AAAT",
+        "AAAT",
+        "",
+        "T",
+        "AAAA",
+        "",
+        "AAAT",
+        "T",
+        "AAAT",
+        "T",
+        "AAAT",
+    ]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(len(raw)):
+        seqs.append(List[UInt8](raw[i].as_bytes()))
+        members.append(i)
+    var start = List[UInt8]("AAAT".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "AAAT")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

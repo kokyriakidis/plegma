@@ -29,6 +29,8 @@ comptime SLOTS = 9
 comptime OUTLIER = 0.3
 """A sequence more than this share edits (over the longer of the two spans its alignment covers) takes no part in
 polishing."""
+comptime MIN_OUTLIER_SPAN = 20
+"""Minimum span floor for outlier filtering so 1-6 bp variants or empty reads on tiny windows are never dropped."""
 comptime TIE_RUN = 4
 """Runs of one letter at least this long take the longer length of a tie (`_lengthen_ties`)."""
 comptime MAX_PERIOD = BAND

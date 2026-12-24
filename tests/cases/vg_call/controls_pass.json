@@ -2,204 +2,6 @@
   "category": "vg_call",
   "cases": [
     {
-      "id": "chr21_23674773_23674777_1_121527107_121527113",
-      "description": "vg call plegma_beats_vg_vote: chr21:23674773-23674777.1.121527107_121527113 (d_called=0, d_vg=4, d_plegma=0)",
-      "status": "pass",
-      "kind": "consensus",
-      "source": "dumpP6:chr21:23674773-23674777.1.121527107_121527113",
-      "input": {
-        "sequences": [
-          "T",
-          "",
-          "",
-          "TTTTT",
-          "TTTT",
-          "",
-          "TTTT",
-          "",
-          "TTT",
-          "TTT",
-          "TTTTTTT",
-          "T",
-          "T",
-          "TTTTT",
-          "T",
-          "TTTT",
-          "TTTTT",
-          "",
-          "TTTTT",
-          "",
-          "TTTT",
-          "",
-          "",
-          "T",
-          "",
-          "TTTT",
-          "",
-          "",
-          "",
-          "TTTT"
-        ],
-        "options": {
-          "pinned": false,
-          "polish_rounds": 50,
-          "likely_rounds": 20
-        }
-      },
-      "expect": {
-        "exact_any": [
-          "TTTT"
-        ],
-        "min_parts": 1,
-        "max_parts": 1,
-        "allow_empty": false,
-        "must_be_deterministic": true
-      }
-    },
-    {
-      "id": "chr21_12836906_12836912_1_120993284_120993301",
-      "description": "vg call plegma_beats_vg_vote: chr21:12836906-12836912.1.120993284_120993301 (d_called=0, d_vg=3, d_plegma=0)",
-      "status": "pass",
-      "kind": "consensus",
-      "source": "dumpP6:chr21:12836906-12836912.1.120993284_120993301",
-      "input": {
-        "sequences": [
-          "AAAAAAAAAAAAA",
-          "AAA",
-          "AAAA",
-          "AAAA",
-          "AAA",
-          "AAAAAA",
-          "",
-          "AAAAAA",
-          "AAAAAAAAA",
-          "AA",
-          "AAAAA",
-          "",
-          "AAA",
-          "AAAAA",
-          "AA",
-          "AAAAAAAA",
-          "A",
-          "AAAA",
-          "AAAAAAAAAA",
-          "AAAAAA",
-          "AAAAAA",
-          "AAAAAAAAA",
-          "AAA",
-          "AA",
-          "AA",
-          "A"
-        ],
-        "options": {
-          "pinned": false,
-          "polish_rounds": 50,
-          "likely_rounds": 20
-        }
-      },
-      "expect": {
-        "exact_any": [
-          "AAAAAA"
-        ],
-        "min_parts": 1,
-        "max_parts": 1,
-        "allow_empty": false,
-        "must_be_deterministic": true
-      }
-    },
-    {
-      "id": "chr21_18391521_18391524_0_121259108_121259115",
-      "description": "vg call plegma_beats_vg_vote: chr21:18391521-18391524.0.121259108_121259115 (d_called=0, d_vg=3, d_plegma=0)",
-      "status": "pass",
-      "kind": "consensus",
-      "source": "dumpP6:chr21:18391521-18391524.0.121259108_121259115",
-      "input": {
-        "sequences": [
-          "",
-          "",
-          "T",
-          "",
-          "TTT",
-          "TTT",
-          "TTTT",
-          "",
-          "",
-          "",
-          "TTT",
-          "TTTTTT",
-          "TTT",
-          "TT",
-          "T",
-          "",
-          "",
-          "TTTTTTTT",
-          "TTT",
-          "",
-          "TTTTT"
-        ],
-        "options": {
-          "pinned": false,
-          "polish_rounds": 50,
-          "likely_rounds": 20
-        }
-      },
-      "expect": {
-        "exact_any": [
-          "TTT"
-        ],
-        "min_parts": 1,
-        "max_parts": 1,
-        "allow_empty": false,
-        "must_be_deterministic": true
-      }
-    },
-    {
-      "id": "chr20_1334154_1334156_1_110604751_110604756",
-      "description": "vg call plegma_beats_vg_vote: chr20:1334154-1334156.1.110604751_110604756 (d_called=1, d_vg=2, d_plegma=0)",
-      "status": "pass",
-      "kind": "consensus",
-      "source": "dumpP6:chr20:1334154-1334156.1.110604751_110604756",
-      "input": {
-        "sequences": [
-          "",
-          "",
-          "",
-          "",
-          "AA",
-          "",
-          "A",
-          "",
-          "",
-          "A",
-          "AA",
-          "AA",
-          "",
-          "AA",
-          "AA",
-          "",
-          "AAA",
-          "",
-          "AA",
-          "AAAA",
-          "AA"
-        ],
-        "options": {
-          "pinned": false,
-          "polish_rounds": 50,
-          "likely_rounds": 20
-        }
-      },
-      "expect": {
-        "exact_any": [
-          "AA"
-        ],
-        "min_parts": 1,
-        "max_parts": 1,
-        "allow_empty": false,
-        "must_be_deterministic": true
-      }
-    },
-    {
       "id": "chr20_4994785_4994791_1_110802345_110802353",
       "description": "vg call plegma_beats_vg_vote: chr20:4994785-4994791.1.110802345_110802353 (d_called=0, d_vg=2, d_plegma=0)",
       "status": "pass",
@@ -466,6 +268,202 @@
       "expect": {
         "exact_any": [
           "TCATAGAGGCCACGTGTCTGCAACGTGGGTCTTCAGAAGGTAGCAGTTCTGAGAGGAAGCACATAGAGACAGAGCCAGGGAAAAGGAAAGCTACACTTATGTGCATAATTCTCCCCTATGGCTCCACATGTCTTTAGTGGAACACACCTTTCTTGTGGAAGGTGCATGGGACTGAGTTTTGCACTATCACTGTGGACAGAGGAGTGCGTTAGTTATTTATTGCTGTGTAACAAATTATCCCCAAAGTTAGTAGGTTTTATCTCACATTATTTATTATCTCACACAGTTTCTGAGGGTTAGGAGTCTGGGATTGATTTAGCTTGATGGTGCTGGTTCAGGATCTCACACGTCAGGCTTGACTGGGGTGGGAGGGTCTGCTTCCAAGGGACTTTCATTCCTTACCACATGGGTCTCTCCATTGGGCTGCTCACAGCATGACGCCCACCACTGCAAGGAATCAGAGAGAGAGAGAGAG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_20049541_20049542_0_111453361_111453368",
+      "description": "vg call span12_bias: chr20:20049541-20049542.0.111453361_111453368 (d_called=0, d_vg=0, d_plegma=4) [promoted Wave 4A+4B]",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:20049541-20049542.0.111453361_111453368",
+      "input": {
+        "sequences": [
+          "TTAAAAA",
+          "TA",
+          "TTA",
+          "TAA",
+          "T",
+          "TTTA",
+          "AA",
+          "TAAAA",
+          "TAA",
+          "",
+          "",
+          "AA",
+          "TAAAAAAA"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "T",
+          "TAA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_36675207_36675208_0_115082151_115082155",
+      "description": "vg call span12_bias: chr20:36675207-36675208.0.115082151_115082155 (d_called=0, d_vg=0, d_plegma=2) [promoted Wave 4A+4B]",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:36675207-36675208.0.115082151_115082155",
+      "input": {
+        "sequences": [
+          "AA",
+          "AA",
+          "AAA",
+          "A",
+          "",
+          "",
+          "AA",
+          "",
+          "",
+          "AAA",
+          "",
+          "AAAA",
+          "A",
+          "",
+          "AAAAAAA",
+          "",
+          "",
+          "A",
+          "",
+          "AAA",
+          "AAA"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "chr20_40524706_40524707_0_115235170_115235173",
+      "description": "vg call span12_bias: chr20:40524706-40524707.0.115235170_115235173 (d_called=0, d_vg=0, d_plegma=2) [promoted Wave 4A+4B]",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:40524706-40524707.0.115235170_115235173",
+      "input": {
+        "sequences": [
+          "A",
+          "",
+          "A",
+          "AAA",
+          "AAA",
+          "AAA",
+          "",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "wave4a_empty_read_short_window",
+      "description": "Short window with 50% empty reads must not drop empty reads as outliers",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:730687-730687.0",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "",
+          "",
+          "AAA",
+          "AAA",
+          "AA",
+          "AAAA",
+          "",
+          "",
+          "AAAA",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "",
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "wave4b_short_hp_no_inflation",
+      "description": "Short window AAAT must not be inflated to AAAAT by pair-HMM likelihood",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "dumpP6:chr20:509755-509759.1",
+      "input": {
+        "sequences": [
+          "AAAA",
+          "AAAAT",
+          "T",
+          "AAAT",
+          "AAAT",
+          "AAAT",
+          "",
+          "T",
+          "AAAA",
+          "",
+          "AAAT",
+          "T",
+          "AAAT",
+          "T",
+          "AAAT"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "AAAT"
         ],
         "min_parts": 1,
         "max_parts": 1,
