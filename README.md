@@ -175,8 +175,10 @@ std::vector<plegma::Read> reads = {
 plegma::Options opts = plegma::Options().pinned(false).threads(4);
 std::vector<std::string> parts = plegma::consensus(reads, nullptr, opts);
 
-// Optional empirical run-length polishing (e.g., tests/data/regions/hifi_homopolymer_model.csv.gz):
-plegma::Model model = plegma::Model::load("tests/data/regions/hifi_homopolymer_model.csv.gz");
+// Optional empirical run-length polishing (decompress a bundled model from models/ first; see models/README.md):
+// e.g., gzip -dc models/pacbio-revio-hifi-2026.csv.gz > pacbio-revio-hifi-2026.csv
+//       gzip -dc models/ont-r10.4.1-sup5.0.0.csv.gz > ont-r10.4.1-sup5.0.0.csv
+plegma::Model model = plegma::Model::load("pacbio-revio-hifi-2026.csv");
 std::vector<plegma::Read> stranded = {{
     "ACGTACGT", plegma::Anchor::Both, plegma::Strand::Forward,
 }};
@@ -268,8 +270,8 @@ With CMake, `plegma::static` in place of `plegma::plegma`.
 import plegma
 
 parts = plegma.consensus(["ACGTACGT", "ACGTAC"], anchors=["both", "left"], pinned=False)
-# Optional model (e.g., tests/data/regions/hifi_homopolymer_model.csv.gz) + Scratch reuse:
-model = plegma.Model.load("tests/data/regions/hifi_homopolymer_model.csv.gz")
+# Optional model (decompress from models/ first, e.g. pacbio-revio-hifi-2026.csv.gz or ont-r10.4.1-sup5.0.0.csv.gz):
+model = plegma.Model.load("pacbio-revio-hifi-2026.csv")
 with plegma.Scratch() as scratch:
     two = plegma.clustered_consensus(reads, model=model, max_clusters=2, min_freq=0.25, pinned=False, scratch=scratch)
     rows = plegma.msa(reads, pinned=False, scratch=scratch)

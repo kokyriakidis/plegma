@@ -101,6 +101,35 @@ class TestSmoothHpModel(unittest.TestCase):
                 self.assertTrue(hp, f"libplegma failed to load smoothed CSV: {eb.value.decode()}")
                 lib.plegma_model_free(hp)
 
+    def test_bundled_models_load_cleanly(self):
+        bundled = [
+            "models/pacbio-revio-hifi-2026.csv.gz",
+            "models/ont-r10.4.1-sup5.0.0.csv.gz",
+        ]
+        so_path = os.path.join(REPO_ROOT, "build", "libplegma.so")
+        lib = None
+        if os.path.exists(so_path):
+            lib = ctypes.CDLL(so_path)
+            lib.plegma_model_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+            lib.plegma_model_load.restype = ctypes.c_void_p
+            lib.plegma_model_free.argtypes = [ctypes.c_void_p]
+        for rel in bundled:
+            path = os.path.join(REPO_ROOT, rel)
+            self.assertTrue(os.path.exists(path), f"Missing bundled model: {rel}")
+            with gzip.open(path, "rt") as f:
+                self.assertEqual(f.readline().strip(), shm.HEADER, f"Bad header in {rel}")
+                first = f.readline().rstrip("\n").split(",")
+                self.assertEqual(int(first[4]), 2, f"Expected n starting at 2 in {rel}")
+            if lib is not None:
+                with tempfile.TemporaryDirectory() as td:
+                    plain = os.path.join(td, "model.csv")
+                    with gzip.open(path, "rb") as src_f, open(plain, "wb") as dst_f:
+                        dst_f.write(src_f.read())
+                    eb = ctypes.create_string_buffer(512)
+                    hp = lib.plegma_model_load(plain.encode(), eb, 512)
+                    self.assertTrue(hp, f"libplegma failed to load {rel}: {eb.value.decode()}")
+                    lib.plegma_model_free(hp)
+
 
 if __name__ == "__main__":
     unittest.main()
