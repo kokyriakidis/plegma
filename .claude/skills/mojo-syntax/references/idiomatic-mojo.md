@@ -2,9 +2,9 @@
 
 The main `mojo-syntax` skill makes code compile; these rules make it pass
 review. Before submitting or reviewing Mojo, scan the diff for every WRONG
-pattern below. The first five sections are the ones reviewers flag most
+pattern below. The first six sections are the ones reviewers flag most
 often in agent-written code. These rules add to the
-[Mojo style guide](https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/stdlib-code-style.md);
+[Mojo style guide](https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/code-style.md);
 apply both.
 
 ## 1. Use existing helpers; never open-code them
@@ -41,7 +41,53 @@ comptime align = align_of[SIMD[dtype, 8]]()
 var v = ptr.unsafe_load[width=8, alignment=align](off)
 ```
 
-## 2. Don't cast values that already have the right type
+## 2. Pointer and tensor arguments: origin `_`, `Imm` unless written
+
+An argument's origin is `_` unless something forces a concrete one. `_` infers
+the caller's origin, so lifetimes and exclusivity stay checked. Flag
+`MutUnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`, `MutAnyOrigin`,
+`ImmAnyOrigin`, and their `UnsafeAnyOrigin` spellings on a function argument,
+and any `.as_unsafe_any_origin()` added at a call site to satisfy one; fix the
+signature instead. Inputs that are never written are `Imm`, so the signature
+shows which arguments are outputs. Flag a `MutPointer` or `MutTileTensor`
+argument that the function only reads.
+
+```mojo
+# WRONG                                              # CORRECT
+src: MutPointer[Float32, MutUnsafeUntrackedOrigin]   src: ImmPointer[Float32, _]
+dst: MutPointer[Float32, MutUnsafeUntrackedOrigin]   dst: MutPointer[Float32, _]
+src: Pointer[Float32, ImmAnyOrigin]                  src: ImmPointer[Float32, _]
+dst: Pointer[Float32, MutAnyOrigin]                  dst: MutPointer[Float32, _]
+x: TileTensor[dtype, L, ImmAnyOrigin]                x: ImmTileTensor[dtype, L, _]
+f(p.as_unsafe_any_origin())                          f(p)
+```
+
+The main exception is a GPU kernel entry point: `enqueue_function` rejects a
+kernel whose origins are `_`, so an entry point takes `MutUnsafeUntrackedOrigin`
+for outputs and `ImmUnsafeUntrackedOrigin` for inputs. Helpers the kernel calls
+still take `_`. The Origin system table in the `mojo-syntax` skill lists the
+other exceptions.
+
+A caller holding mutable data doesn't make the parameter mutable. A
+mutable pointer or tensor converts implicitly to an immutable parameter
+with a generic origin (`ImmPointer[T, _]`, `ImmTileTensor[dtype, L, _]`).
+For a `TileTensor` parameter with a concrete origin such as
+`ImmUnsafeUntrackedOrigin`, the caller passes `.as_imm()`. Never widen a
+read-only parameter to `Mut` to match a caller.
+
+With tracked origins, overlapping mutable accesses are rejected. `_`
+preserves an untracked caller's origin; it does not add aliasing checks.
+Ordinary in-place helpers take the buffer once, as a `MutPointer`, rather
+than erasing its origin to bypass the check. Unsafe APIs whose contracts
+explicitly permit overlap, such as `unsafe_memmove`, are an exception;
+callers must uphold their safety requirements.
+
+Loads from immutable data are invariant by default; don't pass
+`invariant=True` or other no-op arguments. Write `ImmPointer`,
+`MutPointer`, `ImmTileTensor`, and `MutTileTensor` rather than spelling out
+`mut=True` or `mut=False`.
+
+## 3. Don't cast values that already have the right type
 
 `thread_idx`, `block_idx`, `block_dim`, `grid_dim` fields return `Int`.
 Don't wrap them in `Int(...)`, and don't copy that pattern from older
@@ -57,7 +103,7 @@ var tile_m = UInt32(block_idx.y)  ...  Int(tile_m)   var tile_m = block_idx.y
 Cast only at the boundary where the other type is actually required
 (for example, comparing against a `UInt32` offset).
 
-## 3. Let parameters be inferred
+## 4. Let parameters be inferred
 
 Omit parameter lists that the arguments already determine. Don't add a
 `rank`/`dtype`/`layout` parameter that the argument type carries.
@@ -83,7 +129,7 @@ Check the parameter's default before dropping it — removing an explicit
 A default is not a constraint: with `b_type: DType = a_type`, a check
 comparing the two never fires for callers that omit `b_type`.
 
-## 4. Build coordinates from tuples, not `IndexList`/`Index`
+## 5. Build coordinates from tuples, not `IndexList`/`Index`
 
 Tuples convert implicitly to coordinate types. A single-element tuple is
 `(x,)`. Don't create an `IndexList` or `Index` only to pass it on.
@@ -103,7 +149,7 @@ If a mixed-type tuple fails to unify (e.g. `Tuple[Int, UInt32]`), cast the
 odd element; don't fall back to `IndexList`. For fully static shapes and
 sizes, prefer the `coord` comptime helper.
 
-## 5. `comptime` for compile-time-known work
+## 6. `comptime` for compile-time-known work
 
 ```mojo
 # WRONG                                   # CORRECT
@@ -129,7 +175,7 @@ var c = TileTensor(ptr, row_major((M, N)))
 var c = TileTensor(ptr, row_major((M, Idx[N])))
 ```
 
-## 6. Don't `rebind` unless the types already match
+## 7. Don't `rebind` unless the types already match
 
 `rebind` is a compile-time promise that two types are identical after
 elaboration, not a cast. Try deleting every `rebind` you add or touch; keep
@@ -172,42 +218,8 @@ rebind[TileTensor[dtype, LayoutB, origin]](tile_a)
 
 The same applies to origins: never cast to an any-origin
 (`.as_unsafe_any_origin()`, `unsafe_origin_cast[MutAnyOrigin]`) to make
-types line up (see §7), and use `TileTensor.as_imm()` rather than
+types line up (see §2), and use `TileTensor.as_imm()` rather than
 overriding `mut=False`.
-
-## 7. Leave origins unbound; mark read-only data immutable
-
-An argument's origin is `_` unless something forces a concrete one. `_`
-infers the caller's origin, so lifetimes and exclusivity stay checked.
-Never write `MutAnyOrigin`, `ImmutAnyOrigin`, or their `UnsafeAnyOrigin`
-spellings in new code, and never add `.as_unsafe_any_origin()` at a call
-site to satisfy one; fix the signature instead. Inputs that are never
-written take immutable origins so the signature shows which arguments are
-outputs.
-
-```mojo
-# WRONG                                        # CORRECT
-src: Pointer[Float32, ImmAnyOrigin]            src: ImmPointer[Float32, _]
-dst: Pointer[Float32, MutAnyOrigin]            dst: MutPointer[Float32, _]
-x: TileTensor[dtype, L, ImmAnyOrigin].         x: ImmTileTensor[dtype, L, _]
-f(p.as_unsafe_any_origin())                    f(p)
-```
-
-GPU kernel entry points are the exception: `enqueue_function` can't
-infer `_`, so they take `MutUntrackedOrigin` / `ImmUntrackedOrigin`.
-Helpers the kernel calls still take `_`.
-
-A caller holding mutable data doesn't make the parameter mutable. A
-mutable value converts implicitly to an immutable parameter with a
-generic origin (`ImmTileTensor[dtype, L, _]`); with a concrete origin
-such as `ImmUntrackedOrigin`, the caller passes `.as_imm()`. Never widen a
-read-only parameter to `mut=True` to match a caller.
-
-Loads from immutable data are invariant by default; don't pass
-`invariant=True` or other no-op arguments. Prefer the named type prefixes
-to describe the mutability of the underlying data such as `ImmPointer`,
-`MutPointer`, `ImmTileTensor`, and `MutTileTensor` over the `mut=True`
-or `mut=False` prefix.
 
 ## 8. TileTensor over raw pointers
 
@@ -257,7 +269,7 @@ Remaining `raw_load`/`raw_store` uses need a tracking issue.
 - Derive lists from existing ones (`float_dtypes.join(integer_dtypes)`).
 - Lift repeated blocks into a helper or `comptime` alias.
 - Return a `Tuple` from a helper rather than making callers do `+1, +2`
-  offset arithmetic; pack scalar kernel args into one `InlineArray` and
+  offset arithmetic; pack scalar kernel args into one `Array` and
   buffer instead of several buffers or fake `Pointer`s.
 - Prefer t-strings over string concatenation. For example:
 
@@ -346,8 +358,8 @@ match x:
     case {x=0, y=0}:             # subject-typed fields by name
     case == {1, offset=2}:       # compare against an initializer-list value
     case (0, var x) | (var x, 1):# or-pattern: same names bound on every
-    case .Some(0):               #   alternative (payload-less cases bind none)
-    case .Some(ref v):           # ref into a mutable payload writes back
+    case .some(0):               #   alternative (payload-less cases bind none)
+    case .some(ref v):           # ref into a mutable payload writes back
     case var y:                  # owned, mutable: an unguarded binding moves
                                  #   an rvalue subject, else copies; bare name
                                  #   is imm
@@ -365,14 +377,14 @@ where the grammar requires it. Compiler-verified matrix:
 | `case 1:` / `case "a":` / `case True:` | yes | `== 1:` **warns "redundant"** |
 | `case -1:` / `case -0.5:` (negative literal) | yes | `== -1:` **warns "redundant"** |
 | `case {1, 2}:` (initializer list)      | no — error      | name the subject fields, such as `case {x=1, y=2}:` |
-| `case .Some(0):` / `case DType.int32:` / `case _Ops.BARRIER.value:` | yes | enum tags and any dotted path compare; no `==` |
+| `case .some(0):` / `case DType.int32:` / `case _Ops.BARRIER.value:` | yes | enum tags and any dotted path compare; no `==` |
 | `case LOAD_DRAM:` (bare name)          | **binds**       | even a comptime alias — silently shadows, later arms warn unreachable; write `case == LOAD_DRAM:` |
 | `case e + 1:` / `case a[i]:` / calls  | no — error      | write `case == (e + 1):` |
 | `case == None:`                       | —               | `None` isn't a plain literal; `==` required |
 
 The rule: **a dotted path or enum case compares; a bare name binds; everything
-else needs `==`.** It recurses into payloads (`.Some(expected)` binds;
-`.Some(== expected)` compares).
+else needs `==`.** It recurses into payloads (`.some(expected)` binds;
+`.some(== expected)` compares).
 
 ```mojo
 # WRONG: binds x to a new name W; doesn't compare
@@ -418,7 +430,7 @@ of the struct's `__eq__`, plus exhaustive-match diagnostics. Contract members:
 
 |Member|Contract|
 |---|---|
-|`_enum_case_names`|`ParameterList.of[...].values`: constant names in case-index order.|
+|`_enum_case_names`|`ParameterList.Of[...].values`: constant names in case-index order.|
 |`_enum_case_types`|`TypeList` values in the same order: a `Tuple` of each case's payload types, `Tuple[]` for payload-less cases.|
 |`_get_enum_discriminant(self) -> Int`|Map the backing value to its case index.|
 |`_unsafe_get_enum_payload[id: Int](ref self)`|Return `ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[id]`; payload-less enums `comptime assert False`.|
@@ -433,6 +445,8 @@ Recent conversions of the same shape: `UMMAKind`, `MaskName` (see the
 kernel PRs applying this rule).
 
 ```mojo
+from std.builtin._enum import EnumLike
+
 # WRONG — Kind is a struct with FIRST/SECOND constants but no EnumLike
 if kind == Kind.FIRST:
     return 10
@@ -448,10 +462,10 @@ struct Kind(EnumLike, TrivialRegisterPassable):
     comptime FIRST = Self(0)
     comptime SECOND = Self(1)
     comptime _enum_is_exhaustive = False
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "FIRST".value, "SECOND".value
     ].values
-    comptime _enum_case_types = TypeList.splat[2, Tuple[]].values
+    comptime _enum_case_types = TypeList.Splat[2, Tuple[]].values
 
     def _get_enum_discriminant(self) -> Int:
         return Int(self.value)
@@ -499,8 +513,8 @@ The coverage model (what counts as "covered"):
 |----------------------------------------------|-------------------|
 | `case _` or bare binding                     | irrefutable — closes the whole space |
 | `case X if cond:` (any guard)                | never counts toward coverage |
-| `case .Some(0):`                             | doesn't cover `Some` (payload refined) |
-| `case .Some(_):`                             | covers `Some` |
+| `case .some(0):`                             | doesn't cover `some` (payload refined) |
+| `case .some(_):`                             | covers `some` |
 | `case (True, True):` on `Bool × Bool`        | covers the one combination; `(False, False)` next to it still leaves two cells open — coverage is per-combination, not per-field |
 | open enum (`_enum_is_exhaustive = False`)     | known cases never close the set; `case _` stays reachable |
 | `Int`/`String` literals                      | duplicates warn, but no exhaustivity requirement |
@@ -523,18 +537,18 @@ code. Pick by shape, in order:
   a branch when computing it is expensive or raises.
 - **The empty case leaves the scope** (`return`, `raise`, `continue`,
   `break`, `abort()`) and the rest of the block uses the payload →
-  `guard case .Some(x) = opt else: <exit>`. The binding stays in scope
+  `guard case .some(x) = opt else: <exit>`. The binding stays in scope
   after the statement, so the normal path stays at the outer indentation.
-  Prefer it over a `match` whose `.None` arm only exits, over
+  Prefer it over a `match` whose `.none` arm only exits, over
   `if case ... else: <exit>`, and over `if not opt: <exit>` followed by
   `.value()`.
 - **Branch on presence** (use the payload only when it exists, then carry on
-  either way) → `if case .Some(x) = opt:`. The pattern is the guard AND the
+  either way) → `if case .some(x) = opt:`. The pattern is the guard AND the
   binding.
 - **Dispatch on the payload's shape** (multiple cases, or both sides do work
-  and continue) → `match opt: case .Some(x): ... case .None: ...`.
+  and continue) → `match opt: case .some(x): ... case .none: ...`.
 - **Presence guaranteed by construction** (absence is a caller bug) →
-  `guard case .Some(x) = opt else: abort("<why it can't be empty>")`, so
+  `guard case .some(x) = opt else: abort("<why it can't be empty>")`, so
   the invariant is named where it's relied on.
 
 ```mojo
@@ -561,27 +575,27 @@ if not stored or Int(stored.value()) != Int(record):
     raise Error("missing")
 
 # CORRECT: the pattern IS the guard; the payload binds inline
-if case .Some(w) = sink_weight:
+if case .some(w) = sink_weight:
     sink_logit = w
 
 match get_global_or_null(key):         # absent OR mismatched still raises
-    case .Some(s) if Int(s) == Int(record):
+    case .some(s) if Int(s) == Int(record):
         use(s)
     case _:
         raise Error("missing")
 
-while case .Some(item) = get_next():   # consume while it yields
+while case .some(item) = get_next():   # consume while it yields
     process(item)
 ```
 
 For the early-exit shape, `guard case` keeps the normal path flat:
 
 ```mojo
-# WRONG: the rest of the function nests under .Some
+# WRONG: the rest of the function nests under .some
 match _memmem(haystack, needle):
-    case .Some(loc):
+    case .some(loc):
         return Int(loc) - Int(self.unsafe_ptr())
-    case .None:
+    case .none:
         return -1
 
 # WRONG: check, then unwrap
@@ -591,7 +605,7 @@ if not ptr:
 return _DLCallable(ptr.unsafe_value())
 
 # CORRECT
-guard case .Some(loc) = _memmem(haystack, needle) else:
+guard case .some(loc) = _memmem(haystack, needle) else:
     return -1
 return Int(loc) - Int(self.unsafe_ptr())
 ```
@@ -601,23 +615,23 @@ Destructure a tuple payload in the pattern, not in the body:
 ```mojo
 # WRONG: bind the tuple, then unpack it
 var pair_opt = lookup(key) # Optional[Tuple[Int, List[Int]]]
-if case .Some(pair) = pair_opt:
+if case .some(pair) = pair_opt:
     var index: Int
     index, ref nums = pair
     use(index, nums)
 
 # CORRECT
-if case .Some((index, nums)) = lookup(key):
+if case .some((index, nums)) = lookup(key):
     use(index, nums)
 ```
 
 `if case` composes with the else-arm discipline: an unwrap in one branch of
 a larger conditional chain stays readable as
-`if case .Some(x) = opt: ... elif <other cond>: ...`. Prefer it even when
-the guard is `comptime` (`comptime if case .Some(fn) = wrapper:`).
+`if case .some(x) = opt: ... elif <other cond>: ...`. Prefer it even when
+the guard is `comptime` (`comptime if case .some(fn) = wrapper:`).
 
 All of these compose with `comptime` — parameters bind as parameters, and
-`comptime guard case .Some(v) = param else:` keeps `v` bound for the rest
+`comptime guard case .some(v) = param else:` keeps `v` bound for the rest
 of the block:
 
 ```mojo
@@ -648,11 +662,11 @@ match point:
   snapshots the subject once.
 - `elif` chains over unrelated expressions stay `if`/`elif`. Parameter
   subjects take `comptime match`.
-- A `match` on an `Optional` whose `.None` arm only exits,
+- A `match` on an `Optional` whose `.none` arm only exits,
   `if case ... else: <exit>`, and `if not opt: <exit>` followed by
   `.value()` all become `guard case`.
-- A `.Some(t)` binding whose tuple is unpacked in the body becomes
-  `.Some((a, b))`.
+- A `.some(t)` binding whose tuple is unpacked in the body becomes
+  `.some((a, b))`.
 - A bare name in a pattern binds; if a comparison was meant, use `== name`
   (enum cases excepted: `case Color.red:` / `case .red:`).
 - Guarded cases don't count toward exhaustiveness; missing *coverage* warns
@@ -747,3 +761,48 @@ gpu_constraints = ["//:has_gpu"],
   (`# (TileTensor-based)`).
 - Don't commit agent status or design notes next to source.
 - Changelog entries describe the end state, not intermediate steps.
+
+## 16. Heap buffers: `List`, not `alloc`
+
+A buffer that one function owns is a `List`: it frees itself, checks
+indices on the CPU, and its views keep it alive. Flag every new
+`unsafe_alloc` / `unsafe_free`. Flag `alloc` + `dealloc` unless absolutely
+necessary for performance and it's required to use uninitialized memory.
+Notably, in test code or benchmark setup/verification code, a `List` is almost
+always the better choice.
+A small fixed size is an `Array`; the host side of a device copy may be a
+`HostBuffer`.
+
+```mojo
+# WRONG
+var x = unsafe_alloc[Float32](n) # or "alloc(Layout)"
+for i in range(n):
+    x.unsafe_offset(i)[] = 0
+f(x, n)
+x.unsafe_free()
+# CORRECT
+var x = List(length=n, fill=Float32(0))
+f(x)  # takes a Span; pass x.unsafe_ptr() where an API needs a pointer
+```
+
+- Don't zero a `List` by hand after `fill=`, and don't use
+  `unsafe_uninit_length`.
+- A list whose last use is an async copy or launch, or whose address
+  escapes untracked (`Int(ptr)`, an untracked-origin field or cast), needs
+  `_ = list^` after the sync, with a comment that gives the reason.
+- On an `alloc` path, prefer `into_managed()` over `unsafe_leak()` plus a
+  rebuilt `Allocation`, and give each `unsafe_` call a `# SAFETY:` comment.
+
+## 17. Keep `std.experimental` out of production code
+
+Any `std.experimental` API can change or be removed in any release, without a
+deprecation cycle. Flag every import from `std.experimental` in code that ships
+or that other code relies on: kernels, libraries, examples, and application
+code. These imports belong only in experiments and prototypes, and in the tests
+and benchmarks of `std.experimental`'s own APIs. If production code needs one of
+these APIs, write it without the API, or wait until the API leaves
+`std.experimental`.
+
+The standard library itself may use `std.experimental` in its implementation.
+There, flag only a public API that exposes it: a public signature, field, trait
+conformance, or re-export that uses anything from `std.experimental`.

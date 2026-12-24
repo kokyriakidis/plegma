@@ -16,7 +16,7 @@ maps the code; `docs/research/` holds the rival tools' studies.
 
 `deps/karan` (exact pairwise alignment) and `deps/sporos` (FASTA/FASTQ reading) are git submodules of the user's
 own libraries; every build puts both on the include path. Change them where plegma needs it: commit and push in
-the library first (its own tests passing), then move the submodule here. All three pin the same Mojo nightly.
+the library first (its own tests passing), then move the submodule here. All three pin the same Mojo version.
 
 ## Mojo skills
 
@@ -28,6 +28,7 @@ habits:
 
 - `mojo-syntax` before writing, editing or reviewing any Mojo, with `references/idiomatic-mojo.md`.
 - `mojo-gpu-fundamentals` before touching GPU code; `mojo-python-interop` before Mojo-Python interop.
+- `auto-optimize-code` before performance optimization iterations.
 - Include the skills rule in every subagent prompt.
 
 `pixi run sync-skills` refreshes them from upstream; `.claude/skills/UPSTREAM` records the commit.
@@ -36,11 +37,20 @@ habits:
 
 - The public API is what `plegma/__init__.mojo` exports; keep its docstring and the README in step when adding or
   renaming anything public.
-- Build and test on a Linux build host: `rsync -az --delete --exclude .pixi --exclude build --exclude .git ~/plegma/
-  <build-host>:plegma/` (this carries the submodules' files), then `~/.pixi/bin/pixi run test` there.
-  Format there with `pixi run format` (120 columns) and rsync the `.mojo` files back.
-- Toolchain: one Mojo nightly, pinned exactly in `pixi.toml` with its `max` (1.3.0.dev2026112705, the same as sporos
-  and karan). Move it on purpose: change the pin, `pixi lock`, build and test on the Linux build host.
+- Primary development host: Apple M5 Pro (`macbook-pro-personal.tail2f508.ts.net`, 18 cores, `osx-arm64`, Pixi at
+  `~/.pixi/bin/pixi`). Format with `pixi run format` (120 columns). Static Linux builds (`capi/build_static.sh`)
+  remain supported on Linux hosts.
+- Toolchain: Mojo `1.3.0` / MAX `26.8.0` (stable, pinned in `pixi.toml`, matching `deps/sporos` and `deps/karan`).
+  Move it on purpose: change the pin, `pixi lock`, rebuild and run the full test suite.
+- Verification & evaluation workflow (modeled on `panStar`):
+  - `pixi run test` — all Mojo unit/verify/cover suites + 5,869 HG002 regions scored with Aardvark.
+  - `pixi run test-capi` — C/C++ shared-library ABI & behavior tests.
+  - `pixi run test-python` — Python bindings and surface contract tests.
+  - `pixi run test-harness` — stdlib-only Python tests for `scripts/eval_swarm/`, `scripts/cases/`, `scripts/harness/`,
+    CLI refusals, and README/API contracts.
+  - `python3 -I scripts/harness/plgh.py` — unified portable harness (`quick`, `vg-call`, `regions`, `vntr`, `gate`,
+    `explain`, `bench`) using staged datasets in `~/plegma-data/`.
+  - `python3 -I scripts/cases/run_cases.py --strict-xpass` — per-category regression registry (`tests/cases/`).
 - `plegma/alphabet.mojo` started as a copy of sporos's; the two may drift.
-- Benchmark with min-of-N timings; other jobs share the machine.
+- Benchmark with min-of-N and median timings; keep 1t vs 18t bit-exact determinism.
 - Finished work merges straight into `main` and is pushed; no pull requests.

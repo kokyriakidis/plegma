@@ -30,12 +30,12 @@ Mojo GPU programming has **no CUDA syntax**. No `__global__`, `__device__`,
 | `cudaMemcpy(dst, src, ...)`             | `ctx.enqueue_copy(dst_buf, src_buf)` or `ctx.enqueue_copy(dst_buf=..., src_buf=...)` |
 | `cudaDeviceSynchronize()`               | `ctx.synchronize()`                                                                  |
 | `__syncthreads()`                       | `barrier()` from `max.gpu` or `max.gpu.sync`                                         |
-| `__shared__ float s[N]`                 | `stack_allocation[dtype, address_space=AddressSpace.SHARED](layout)`                 |
+| `__shared__ float s[N]`                 | `stack_allocation[dtype, address_space=AddressSpace.shared](layout)`                 |
 | `threadIdx.x`                           | `thread_idx.x`                                                                       |
 | `blockIdx.x * blockDim.x + threadIdx.x` | `global_idx.x` (convenience, returns `Int`)                                          |
 | `__shfl_down_sync(mask, val, d)`        | `warp.shuffle_down(val, d)` / `warp.sum` / `warp.max` / `warp.min` / `warp.reduce`   |
 | `atomicAdd(&ptr, val)`                  | `Atomic.fetch_add(ptr, val)`                                                         |
-| Raw `float*` kernel args                | `MutTileTensor[dtype, LT, MutUntrackedOrigin]` (`Imm` variants for inputs)           |
+| Raw `float*` kernel args                | `MutTileTensor[dtype, LT, MutUnsafeUntrackedOrigin]` (`Imm` variants for inputs)     |
 | `cudaFree(ptr)`                         | Automatic — buffers freed when out of scope                                          |
 
 ## Imports
@@ -71,20 +71,28 @@ The assert unlocks N-D indexing:
 def my_kernel[
     dtype: DType, LT: TensorLayout,
 ](
-    input: ImmTileTensor[dtype, LT, ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, LT, MutUntrackedOrigin],
-    size: Int,                                    # scalar args are fine
+    input: ImmTileTensor[dtype, LT, ImmUnsafeUntrackedOrigin],
+    output: MutTileTensor[dtype, LT, MutUnsafeUntrackedOrigin],
+    size: Int32,                                  # fixed-width, never Int
 ):
     comptime assert input.flat_rank == 1, "expected 1D tensor"
     var tid = global_idx.x
-    if tid < size:
+    if tid < Int(size):
         output[tid] = input[tid] * 2
 ```
 
 - Kernel functions cannot raise.
-- `global_idx.x` returns `Int` — compare directly with `size`.
+- Scalar kernel arguments must be fixed-width: `Int32`, `Int64`, `UInt32`,
+  `Float32`, or `UInt8` for a flag. `Int`, `UInt` and `Bool` aren't
+  `DevicePassable`. Passing one fails with `constraint failed: Int and UInt
+  do not conform to DevicePassable` at the end of a long instantiation trace,
+  or, for `Bool`, `an element of 'encoded_args' with type 'Bool' does not
+  conform to trait 'DevicePassable'`. `Int` is fine inside the kernel body.
+- `global_idx.x` returns `Int`, so compare it with `Int(size)`.
 - For simple cases with a single fixed layout, `type_of(layout)` also works:
-  `MutTileTensor[dtype, type_of(layout), MutUntrackedOrigin]`.
+  `MutTileTensor[dtype, type_of(layout), MutUnsafeUntrackedOrigin]`.
+- Follow the [pointer and tensor argument rules](../mojo-syntax/references/idiomatic-mojo.md)
+  for kernel entry points and device helpers.
 
 ## TileTensor — the primary GPU data abstraction
 
@@ -99,10 +107,13 @@ comptime layout_2d = row_major[64, 64]()                   # 2D (rows, cols)
 comptime layout_3d = row_major[10, 5, 3]()                 # 3D (e.g. H, W, C)
 ```
 
-For runtime-known dimensions, use `Idx()`:
+For runtime-known dimensions, pass the `Int` values directly. `Idx[N]` marks a
+compile-time dimension and is already a value, so there is no `Idx(n)` or
+`Idx[N]()`:
 
 ```mojo
-var layout = row_major(Idx(M), Idx(N))                     # runtime dims
+var layout = row_major(M, N)                               # runtime dims
+var mixed = row_major(M, Idx[64])                          # static cols
 ```
 
 ### Creating tensors from buffers
@@ -232,7 +243,7 @@ ctx.synchronize()
 ctx.enqueue_function[my_kernel](
     input_tensor,
     output_tensor,
-    size,                    # scalar args passed directly
+    Int32(size),             # scalar args: fixed-width types only
     grid_dim=num_blocks,     # 1D: scalar
     block_dim=block_size,    # 1D: scalar
 )
@@ -271,7 +282,7 @@ from layout import stack_allocation   # TileTensor-based shared alloc
 from max.gpu.memory import AddressSpace
 
 var tile_shared = stack_allocation[DType.float32,
-    address_space=AddressSpace.SHARED](row_major[TILE_M, TILE_K]())
+    address_space=AddressSpace.shared](row_major[TILE_M, TILE_K]())
 
 # Chain .fill() to zero-initialize (returns the tensor)
 var regs = stack_allocation[DType.float32](row_major[TM, TN]()).fill(0)
@@ -285,7 +296,7 @@ from std.memory import stack_allocation
 var sums = stack_allocation[
     512,
     Scalar[DType.int32],
-    address_space=AddressSpace.SHARED,
+    address_space=AddressSpace.shared,
 ]()
 ```
 
@@ -421,13 +432,13 @@ comptime BLOCK = 256
 comptime layout = row_major[N]()
 
 def add_kernel(
-    a: ImmTileTensor[dtype, type_of(layout), ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, type_of(layout), ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, type_of(layout), MutUntrackedOrigin],
-    size: Int,
+    a: ImmTileTensor[dtype, type_of(layout), ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, type_of(layout), ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, type_of(layout), MutUnsafeUntrackedOrigin],
+    size: Int32,
 ):
     var tid = global_idx.x
-    if tid < size:
+    if tid < Int(size):
         c[tid] = a[tid] + b[tid]
 
 def main() raises:
@@ -444,7 +455,7 @@ def main() raises:
     var c = TileTensor(c_buf, layout)
 
     ctx.enqueue_function[add_kernel](
-        a.as_imm(), b.as_imm(), c, N,
+        a.as_imm(), b.as_imm(), c, Int32(N),
         grid_dim=ceildiv(N, BLOCK),
         block_dim=BLOCK,
     )
@@ -478,9 +489,9 @@ comptime c_layout = row_major[M, N]()
 def matmul_kernel[
     ALayout: TensorLayout, BLayout: TensorLayout, CLayout: TensorLayout,
 ](
-    A: ImmTileTensor[dtype, ALayout, ImmUntrackedOrigin],
-    B: ImmTileTensor[dtype, BLayout, ImmUntrackedOrigin],
-    C: MutTileTensor[dtype, CLayout, MutUntrackedOrigin],
+    A: ImmTileTensor[dtype, ALayout, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[dtype, BLayout, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[dtype, CLayout, MutUnsafeUntrackedOrigin],
 ):
     comptime assert A.flat_rank == 2 and B.flat_rank == 2 and C.flat_rank == 2
     var tx = thread_idx.x
@@ -489,9 +500,9 @@ def matmul_kernel[
     var col = block_idx.x * TILE + tx
 
     var sa = stack_allocation[dtype,
-        address_space=AddressSpace.SHARED](row_major[TILE, TILE]())
+        address_space=AddressSpace.shared](row_major[TILE, TILE]())
     var sb = stack_allocation[dtype,
-        address_space=AddressSpace.SHARED](row_major[TILE, TILE]())
+        address_space=AddressSpace.shared](row_major[TILE, TILE]())
 
     var acc: C.ElementType = 0.0
     comptime for k_tile in range(0, K, TILE):
@@ -536,8 +547,9 @@ var vec_tensor = tensor.vectorize[1, 4]()  # group elements into SIMD[4]
 
 ## Reduction pattern
 
-Pointer indexing is `ptr[unsafe_offset=i]` — bare `ptr[i]` is deprecated. Use
-`MutPointer`; `UnsafePointer` was removed.
+Pointer indexing is `ptr.unsafe_offset(i)[]` — bare `ptr[i]` is deprecated.
+Use `MutPointer` for outputs and `ImmPointer` for inputs; `UnsafePointer` was
+removed.
 
 ```mojo
 from std.bit import log2_floor
@@ -546,15 +558,15 @@ comptime TPB = 512          # `comptime for` needs a static bound, so the
                             # block size must be comptime, not `block_dim.x`
 
 def block_reduce(
-    output: MutPointer[Int32, MutUntrackedOrigin],
-    input: ImmPointer[Int32, ImmUntrackedOrigin],
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     var sums = stack_allocation[TPB, Scalar[DType.int32],
-        address_space=AddressSpace.SHARED]()
+        address_space=AddressSpace.shared]()
     var tid = thread_idx.x
-    sums[unsafe_offset=tid] = input[
-        unsafe_offset=block_idx.x * block_dim.x + tid
-    ]
+    sums.unsafe_offset(tid)[] = input.unsafe_offset(
+        block_idx.x * block_dim.x + tid
+    )[]
     barrier()
 
     # Tree reduction in shared memory
@@ -562,12 +574,12 @@ def block_reduce(
     comptime for _ in range(log2_floor(TPB)):
         active >>= 1
         if tid < active:
-            sums[unsafe_offset=tid] += sums[unsafe_offset=tid + active]
+            sums.unsafe_offset(tid)[] += sums.unsafe_offset(tid + active)[]
         barrier()
 
     # Final warp reduction + atomic accumulate
     if tid < WARP_SIZE:
-        var v = warp.sum(sums[unsafe_offset=tid][0])
+        var v = warp.sum(sums.unsafe_offset(tid)[][0])
         if tid == 0:
             _ = Atomic.fetch_add(output, v)
 ```

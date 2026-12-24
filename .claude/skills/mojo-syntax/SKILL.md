@@ -28,11 +28,12 @@ slightly in functionality.
 
 Compiling isn't the bar for review. Before submitting or reviewing Mojo, check
 the diff against [idiomatic-mojo.md](references/idiomatic-mojo.md): the style
-rules code reviewers flag most often (open-coded helpers, redundant casts,
-over-specified parameters, `IndexList` instead of tuples, missing `comptime`,
-unneeded `rebind`, `AnyOrigin` or mutable origins on arguments, single-vendor
-gates on generic kernels). Then check it against every section of the
-[Mojo style guide](https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/stdlib-code-style.md).
+rules code reviewers flag most often (open-coded helpers, pointer and tensor
+arguments that aren't `ImmPointer[T, _]` / `MutPointer[T, _]`, redundant
+casts, over-specified parameters, `IndexList` instead of tuples, missing
+`comptime`, unneeded `rebind`, single-vendor gates on generic kernels, `alloc`
+where a `List` will do). Then check it against every section of the
+[Mojo style guide](https://github.com/modular/modular/blob/main/Mojo/docs/contributing/stdlib/code-style.md).
 
 ## Removed syntax — DO NOT generate these
 
@@ -160,6 +161,12 @@ or `[...]` parameter names, but invalid as argument names
 (`def cmp(got: T, imm: T)` → `"error: expected argument name"`). Rename
 (`expected`, `reference`, etc.).
 
+## Pointer and tensor arguments: origin `_`, `Imm` unless written
+
+Follow the [pointer and tensor argument rules](references/idiomatic-mojo.md)
+for signatures and call sites. See [Origin system](#origin-system) for
+cases that require a concrete origin.
+
 ## Lifecycle methods
 
 ```mojo
@@ -211,6 +218,19 @@ def __init__(out self, value: Int):
 The compiler synthesizes copy/move constructors when a struct conforms to
 `Copyable`/`Movable` and all fields support it.
 
+### Struct field defaults
+
+Use a field default when the same parameter-based value belongs in every
+ordinary initializer. A default can refer to struct parameters, but not to
+other fields or initializer arguments. Mojo inserts defaults at the start of
+manually written ordinary `__init__` methods, but not explicit copy or move
+initializers. With `@fieldwise_init`, arguments follow field order. If a
+required field follows a defaulted field, the first defaulted field and all
+subsequent fields are keyword-only; otherwise all are positional-or-keyword.
+
+An unconditional assignment that overwrites a default in the initializer body
+does not retain the redundant materialization: `CheckLifetimes` removes it.
+
 ### Self-qualify struct parameters
 
 Inside a struct body, **always** use `Self.ParamName` — bare parameter names are
@@ -259,10 +279,16 @@ import std.random
 ```
 
 Prelude auto-imports (no import needed): `Int`, `String`, `Bool`, `List`,
-`Dict`, `Optional`, `SIMD`, `Float32`, `Float64`, `UInt8`, `Pointer`, `alloc`,
-`Span`, `Error`, `DType`, `Writable`, `Writer`, `Copyable`, `Movable`,
-`Equatable`, `Hashable`, `rebind`, `print`, `range`, `len`, and more. `Layout`
+`Dict`, `Optional`, `SIMD`, `Float32`, `Float64`, `UInt8`, `Pointer`, `Span`,
+`Error`, `DType`, `Writable`, `Writer`, `Copyable`, `Movable`, `Equatable`,
+`Hashable`, `rebind`, `print`, `range`, `len`, and more. `alloc`, `Layout`
 and `dealloc` are **not** in the prelude — import them from `std.memory`.
+
+Never import from `std.experimental` in production code or in a library others
+depend on: its APIs can change or be removed in any release. Use it only in
+experiments and prototypes. Only the standard library may use it internally,
+and never in a public API ([idiomatic-mojo.md](references/idiomatic-mojo.md)
+§17).
 
 `rebind[TargetType](value)` reinterprets a value as a different type with the
 same in-memory representation. Useful when compile-time type expressions are
@@ -314,14 +340,15 @@ For-in: `for item in col:` (immutable) / `for ref item in col:` (mutable).
 
 ## Memory and pointer types
 
-| Type                          | Use                                                      |
-|-------------------------------|----------------------------------------------------------|
-| `Pointer[T, mut=M, origin=O]` | Safe, non-nullable. Deref with `p[]`.                    |
-| `Optional[Pointer[T, O]]`     | Nullable pointer; `None` is the null niche.              |
-| `Allocation[T]`               | Owning handle returned by `alloc`. Explicitly destroyed. |
-| `Span(list)`                  | Non-owning contiguous view.                              |
-| `OwnedPointer[T]`             | Unique ownership (like Rust `Box`).                      |
-| `ArcPointer[T]`               | Reference-counted shared ownership.                      |
+| Type                                    | Use                                                      |
+|-----------------------------------------|----------------------------------------------------------|
+| `Pointer[T, mut=M, origin=O]`           | Safe, non-nullable. Deref with `p[]`.                    |
+| `MutPointer[T, O]` / `ImmPointer[T, O]` | `Pointer` with `mut` fixed. Write these in signatures.   |
+| `Optional[Pointer[T, O]]`               | Nullable pointer; `None` is the null niche.              |
+| `Allocation[T]`                         | Owning handle returned by `alloc`. Explicitly destroyed. |
+| `Span(list)`                            | Non-owning contiguous view.                              |
+| `OwnedPointer[T]`                       | Unique ownership (like Rust `Box`).                      |
+| `ArcPointer[T]`                         | Reference-counted shared ownership.                      |
 
 `UnsafePointer` and the other legacy pointer aliases were **removed** and are
 hard errors (see the table at the top). Most of the pointer API was renamed
@@ -331,19 +358,59 @@ alongside them; those old spellings still compile but warn:
 |---------------------------|-----------------------------------------|
 | `alloc[T](n)`             | `alloc(Layout[T](length=n))`             |
 | `p.free()`                | `dealloc(allocation^)`                  |
-| `p[i]`                    | `p[unsafe_offset=i]`                    |
+| `p[i]`                    | `p.unsafe_offset(i)[]`                  |
 | `p + i`                   | `p.unsafe_offset(i)`                    |
 | `p += i`                  | `p = p.unsafe_offset(i)`                |
 | `p.load()` / `p.store(v)` | `p.unsafe_load()` / `p.unsafe_store(v)` |
 | `p.init_pointee_move(v)`  | `p.unsafe_write(v)`                     |
 | `p.init_pointee_copy(v)`  | `p.unsafe_write(copy=v)`                |
 
-`alloc(Layout[T](length=n))` returns an `Allocation[T]`, a linear type the
-compiler forces you to dispose of on every path — pass it to `dealloc`, or call
-`unsafe_leak()` to take ownership of the bare pointer:
+### Heap buffers: `List` first
+
+A buffer that one function owns is a `List`, not `alloc` + `dealloc`. Never
+write `unsafe_alloc` / `unsafe_free` in new code; they are being removed.
+
+| Need                                              | Use                                                       |
+|---------------------------------------------------|-----------------------------------------------------------|
+| A buffer one function owns (test, bench, scratch) | `List(length=n, fill=v)` or `List(length=n, fill_with=f)` |
+| A small fixed size                                | `Array[T, N](fill=v)`                                     |
+| The host side of a device copy                    | `ctx.enqueue_create_host_buffer[dt](n)`, or a `List`      |
+| Stricter alignment than `T`'s own                 | `alloc` with an aligned `Layout`, then `into_managed()`   |
+| A type that owns heap storage                     | An `Allocation` field (below)                             |
 
 ```mojo
-from std.memory import Layout, dealloc
+from std.memory import Layout, alloc
+
+var x = List[Float32](length=n, fill_with=lambda i: Float32(i))
+f(x)                     # an API that takes a Span
+g(x.unsafe_ptr(), n)     # an API that needs a pointer
+ctx.enqueue_copy(dev_buf, x)
+ctx.synchronize()
+# This list's last use is an async copy; keep it alive past the sync.
+_ = x^
+
+# Aligned: a live `Allocation` can't cross a call that raises, so finish
+# initializing and call `into_managed()` before the next raising call.
+var a = alloc(Layout[Float32, alignment=.of_bytes[64]()](length=n))
+# SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+# leak.
+_ = a.storage().unsafe_init_with(lambda _i: 0)
+var buf = a^.into_managed()  # frees itself after its last use, even on raise
+```
+
+Mojo destroys a list after its last use, not at the end of its scope. Keep it
+alive (`_ = x^`, with a comment saying why) past the sync or launch when an
+async copy reads it after its last use, or when its address escapes untracked
+(`Int(ptr)`, an untracked-origin field or cast). `ManagedAllocation` is not
+re-exported by `std.memory`; import it from `std.memory.alloc`.
+
+When you do need `alloc`, `alloc(Layout[T](length=n))` returns an
+`Allocation[T]`, a linear type the compiler forces you to dispose of on every
+path — pass it to `dealloc`, or call `unsafe_leak()` to take ownership of the
+bare pointer:
+
+```mojo
+from std.memory import Layout, alloc, dealloc
 
 var allocation = alloc(Layout[Int32](length=4))
 var ptr = allocation.unsafe_ptr()
@@ -390,32 +457,25 @@ Mojo tracks reference provenance with **origins**, not "lifetimes":
 struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut]]: ...
 ```
 
-Key types: `Origin`, `MutOrigin`, `ImmOrigin`, `MutUntrackedOrigin`,
-`ImmUntrackedOrigin`, `ImmStaticOrigin`. Use `origin_of(value)` to get a
+Key types: `Origin`, `MutOrigin`, `ImmOrigin`, `MutUnsafeUntrackedOrigin`,
+`ImmUnsafeUntrackedOrigin`, `ImmStaticOrigin`. Use `origin_of(value)` to get a
 value's origin.
 
 **Never write `AnyOrigin` or `UnsafeAnyOrigin`** in any spelling
-(`MutAnyOrigin`, `ImmutAnyOrigin`, `MutUnsafeAnyOrigin`, ...), and never call
-`.as_unsafe_any_origin()`. They are an unsafe escape hatch slated for removal:
-they turn off exclusivity checking and keep every value in scope alive. Leave
-an argument's origin unbound with `_`, which infers the caller's origin:
+(`MutAnyOrigin`, `ImmAnyOrigin`, `MutUnsafeAnyOrigin`, ...) unless an API's
+function type demands it, and never call `.as_unsafe_any_origin()`. They are
+an unsafe escape hatch slated for removal: they turn off exclusivity checking
+and keep every value in scope alive. Function arguments take `_` (see Pointer
+and tensor arguments). Where `_` can't be used, name a concrete origin, the
+`Imm` form for data that is only read:
 
-```mojo
-# WRONG
-def add(dst: Pointer[UInt32, MutUnsafeAnyOrigin], src: Pointer[UInt32, MutAnyOrigin]): ...
-# CORRECT — `_` infers the origin; read-only inputs are `Imm`
-def add(dst: MutPointer[UInt32, _], src: ImmPointer[UInt32, _]): ...
-def total[LT: TensorLayout](x: ImmTileTensor[.float32, LT, _]) -> Float32: ...
-```
-
-Where `_` can't be used, name a concrete origin, still never an any-origin:
-
-| Case                                          | Origin                                                                    |
-|-----------------------------------------------|---------------------------------------------------------------------------|
-| GPU kernel passed to `enqueue_function`       | `MutUntrackedOrigin` / `ImmUntrackedOrigin` (see GPU skill)               |
-| Nested pointer (`_` inside `_` is rejected)   | Inferred param: `def f[o: ImmOrigin](p: ImmPointer[ImmPointer[T, o], _])` |
-| Struct field borrowing a Mojo value           | An `origin` struct parameter                                              |
-| Struct field pointing at heap/device/C memory | `MutUntrackedOrigin` / `ImmUntrackedOrigin`                               |
+| Case                                              | Origin                                                                                  |
+|---------------------------------------------------|-----------------------------------------------------------------------------------------|
+| GPU kernel passed to `enqueue_function` (no `_`)  | `MutUnsafeUntrackedOrigin` outputs, `ImmUnsafeUntrackedOrigin` inputs; helpers take `_` |
+| Nested pointer (`_` inside `_` is rejected)       | Inferred param: `def f[o: ImmOrigin](p: ImmPointer[ImmPointer[T, o], _])`               |
+| Struct field borrowing a Mojo value               | An `origin` struct parameter                                                            |
+| Non-owning struct field into heap/device/C memory | `MutUnsafeUntrackedOrigin` / `ImmUnsafeUntrackedOrigin`                                 |
+| A function type an API fixes                      | The API's type exactly, e.g. `def_method`'s `Pointer[Self, MutUnsafeAnyOrigin]`         |
 
 Replacing AnyOrigin can expose a latent lifetime bug: wrong results, usually
 no crash. A live any-origin value keeps every value in scope alive, so code
@@ -424,11 +484,11 @@ untracked-origin field, laundered through `unsafe_from_address=Int(...)`, or
 cast with `.as_unsafe_any_origin()`) only worked by accident. Once origins are
 threaded through, `x` is destroyed after its last *visible* use. Confirm with
 `_ = x` after the real last use; fix by tying the pointer (origin parameter on
-the struct, `Pointer(to=x)` with no cast), never by restoring AnyOrigin.
-Origins don't reorder loads or stores, so don't blame aliasing. The one
-codegen effect is mutability: on GPU, loads through an `ImmPointer` or
-immutable `TileTensor` are invariant by default, so don't read memory other
-threads rewrite through one.
+the struct, `Pointer(to=x)` with no cast), never by restoring AnyOrigin or
+switching to an untracked origin. Origins don't reorder loads or stores, so
+don't blame aliasing. The one codegen effect is mutability: on GPU, loads
+through an `ImmPointer` or immutable `TileTensor` are invariant by default, so
+don't read memory other threads rewrite through one.
 
 ## Testing
 
@@ -519,7 +579,7 @@ var v = SIMD[.float32, 4](1.0, 2.0, 3.0, 4.0)     # not SIMD[DType.float32, 4]
 comptime if dtype == .bfloat16: ...                # `__eq__` arg supplies context
 v.cast[.float32]()
 ctx.enqueue_create_buffer[.int32](num_rows)
-unsafe_stack_allocation[1, Int32, address_space=.SHARED]()
+unsafe_stack_allocation[1, Int32, address_space=.shared]()
 
 def f[dtype: DType = .float32](x: TileTensor[.bfloat16, L, _]): ...
 ```
@@ -675,17 +735,13 @@ if not opt:
     return -1
 use(opt.value())
 # CORRECT
-guard case .Some(x) = opt else:     # else must exit
+guard case .some(x) = opt else:     # else must exit
     return -1
 use(x)                                # x stays bound to the end of the block
-if case .Some(x) = opt:               # use it only if present
+if case .some(x) = opt:               # use it only if present
     use(x)
 var n = opt.or_else(0)                # default
 ```
-
-Async is spelled `__async def` and `__await` (bare `async`/`await` still
-parse but warn that async is unstable); support is unfinished and its types
-are private — do not write async Mojo yet.
 
 ## Function types and closures
 
@@ -703,11 +759,27 @@ def closure(i: Int) {mut count, imm ptr, var x}:  # captures: mut/imm/var
 
 vectorize[simd_width](size, closure)
 
-var inc = lambda (x: Int) -> Int: x + 1           # body is one expression
-filter(items, lambda (x: Int) {lo} -> Bool: x > lo)  # captures before `->`
+var inc = lambda (x: Int): x + 1                  # body is one expression
+filter(items, lambda x {lo}: x > lo)              # types come from `filter`
+filter(items, lambda x {lo} -> Bool: x > lo)      # captures before `->`
+apply[lambda x: x * 2]()                          # comptime: thin lambda
 ```
 
-A `lambda` without `-> T` returns `None`, so a body with a value is an error.
+Leave out lambda types the call site already gives. A lambda passed where a
+function type is expected (`def(...)` or `Some[def(...)]`) takes its missing
+parameter, argument, and result types from that type:
+
+- It declares as many parameters and arguments as the expected type, not
+  counting auto-parameterized ones (`Param[_]`).
+- A type you write must match the expected type exactly; no conversions.
+- Untyped arguments can drop the parentheses (`lambda x, y: x + y`). A bare
+  list can't hold types or effects: write `lambda (x) raises: ...`.
+
+With no expected type (`var f = lambda ...`), type every argument. The result
+type is the body's rvalue type, so a body that returns a non-copyable argument
+needs `.copy()`. A lambda body doesn't infer the caller's struct parameters:
+`List(length=n, fill_with=lambda i: Float32(i))` fails, so write
+`List[Float32](...)`.
 
 `imm` is default. `var x` is owned — transfer with `x^` at the use site.
 A closure with captures is a runtime value, so pass it as an argument
