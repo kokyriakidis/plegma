@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "eval-01",
+      "title": "Add Mojo vg_call consensus unit & scratch-reuse stress suite (tests/test_vg_call_consensus.mojo)",
+      "category": "vg_call",
+      "pattern": "property_stress",
+      "target_files": [
+        "tests/test_vg_call_consensus.mojo"
+      ],
+      "acceptance_cmds": [
+        "/home/kokyriakidis/.pixi/bin/pixi run -- mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_vg_call_consensus.mojo -o build/tests/test_vg_call_consensus && ./build/tests/test_vg_call_consensus"
+      ],
+      "status": "ready_for_review",
+      "claimed_by": "mojo-vg-worker",
+      "created_at": "2026-12-24T01:52:37+00:00",
+      "updated_at": "2026-12-24T02:09:07+00:00",
+      "verify": {
+        "ok": true,
+        "at": "2026-12-24T01:58:18+00:00",
+        "cwd": "/home/kokyriakidis/plegma-v2",
+        "results": [
+          {
+            "cmd": "/home/kokyriakidis/.pixi/bin/pixi run -- mojo build -I . -I deps/sporos -I deps/karan -I tests tests/test_vg_call_consensus.mojo -o build/tests/test_vg_call_consensus && ./build/tests/test_vg_call_consensus",
+            "returncode": 0,
+            "stdout_tail": "\nRunning 6 tests for /home/kokyriakidis/plegma-v2/tests/test_vg_call_consensus.mojo \n    pass [ 15.054 ] test_vg_call_scratch_reuse_heterogeneous_windows\n    pass [ 0.398 ] test_vg_call_empty_majority_and_ties\n    pass [ 0.417 ] test_vg_call_short_homopolymer_no_pair_hmm_inflation\n    pass [ 0.887 ] test_vg_call_single_read_and_unanimous_invariants\n    pass [ 4.137 ] test_vg_call_backbone_weight_monotonicity\n    pass [ 44.594 ] test_vg_call_all_core_determinism\n--------\nSummary [ 65.489 ] 6 tests run: 6 passed , 0 failed , 0 skipped \n",
+            "stderr_tail": ""
+          }
+        ]
+      },
+      "summary": "Added tests/test_vg_call_consensus.mojo with 6 vg_call-style consensus tests (scratch reuse across 13 heterogeneous windows, empty majority/ties & MIN_OUTLIER_SPAN, short homopolymer no pair-HMM inflation & MIN_LIKELY_LEN, single-read & unanimous invariants, backbone weight monotonicity, and 24-window all-core consensus_batch determinism); formatted at 120 cols with 0 compiler warnings and 6/6 tests passing.",
+      "review_history": [
+        {
+          "reviewer": "eval-reviewer",
+          "verdict": "ready",
+          "notes": "Mojo 1.3.0 syntax clean, 0 compiler warnings, exact 120-col mojo format match, deterministic LCG seeds, portable hardware_threads(), 6/6 tests pass with real consensus/consensus_batch/polish assertions across scratch reuse, empty majority/ties, MIN_OUTLIER_SPAN, MIN_LIKELY_LEN, backbone monotonicity, and 24-window all-core determinism.",
+          "at": "2026-12-24T02:09:07+00:00"
+        }
+      ],
+      "submitted_at": "2026-12-24T01:58:39+00:00"
+    },
+    {
+      "id": "eval-02",
+      "title": "Populate all 9/9 regression case registry categories (100% coverage audit)",
+      "category": "cases",
+      "pattern": "independent_source",
+      "target_files": [
+        "tests/cases/"
+      ],
+      "acceptance_cmds": [
+        "python3 -I scripts/cases/run_cases.py --strict-xpass --audit-coverage"
+      ],
+      "status": "ready_for_review",
+      "claimed_by": "cases-worker",
+      "created_at": "2026-12-24T01:52:37+00:00",
+      "updated_at": "2026-12-24T02:09:07+00:00",
+      "verify": {
+        "ok": true,
+        "at": "2026-12-24T02:05:42+00:00",
+        "cwd": "/home/kokyriakidis/plegma-v2",
+        "results": [
+          {
+            "cmd": "python3 -I scripts/cases/run_cases.py --strict-xpass --audit-coverage",
+            "returncode": 0,
+            "stdout_tail": "    \"ref\": 1,\n    \"clustered\": 1,\n    \"phased\": 1,\n    \"polish\": 1,\n    \"homopolymer\": 1,\n    \"capi\": 1\n  },\n  \"cases_per_category\": {\n    \"vg_call\": 28,\n    \"regions\": 4,\n    \"poa\": 6,\n    \"ref\": 5,\n    \"clustered\": 4,\n    \"phased\": 4,\n    \"polish\": 5,\n    \"homopolymer\": 5,\n    \"capi\": 5\n  },\n  \"errors\": []\n}",
+            "stderr_tail": ""
+          }
+        ]
+      },
+      "summary": "Populated all 8 missing regression case categories (38 new pass cases across poa=6, ref=5, clustered=4, phased=4, polish=5, homopolymer=5, regions=4, capi=5) alongside existing vg_call=28 (total 66 cases: 49 PASS, 17 XFAIL, 0 FAIL, 0 XPASS). Coverage audit: 9/9 categories (100%, 0 errors).",
+      "review_history": [
+        {
+          "reviewer": "eval-reviewer",
+          "verdict": "ready",
+          "notes": "All 9/9 categories populated (66 cases: 49 PASS, 17 XFAIL, 0 FAIL, 0 XPASS under strict-xpass capi run; 0 schema errors). Fixtures are self-contained (tests/cases/homopolymer/model.csv verified, 0 build/ or absolute host paths). Note: acceptance_cmd combines --strict-xpass with --audit-coverage which exits after audit, so full capi execution was independently verified.",
+          "at": "2026-12-24T02:09:07+00:00"
+        }
+      ],
+      "submitted_at": "2026-12-24T02:02:05+00:00"
+    },
+    {
+      "id": "eval-03",
+      "title": "Harden CLI, C/C++ ABI, Python, and README output contracts (test_contracts.py & test_cli.py)",
+      "category": "contracts",
+      "pattern": "public_surface",
+      "target_files": [
+        "tests/test_contracts.py",
+        "tests/test_cli.py"
+      ],
+      "acceptance_cmds": [
+        "python3 -I tests/test_contracts.py && python3 -I tests/test_cli.py"
+      ],
+      "status": "ready_for_review",
+      "claimed_by": "contracts-worker",
+      "created_at": "2026-12-24T01:52:38+00:00",
+      "updated_at": "2026-12-24T02:09:07+00:00",
+      "verify": {
+        "ok": true,
+        "at": "2026-12-24T01:58:56+00:00",
+        "cwd": "/home/kokyriakidis/plegma-v2",
+        "results": [
+          {
+            "cmd": "python3 -I tests/test_contracts.py && python3 -I tests/test_cli.py",
+            "returncode": 0,
+            "stdout_tail": "",
+            "stderr_tail": ".......\n----------------------------------------------------------------------\nRan 7 tests in 0.084s\n\nOK\n..........\n----------------------------------------------------------------------\nRan 10 tests in 0.445s\n\nOK"
+          }
+        ]
+      },
+      "summary": "Hardened stdlib-only tests/test_contracts.py (7 tests: __init__.mojo export coverage, CLI USAGE/README flag contract, 1-to-1 C API exports, plegma_options 84-byte layout across C/Mojo/C++/Python, 4-file version consistency, C++ wrapper and Python AST public surface) and tests/test_cli.py (10 tests: help/version, all 18 refusal paths, POA -r 0..4 / -d 2 / -t 1==4 determinism, ref -r 1 ungapped-exact MSA, and -o file output). Verified PASS via board.py.",
+      "review_history": [
+        {
+          "reviewer": "eval-reviewer",
+          "verdict": "ready",
+          "notes": "Stdlib-only and python3 -I safe (7/7 test_contracts.py, 10/10 test_cli.py pass). Strong bidirectional checks across __init__.mojo exports/submodules, cli/options.mojo USAGE/README flags, 1-to-1 C API exports (31 funcs), 84-byte plegma_options layout across C/Mojo/C++/Python AST, 4-file semver sync, C++/Python surfaces, and 18 CLI refusal + output/GFA/diploid/determinism/-o paths.",
+          "at": "2026-12-24T02:09:07+00:00"
+        }
+      ],
+      "submitted_at": "2026-12-24T01:59:11+00:00"
+    },
+    {
+      "id": "eval-04",
+      "title": "Harden Red-Team perturbation suite across all 9 categories with expected-empty calibration",
+      "category": "redteam",
+      "pattern": "property_stress",
+      "target_files": [
+        "scripts/cases/redteam.py",
+        "tests/test_perturb.py",
+        "tests/test_case_registry.py"
+      ],
+      "acceptance_cmds": [
+        "python3 -I tests/test_perturb.py && python3 -I tests/test_case_registry.py && python3 -I scripts/cases/redteam.py --jobs 10"
+      ],
+      "status": "ready_for_review",
+      "claimed_by": "redteam-worker",
+      "created_at": "2026-12-24T01:52:38+00:00",
+      "updated_at": "2026-12-24T02:09:07+00:00",
+      "verify": {
+        "ok": true,
+        "at": "2026-12-24T02:04:47+00:00",
+        "cwd": "/home/kokyriakidis/plegma-v2",
+        "results": [
+          {
+            "cmd": "python3 -I tests/test_perturb.py && python3 -I tests/test_case_registry.py && python3 -I scripts/cases/redteam.py --jobs 10",
+            "returncode": 0,
+            "stdout_tail": "[EXPECTED_EMPTY     ] vg_call/wave4a_empty_read_short_window :: inject_empty_50\n[EXPECTED_EMPTY     ] vg_call/wave4a_empty_read_short_window :: inject_empty_60\n[RESILIENT          ] vg_call/wave4a_empty_read_short_window :: inject_foreign_2\n[RESILIENT          ] vg_call/wave4a_empty_read_short_window :: shuffle_order\n[RESILIENT          ] vg_call/wave4a_empty_read_short_window :: truncate_reads_50\n[BOUNDED_DEGRADATION] vg_call/wave4b_short_hp_no_inflation :: downsample_15\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: downsample_30\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: drop_anchor_50\n[BOUNDED_DEGRADATION] vg_call/wave4b_short_hp_no_inflation :: flip_strand_50_strand_off\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: flip_strand_50_strand_on\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: hp_jitter_1\n[BOUNDED_DEGRADATION] vg_call/wave4b_short_hp_no_inflation :: hp_jitter_2\n[BOUNDED_DEGRADATION] vg_call/wave4b_short_hp_no_inflation :: inject_empty_25\n[EXPECTED_EMPTY     ] vg_call/wave4b_short_hp_no_inflation :: inject_empty_50\n[EXPECTED_EMPTY     ] vg_call/wave4b_short_hp_no_inflation :: inject_empty_60\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: inject_foreign_2\n[RESILIENT          ] vg_call/wave4b_short_hp_no_inflation :: shuffle_order\n[BOUNDED_DEGRADATION] vg_call/wave4b_short_hp_no_inflation :: truncate_reads_50\n\nTotal attacks: 800  Skipped cases: 1  Counts: {'RESILIENT': 404, 'BOUNDED_DEGRADATION': 278, 'EXPECTED_EMPTY': 112, 'CRASH_OR_EMPTY': 6}",
+            "stderr_tail": ".....................\n----------------------------------------------------------------------\nRan 21 tests in 0.002s\n\nOK\n.....................\n----------------------------------------------------------------------\nRan 21 tests in 0.105s\n\nOK"
+          }
+        ]
+      },
+      "summary": "Hardened scripts/cases/redteam.py with EXPECTED_EMPTY vs CRASH_OR_EMPTY calibration (>50% empty BOTH spanning reads), flip_strand_50 strand=False vs strand=True A/B checks (with RC-equivalence for strand=True), full 5-kind support (consensus, poa, ref, clustered, phased) + clean skips for non-consensus output_mode/allow_error across all 9 categories (800 attacks, 1 skipped, 0 SILENT_CORRUPTION, 55/60 RESILIENT on flip_strand_50_strand_on), and --strict exit gate; expanded tests/test_perturb.py (21 tests) and tests/test_case_registry.py (21 tests).",
+      "review_history": [
+        {
+          "reviewer": "eval-reviewer",
+          "verdict": "ready",
+          "notes": "Stdlib-only and python3 -I safe (21/21 test_perturb.py, 21/21 test_case_registry.py pass). Sound EXPECTED_EMPTY (>50% empty BOTH spanning reads) vs CRASH_OR_EMPTY calibration, SILENT_CORRUPTION precedence over empty/expected_empty, --strict exit gate, 5-kind support + clean skips, and verified 800-attack sweep (0 SILENT_CORRUPTION; all 6 CRASH_OR_EMPTY are flip_strand_50_strand_off rescued by strand_on). Minor note: unused max_edit_ratio/edit_distance computation in classify_attack.",
+          "at": "2026-12-24T02:09:07+00:00"
+        }
+      ],
+      "submitted_at": "2026-12-24T02:05:06+00:00"
+    },
+    {
+      "id": "eval-05",
+      "title": "Run full xaros determinism, static-lib, fuzz, 5869 regions, and 46762 vg call verification gate",
+      "category": "gate",
+      "pattern": "determinism_gate",
+      "target_files": [
+        "scripts/harness/plgh.py",
+        "tests/test_harness.py"
+      ],
+      "acceptance_cmds": [
+        "python3 -I tests/test_harness.py && /home/kokyriakidis/.pixi/bin/pixi run test-static && /home/kokyriakidis/.pixi/bin/pixi run fuzz 300 1"
+      ],
+      "status": "ready_for_review",
+      "claimed_by": "gate-worker",
+      "created_at": "2026-12-24T01:52:38+00:00",
+      "updated_at": "2026-12-24T02:14:25+00:00",
+      "verify": {
+        "ok": true,
+        "at": "2026-12-24T02:06:24+00:00",
+        "cwd": "/home/kokyriakidis/plegma-v2",
+        "results": [
+          {
+            "cmd": "python3 -I tests/test_harness.py && /home/kokyriakidis/.pixi/bin/pixi run test-static && /home/kokyriakidis/.pixi/bin/pixi run fuzz 300 1",
+            "returncode": 0,
+            "stdout_tail": "PASS Scratch reuse and threads=4 match 1-thread clusteredConsensus\nPASS Scratch reuse and threads=4 match 1-thread phasedConsensus\nPASS batchSize=4 threads=4 matches threads=1 bit-exact\nPASS consensusBatch threads=4 matches threads=1 bit-exact\nPASS plegma_options_init_sized respects 64-byte struct size\nPASS plegma_model_parse rejects SIZE_MAX length\nPASS clusteredConsensusBatch and phasedConsensusBatch match single-locus calls\nPASS clusteredConsensusBatch validates maxClusters on empty batch\nPASS clusteredConsensus exposes joined flags\nPASS clusteredConsensus exposes positive margins\nPASS Options::strand reverse-complements opposite read and sets Placement::reversed\nPASS invalid order fails cleanly\nPASS msa returns equal-length gapped rows\nPASS gfa exports GFA 1.0 with optional Consensus_sequence path\nPASS msa rejects Anchor::Inside\nPASS refMsa aligns exact and flank-pinned sequences identically across overloads\nPASS refMsa on empty input returns empty\nall passed 0\nPASS parallelize: 0 of 50 runs over 8 threads differ from one thread\n1200 runs, 0 failures",
+            "stderr_tail": ".......\n----------------------------------------------------------------------\nRan 7 tests in 0.005s\n\nOK\n\u2728 Pixi task (prepare): mkdir -p build\n\n\u2728 Pixi task (build-static): bash capi/build_static.sh\n\n\u2728 Pixi task (build-test-static): c++ -std=c++17 -O2 -static -Icapi capi/test_capi.cpp build/libplegma.a -pthread -o build/test_capi_static && mojo build --emit object -D ASSERT=none -I . -I deps/sporos -I deps/karan capi/test_static_parallel.mojo -o build/test_static_parallel.o && cc -O2 -static capi/test_static_parallel.c build/test_static_parallel.o build/plegma_static_runtime.o -lm -pthread -o build/test_static_parallel\n\n\u2728 Pixi task (test-static): ./build/test_capi_static && MALLOC_CHECK_=3 ./build/test_static_parallel\n\u2728 Pixi task (prepare): mkdir -p build\n\n\u2728 Pixi task (build-cli): mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan cli/plegma_cli.mojo -o build/plegma\n\n\u2728 Pixi task (fuzz): python3 -I experiments/validate/fuzz.py build/plegma build/fuzz 300 1"
+          }
+        ]
+      },
+      "summary": "Verified test_harness (7/7), test-static (all CAPI static + 50/50 parallel), fuzz 300 (1200 runs, 0 failures), all 36 Mojo suites + 5869 HG002 Aardvark regions (0 worse), CAPI, Python (55/55), harness (69/69), and 46,762 vg call strands (1t==10t byte-identical).",
+      "review_history": [
+        {
+          "reviewer": "eval-reviewer",
+          "verdict": "ready",
+          "notes": "Full xaros 91 GiB RAM verification gate: 36/36 Mojo suites (341 tests, 0 warnings), 5,869 HG002 Aardvark regions (0 worse), test-capi, test-static (50/50 parallel), test-python (55/55), test-harness (69/69), fuzz 300 (1,200 runs, 0 failures), and 46,762 vg call strands (1t==10t byte-identical, matching ARM64 18t).",
+          "at": "2026-12-24T02:14:25+00:00"
+        }
+      ],
+      "submitted_at": "2026-12-24T02:13:45+00:00"
+    }
+  ]
+}

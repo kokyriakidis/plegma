@@ -1,0 +1,257 @@
+{
+  "category": "regions",
+  "description": "Representative compact HG002/VNTR region consensus regressions: short region, diploid clustered AAT-repeat region, GA tandem-repeat region, and diploid phased poly-A region.",
+  "covers": [
+    "short_region_consensus",
+    "diploid_clustered_region",
+    "tandem_repeat_region",
+    "phased_poly_a_region"
+  ],
+  "cases": [
+    {
+      "id": "region_hg002_short_chr19",
+      "description": "Compact 21bp HG002 region (chr19:39978325-39978345.0) reproduces exact reference consensus",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/data/regions/cases.fa.gz:chr19:39978325-39978345.0",
+      "input": {
+        "sequences": [
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGGCCATGGAG",
+          "GCCATCACTTGGCCATGGAG",
+          "GCCATCACTTGGCCATGGAG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCCATCACTTGGGCCATGGAG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "region_hg002_diploid_clustered_chr19",
+      "description": "Compact diploid HG002 AAT-repeat region (chr19:1015105-1015210.0) splits into two distinct allele lengths (85bp and 82bp)",
+      "status": "pass",
+      "kind": "clustered",
+      "source": "tests/data/regions/cases.fa.gz:chr19:1015105-1015210.0",
+      "input": {
+        "sequences": [
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0
+        ],
+        "options": {
+          "max_clusters": 2,
+          "min_freq": 0.25,
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG",
+          "ACTCCGTCTCAAAAATAATAATAATAATAATAATAAATAATTAAAAATTTTTAAAAAACAGAAATTAAAAATAGAAGCTCTG"
+        ],
+        "min_parts": 2,
+        "max_parts": 2,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "region_hg002_tandem_repeat_chr19",
+      "description": "Compact 74bp HG002 GA-dinucleotide tandem repeat region (chr19:39974113-39974186.0) recovers exact repeat consensus",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/data/regions/cases.fa.gz:chr19:39974113-39974186.0",
+      "input": {
+        "sequences": [
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGGAGAGAGAGAGAGAGAGAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGGGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG",
+          "GAGCGAGAAGGGAGAGAGACAGAGAGAGAGAGAGAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "CAGCGAGAAGGGAGAGAGAGAGAGAGAGAGAGAGAGAGACAGAGAGAGACGTGAGAGAGAGACAGAAGTCGG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "region_hg002_phased_poly_a_chr12",
+      "description": "Compact 41bp HG002 diploid poly-A region (chr12:133003199-133003239.0) resolves both phased alleles (18A vs 15A)",
+      "status": "pass",
+      "kind": "phased",
+      "source": "tests/data/regions/cases.fa.gz:chr12:133003199-133003239.0",
+      "input": {
+        "sequences": [
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAGGAAATTTTAA"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1
+        ],
+        "haplotypes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAAAAGGAAATTTTAA",
+          "GACTCTGTCTCAAAAAAAAAAAAAAAAGGAAATTTTAA"
+        ],
+        "min_parts": 2,
+        "max_parts": 2,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

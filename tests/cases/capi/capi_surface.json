@@ -1,0 +1,184 @@
+{
+  "category": "capi",
+  "description": "C API roundtrip surface regressions: empty read list, single read, multi-thread determinism, lowercase/non-ACGT byte filtering, and all-invalid-position N normalization.",
+  "covers": [
+    "empty_reads",
+    "single_read",
+    "multithread_determinism",
+    "non_acgt_byte_filtering",
+    "invalid_byte_to_n"
+  ],
+  "cases": [
+    {
+      "id": "capi_empty_reads_roundtrip",
+      "description": "Zero reads passed to C API consensus returns a single empty string without error",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "capi/test_capi.cpp:empty_reads",
+      "input": {
+        "sequences": [],
+        "options": {
+          "backend": "capi",
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          ""
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "capi_single_read_roundtrip",
+      "description": "Single 64bp read roundtrips cleanly through C API consensus unchanged",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:capi_single_seed801",
+      "input": {
+        "sequences": [
+          "ACGATATACGCTCGGACGGTTGTTGGCATCAATCACGAACCCCATAGCATTAGTTCCCGTAGAC"
+        ],
+        "anchors": [
+          "both"
+        ],
+        "options": {
+          "backend": "capi",
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGATATACGCTCGGACGGTTGTTGGCATCAATCACGAACCCCATAGCATTAGTTCCCGTAGAC"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "capi_multithread_determinism",
+      "description": "Twelve noisy reads run with threads=4 and batch_size=4 produce exact deterministic truth across repeated runs",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:capi_multithread_seed802",
+      "input": {
+        "sequences": [
+          "CGGGCGGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGATGCAAGACTATTAATAATCATCACACCACGTTCGAGTTATTTGCT",
+          "CGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTAATAATCATCACACCATGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGTTAATGGTCCACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTGTGCT",
+          "CGGGCGTTATCAGGATATAACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGGGTGGACCACTGAGCAAGATATTAATAATCATCAGCACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGGCGGTGGACCCTGAGAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCCA",
+          "CGGGCGTTATGCAGGATATACGTAGATAAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTAATAATCTTCACACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTTGCCCCGTGGTGAGGTGGACCACTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTATAATCATCACACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCCTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGTAATGGTACACGTTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATGTAATAATCGATCACACCACGTTCGAGTTATTATAGCT",
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCT",
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGTCGGTGGACCACTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCT"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "backend": "capi",
+          "pinned": false,
+          "threads": 4,
+          "batch_size": 4
+        }
+      },
+      "expect": {
+        "consensus": [
+          "CGGGCGTTATCAGGATATACGTAGATAATGGTACACGTATAGTTCGCCGTTTGCTCCGTGGTGCGGTGGACCACTGAGCAAGATATTAATAATCATCACACCACGTTCGAGTTATTTGCT"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "capi_non_acgt_byte_filtering",
+      "description": "Lowercase bases normalize to uppercase and non-ACGT punctuation bytes are filtered out of consensus",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "capi/test_capi.cpp:non_acgt_filtering",
+      "input": {
+        "sequences": [
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTAACCGGTTACGTACGTTGCAAACCGG",
+          "acgttgcaaaccggttccaaggttccggttaaccggttacgtacgttgcaaaccgg",
+          "ACGTTGCAAA-?X!*TCCAAGGTTCCGGTTAACCGGTTACGTACGTTGCAAACCGG",
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTAACCGGTTACGTACGTTGCAAACCGG",
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTZ@#CGGTTACGTACGTTGCAAACCGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "backend": "capi",
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTAACCGGTTACGTACGTTGCAAACCGG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "capi_all_invalid_column_maps_to_n",
+      "description": "When every read has a non-ACGT byte at a column, C API maps it to N and never emits raw invalid bytes",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "capi/test_capi.cpp:non_acgt_to_n",
+      "input": {
+        "sequences": [
+          "ACGTTGCAA-TTGGCCAATTGG",
+          "ACGTTGCAA?TTGGCCAATTGG",
+          "ACGTTGCAA!TTGGCCAATTGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "backend": "capi",
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAANTTGGCCAATTGG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

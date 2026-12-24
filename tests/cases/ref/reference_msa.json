@@ -1,0 +1,162 @@
+{
+  "category": "ref",
+  "description": "Reference-anchored MSA (plegma ref) regressions: exact alignment, indels, tandem repeats, flank-pinned sequences, and N-run tolerance.",
+  "covers": [
+    "exact_alignment",
+    "indels",
+    "tandem_repeats",
+    "flank_pinned",
+    "n_run_tolerance"
+  ],
+  "cases": [
+    {
+      "id": "ref_exact_alignment",
+      "description": "Identical query sequences align to reference without introducing any gaps",
+      "status": "pass",
+      "kind": "ref",
+      "source": "synthetic:ref_exact",
+      "input": {
+        "sequences": [
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA"
+        ],
+        "options": {
+          "threads": 1
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.0,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "ref_indels_insertion_and_deletion",
+      "description": "Reference-anchored MSA aligns a 4bp insertion and a 3bp deletion cleanly across all rows",
+      "status": "pass",
+      "kind": "ref",
+      "source": "synthetic:ref_indels",
+      "input": {
+        "sequences": [
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGGGGGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTATTCCAAGGCCAA"
+        ],
+        "options": {
+          "threads": 1
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTAGCTAGCTAAC----GTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGGGGGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAAC----GTTGCAACGTTGCAACGT---ATTCCAAGGCCAA"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.2,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "ref_tandem_repeat_copy_variants",
+      "description": "Tandem repeat copy-number variants (3x, 5x, 7x of a 10bp unit) stay whole without width inflation",
+      "status": "pass",
+      "kind": "ref",
+      "source": "synthetic:ref_tandem_10bp_3_5_7",
+      "input": {
+        "sequences": [
+          "ACGTTGCAAACCGGTTCCAAGGTTAAGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCAAGGTTAAGCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCAAGGTTAAGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT"
+        ],
+        "options": {
+          "threads": 1
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAAACCGGTTCCAAGGTTAA--------------------GCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCAAGGTTAA----------------------------------------GCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCAAGGTTAAGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCGCTACGTATCTTCCAAGGCCGGTTAACCGGTTACGT"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.05,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "ref_flank_pinned_sequences",
+      "description": "Flank-pinned reference MSA aligns indel queries cleanly between 36bp left and right flanks",
+      "status": "pass",
+      "kind": "ref",
+      "source": "synthetic:ref_flank_pinned_seed201",
+      "input": {
+        "sequences": [
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGGGGGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGTTGCAACGTTGCAACGTATTCCAAGGCCAA"
+        ],
+        "flanks": [
+          "AGTAGGTGTTTCTACCCAGACGCTAATGTAGGTCAT",
+          "TTTCCTATTTAGCCTCTGTCTTACGTTTGACAATGA"
+        ],
+        "options": {
+          "threads": 2
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTAGCTAGCTAAC----GTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAACGGGGGTTGCAACGTTGCAACGTTGCATTCCAAGGCCAA",
+          "GCTAGCTAGCTAAC----GTTGCAACGTTGCAACGT---ATTCCAAGGCCAA"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.2,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "ref_n_run_tolerance",
+      "description": "Embedded N-runs of differing lengths align cleanly without error or MSA width blowup",
+      "status": "pass",
+      "kind": "ref",
+      "source": "synthetic:ref_n_runs",
+      "input": {
+        "sequences": [
+          "ACGTTGCAAACCGGTTNNNNNNNNNNCCAATTGGCCAATTGG",
+          "ACGTTGCAAACCGGTTNNNNNNNNNNCCAATTGGCCAATTGG",
+          "ACGTTGCAAACCGGTTNNNNNNCCAATTGGCCAATTGG"
+        ],
+        "options": {
+          "threads": 1
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAAACCGGTTNNNNNNNNNNCCAATTGGCCAATTGG",
+          "ACGTTGCAAACCGGTTNNNNNNNNNNCCAATTGGCCAATTGG",
+          "ACGTTGCAAACCGGTT----NNNNNNCCAATTGGCCAATTGG"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

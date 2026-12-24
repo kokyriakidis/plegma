@@ -70,4 +70,4 @@ python3 -I scripts/cases/run_cases.py --audit-coverage
 
 - `scripts/cases/capture_case.py`: captures a FASTA file or failing `vg_call` row JSON into `tests/cases/<category>/<id>.json`.
 - `scripts/cases/perturb.py`: deterministic stdlib-only read-set perturbation engine (`shuffle_order`, `flip_strand`, `downsample`, `inject_empty`, `hp_jitter`, `drop_anchor`, `inject_foreign`, `truncate_reads`).
-- `scripts/cases/redteam.py`: parallel perturbation sweeper classifying outcomes as `RESILIENT`, `BOUNDED_DEGRADATION`, `CRASH_OR_EMPTY`, or `SILENT_CORRUPTION`.
+- `scripts/cases/redteam.py`: parallel perturbation sweeper classifying outcomes as `RESILIENT`, `BOUNDED_DEGRADATION`, `EXPECTED_EMPTY`, `CRASH_OR_EMPTY`, or `SILENT_CORRUPTION`.

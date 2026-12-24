@@ -1,0 +1,216 @@
+{
+  "category": "polish",
+  "description": "Edit-distance and pair-HMM polishing regressions: single-base fix, tandem-repeat unit fix, MIN_OUTLIER_SPAN short-window outlier retention, MIN_LIKELY_LEN pair-HMM non-inflation, and empty-read preservation.",
+  "covers": [
+    "single_base_error_fix",
+    "tandem_repeat_unit_fix",
+    "min_outlier_span",
+    "min_likely_len",
+    "empty_read_preservation"
+  ],
+  "cases": [
+    {
+      "id": "polish_single_base_error_fix",
+      "description": "Polishing corrects isolated minority single-base substitutions to exact ground truth",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:polish_snp_seed501",
+      "input": {
+        "sequences": [
+          "GGCGGGCGGTTAGTAGCCTCTCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGTAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG",
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GGCGGGCGGTTAGTAGCCTATCCTGGAAACACTGCACAGTTCTTATTCACCTTTTGAGAGGTGGAAGTTACTAGAGCAAACGGGTACACG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "polish_tandem_repeat_unit_fix",
+      "description": "Polishing resolves 4bp tandem-repeat copy-number errors (6x/8x) to the exact 7x truth",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:polish_tandem_catg_x7",
+      "input": {
+        "sequences": [
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG",
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTAGCTAGCTAACGTTGCACATGCATGCATGCATGCATGCATGCATGTTCCAAGGCCGGTTAACCGG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "polish_short_window_outlier_retention",
+      "description": "MIN_OUTLIER_SPAN regression (B7): empty and short reads in a 0-4bp snarl remain voters and reach the Levenshtein minimum",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/test_polish_bugs.mojo:test_b7_short_window_empty_reads_not_dropped_as_outliers",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          "",
+          "",
+          "AAA",
+          "AAA",
+          "AA",
+          "AAAA",
+          "",
+          "",
+          "AAAA",
+          "A"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "exact_any": [
+          "",
+          "A"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "polish_short_window_pairhmm_no_inflation",
+      "description": "MIN_LIKELY_LEN regression (B8): short window (<20bp) pair-HMM does not inflate AAAT into AAAAT",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/test_polish_bugs.mojo:test_b8_short_window_likelihood_no_homopolymer_inflation",
+      "input": {
+        "sequences": [
+          "AAAA",
+          "AAAAT",
+          "T",
+          "AAAT",
+          "AAAT",
+          "AAAT",
+          "",
+          "T",
+          "AAAA",
+          "",
+          "AAAT",
+          "T",
+          "AAAT",
+          "T",
+          "AAAT"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "AAAT"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "polish_empty_read_preservation",
+      "description": "A single empty read alongside spanning reads leaves the polished consensus completely unchanged",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:polish_empty_read_seed502",
+      "input": {
+        "sequences": [
+          "GCGCTATACGCAGCCAAAACCAATACCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA",
+          "GCGCTATACGCAGCCAAAACCAATACCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA",
+          "GCGCTATACGCAGCCAAAACCAATAGCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA",
+          "GCGCTATACGCAGCCAAAACCAATACCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA",
+          "GCGCTATACGCAGCCAAAACCAATACCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA",
+          ""
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCGCTATACGCAGCCAAAACCAATACCCACACGAGTTACACGGACATGCTTAAGCACAGAGACAAGGCGAGTATTTTTAA"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

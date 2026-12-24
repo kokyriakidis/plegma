@@ -1,0 +1,240 @@
+{
+  "category": "poa",
+  "description": "Core partial-order alignment regressions: spanning reads, one-sided anchors, tandem repeats, strand auto-orientation, empty reads, and MSA output.",
+  "covers": [
+    "spanning_reads",
+    "one_sided_anchors",
+    "tandem_repeat_poa",
+    "strand_flipped_reads",
+    "all_empty_reads",
+    "msa_output"
+  ],
+  "cases": [
+    {
+      "id": "poa_spanning_noisy_reads",
+      "description": "Six spanning reads with isolated SNPs and 1bp indels polish cleanly to exact ground truth",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_spanning_seed101",
+      "input": {
+        "sequences": [
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC",
+          "CGTACCGTCGTATCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC",
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGTAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC",
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC",
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAAGTATCCCTCACGGTAAGTACGGAGCGTC",
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "CGTACCGTCGTAGCCATGCTGCTTCATTGCAGGTTCTATTATCAGAGGAGCATCGACTGTCTGCAAAAGTATCCCTCACGGTAAGTACGGAGCGTC"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "poa_one_sided_left_right_join",
+      "description": "Two spanning reads plus three left-anchored and three right-anchored reads join into exact full truth",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_one_sided_seed102",
+      "input": {
+        "sequences": [
+          "CGCCTGTACTTCCAACTCCTTTACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG",
+          "CGCCTGTACTTCCAACTCCTTTACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCGTCAACTGCAACATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG",
+          "CGCCTGTACTTCCAACTCCTTTACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCA",
+          "CGCCTGTACTTCCAACTCCTATACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTC",
+          "CGCCTGTACTTCCAACTCCTTTACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCATCTCC",
+          "CTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG",
+          "GATATCGATGTCCGTCCCTCCTCAACTGCACCATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG",
+          "TGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "left",
+          "left",
+          "left",
+          "right",
+          "right",
+          "right"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "CGCCTGTACTTCCAACTCCTTTACAGTCTTTCCGCACGTCTGGTTCTCCCGATATCGATGTCCGTCCCTCCTCAACTGCAACATGGGTTCTCGCATCTCCGACTTCAGGTCCTCCAATACGCCACCCTTTAGCTTCCAGG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "poa_tandem_repeat_copy_number",
+      "description": "Tandem repeat (ACAGTC x6) recovers exact majority copy number despite 5-copy and 7-copy outlier reads",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_tandem_acagtc_x6",
+      "input": {
+        "sequences": [
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTTCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT",
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 20
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAAACCGGTTCCGGTTAAACAGTCACAGTCACAGTCACAGTCACAGTCACAGTCTTGGAACCGGTTAACCGGTTACGT"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "poa_strand_flipped_reads",
+      "description": "Mixed forward and reverse-complement reads auto-orient with strand=true to exact truth (either strand orientation)",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_strand_flip_seed103",
+      "input": {
+        "sequences": [
+          "TCAATTGATACCAACACGCTTCCAGCCTGGCTCGATCCTGATGAAGTAATGATTTTGACTAGGACCCCTCATATTGACAGGCAT",
+          "TCAATTGATACCAACACGGTTCCAGCCTGGCTCGATCCTGATGAAGTAATGATTTTGACTAGGACCCCTCATATTGACAGGCAT",
+          "ATGCCTGTCAATATGAGGGGTCCTAGTCAAAATCATTACTTCATCAGGATCGAGCCAGGCTGGAAGCGTGTTGGTATCAATTGA",
+          "TCAATTGATACCAACACGCTTCCAGCCTGGCTCGATCCTGATGAAGTAATGATTTTGACTAGGACCCCTCATATTGACAGGCAT",
+          "ATGCCTGTCAATATGAGGGGTCCTAGTCAAAATCATTACTTCATCAGGATCGAGCCAGGCTGGAAGCGTGTTGGTATCAATTGA",
+          "ATGCCTGTCAATATGAGGGGTCCTATTCAAAATCATTACTTCATCAGGATCGAGCCAGGCTGGAAGCGTGTTGGTATCAATTGA"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "strand": true,
+          "pinned": false
+        }
+      },
+      "expect": {
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true,
+        "exact_any": [
+          "TCAATTGATACCAACACGCTTCCAGCCTGGCTCGATCCTGATGAAGTAATGATTTTGACTAGGACCCCTCATATTGACAGGCAT",
+          "ATGCCTGTCAATATGAGGGGTCCTAGTCAAAATCATTACTTCATCAGGATCGAGCCAGGCTGGAAGCGTGTTGGTATCAATTGA"
+        ]
+      }
+    },
+    {
+      "id": "poa_all_empty_reads",
+      "description": "All-empty read set returns a single empty consensus string cleanly without crashing",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_all_empty",
+      "input": {
+        "sequences": [
+          "",
+          "",
+          ""
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          ""
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": true,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "poa_msa_output_mode",
+      "description": "POA MSA output mode produces equal-length gapped rows preserving a clean 4bp insertion",
+      "status": "pass",
+      "kind": "poa",
+      "source": "synthetic:poa_msa_4bp_ins",
+      "input": {
+        "sequences": [
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTAACCGG",
+          "ACGTTGCAAACCGGTTGGGGCCAAGGTTCCGGTTAACCGG",
+          "ACGTTGCAAACCGGTTCCAAGGTTCCGGTTAACCGG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "output_mode": "msa",
+          "pinned": false,
+          "order": 0
+        }
+      },
+      "expect": {
+        "consensus": [
+          "ACGTTGCAAACCGGTT----CCAAGGTTCCGGTTAACCGG",
+          "ACGTTGCAAACCGGTTGGGGCCAAGGTTCCGGTTAACCGG",
+          "ACGTTGCAAACCGGTT----CCAAGGTTCCGGTTAACCGG"
+        ],
+        "min_parts": 3,
+        "max_parts": 3,
+        "max_width_ratio": 1.2,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}

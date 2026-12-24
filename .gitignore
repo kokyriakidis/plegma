@@ -4,3 +4,4 @@
 build/
 *.mojoc
 __pycache__/
+scripts/eval_swarm/queue.json.lock

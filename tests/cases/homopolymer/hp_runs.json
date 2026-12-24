@@ -1,0 +1,249 @@
+{
+  "category": "homopolymer",
+  "description": "Homopolymer run-length preservation and strand-aware model repair regressions across short and long runs.",
+  "covers": [
+    "short_run_no_model",
+    "long_run_no_model",
+    "strand_biased_model_repair",
+    "strand_biased_unmodelled_baseline",
+    "long_run_with_model"
+  ],
+  "cases": [
+    {
+      "id": "hp_short_run_preserved_no_model",
+      "description": "Short 5bp poly-A homopolymer preserves exact run length without a homopolymer model despite +/-1 jitter reads",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:hp_short_a5",
+      "input": {
+        "sequences": [
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGAAAAAATCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "hp_long_run_preserved_no_model",
+      "description": "Long 14bp poly-T homopolymer preserves exact run length without a model despite +/-1 jitter reads",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:hp_long_t14",
+      "input": {
+        "sequences": [
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG",
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "options": {
+          "pinned": false
+        }
+      },
+      "expect": {
+        "consensus": [
+          "GCTCGATCGATGCTAGCGTCATCGATGCTCGATCGATTTTTTTTTTTTTTTCGATCGCTAGCATCGATGCTCGATCGCTAGCATCG"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "hp_strand_biased_no_model_baseline",
+      "description": "Without a homopolymer model, 5 strand-1 TT reads outweigh 3 strand-0 TTT reads and produce TT",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/test_homopolymer.mojo:strand_bias_unmodelled",
+      "input": {
+        "sequences": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 0
+        }
+      },
+      "expect": {
+        "consensus": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "hp_strand_biased_model_repair",
+      "description": "With the strand-biased homopolymer model, 3 strand-0 TTT reads plus 5 strand-1 TT reads repair to TTT",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "tests/test_homopolymer.mojo:test_polish_takes_the_runs_most_likely_length",
+      "input": {
+        "sequences": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "options": {
+          "pinned": false,
+          "polish_rounds": 50,
+          "likely_rounds": 0,
+          "homopolymer_model": "tests/cases/homopolymer/model.csv"
+        }
+      },
+      "expect": {
+        "consensus": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCATTTCAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    },
+    {
+      "id": "hp_long_run_preserved_with_model",
+      "description": "Long 18bp poly-A homopolymer preserves exact run length under the HiFi-like homopolymer model",
+      "status": "pass",
+      "kind": "consensus",
+      "source": "synthetic:hp_long_a18_hifi_model",
+      "input": {
+        "sequences": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC",
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "anchors": [
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both",
+          "both"
+        ],
+        "strands": [
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          0
+        ],
+        "options": {
+          "pinned": false,
+          "homopolymer_model": "tests/cases/homopolymer/model.csv"
+        }
+      },
+      "expect": {
+        "consensus": [
+          "AGACGCACGCGACGCGACGAGCAGAGACGAGCGAGACGCAGAGCAAAAAAAAAAAAAAAAAAACAGCAGACAGCGACGCGACGCGCAGAGAGACAGAGACGAGACAGC"
+        ],
+        "min_parts": 1,
+        "max_parts": 1,
+        "allow_empty": false,
+        "must_be_deterministic": true
+      }
+    }
+  ]
+}
