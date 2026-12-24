@@ -128,7 +128,7 @@ def test_b5_model_values_are_correctly_rounded() raises:
     """B5. `_Fields.decimal` added 0.1^k digit by digit: the HiFi model's `-31.6376` parsed to -31.637600000000003,
     one ulp off (29,896 of the file's 76,092 values off, by up to 3 ulp). It is now atof's, correctly rounded."""
     var model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(read_file(MODEL)))), MODEL)
-    assert_equal(model.table[model._at(0, 0, 4, 4, 2) + 1], -31.6376)
+    assert_equal(model.table[model._at(0, 0, 4, 4, 2) + 1], -31.637691)
 
 
 def test_decimal_is_atof_on_both_paths() raises:

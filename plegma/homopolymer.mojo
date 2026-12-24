@@ -362,6 +362,7 @@ struct HomopolymerModel(Copyable, Movable):
 
     def _compute_log_prior(self, mut prior: List[Float64]) -> List[Float64]:
         """Adds one pseudocount to each present `n` and converts counts to `10 log10 P(n)`."""
+        var prev = -1.0
         var total = 0.0
         for n in range(self.n_count):
             var any_base = False
@@ -369,6 +370,10 @@ struct HomopolymerModel(Copyable, Movable):
                 any_base = any_base or self.present[self._row(base, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
             if any_base:
                 prior[n] += 1.0
+                if prev >= 0.0 and prior[n] > prev:
+                    prior[n] = prev
+                else:
+                    prev = prior[n]
             total += prior[n]
         var log_prior = List[Float64](length=self.n_count, fill=-Float64.max)
         for n in range(self.n_count):

@@ -779,10 +779,15 @@ struct _CsvModel(Movable):
                 self.prior[n] += Float64(Int(String(f[6])))
                 if strand == 0:
                     star_n[n] = True
+        var prev = -1.0
         var total = 0.0
         for n in range(1001):
             if star_n[n]:
                 self.prior[n] += 1.0
+                if prev >= 0.0 and self.prior[n] > prev:
+                    self.prior[n] = prev
+                else:
+                    prev = self.prior[n]
             total += self.prior[n]
         for n in range(1001):
             self.prior[n] = 10.0 * log10(self.prior[n] / total) if self.prior[n] > 0 else -Float64.max

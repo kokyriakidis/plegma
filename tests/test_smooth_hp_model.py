@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/smooth_hp_model.py."""
+import ctypes
+import gzip
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
+sys.path.insert(0, SCRIPTS_DIR)
+
+import smooth_hp_model as shm  # noqa: E402
+
+
+def _write_synthetic_csv(path, max_n=16, max_m=16, flat_plus_one=True):
+    """Create a small valid Shasta2 homopolymer CSV with a synthetic deletion-biased distribution."""
+    with open(path, "w") as w:
+        w.write(shm.HEADER + "\n")
+        for b in ("A", "C", "G", "T"):
+            for st in (0, 1):
+                for n in range(2, max_n + 1):
+                    # Simple synthetic counts centered slightly below n
+                    counts = [1 if flat_plus_one else 0] * (max_m + 1)
+                    center = max(1, min(max_m, n - (1 if n >= 12 else 0)))
+                    counts[center] += 400 if n < 10 else 60
+                    if center - 1 >= 0:
+                        counts[center - 1] += 80 if n < 10 else 25
+                    if center + 1 <= max_m:
+                        counts[center + 1] += 40 if n < 10 else 10
+                    tot = sum(counts)
+                    for m, c in enumerate(counts):
+                        p = c / tot if tot > 0 else 0.0
+                        lp = 10.0 * math.log10(p) if p > 0 else -100.0
+                        w.write(f"{b},{st},*,*,{n},{m},{c},{p:.10g},{lp:.6f}\n")
+
+
+class TestSmoothHpModel(unittest.TestCase):
+    def test_strips_flat_plus_one_only_when_all_bins_populated(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_lap = os.path.join(td, "lap.csv")
+            p_zero = os.path.join(td, "zero.csv")
+            _write_synthetic_csv(p_lap, flat_plus_one=True)
+            _write_synthetic_csv(p_zero, flat_plus_one=False)
+            raw_lap, min_n, max_n, max_m, stripped_lap = shm.load_raw_counts(p_lap)
+            raw_zero, _, _, _, stripped_zero = shm.load_raw_counts(p_zero)
+            self.assertEqual((min_n, max_n, max_m), (2, 16, 16))
+            self.assertEqual(stripped_lap, len(raw_lap))
+            self.assertEqual(stripped_zero, 0)
+            self.assertAlmostEqual(sum(raw_lap[("A", 0, "*", "*", 2)]), sum(raw_zero[("A", 0, "*", "*", 2)]))
+
+    def test_rc_class_pooling(self):
+        self.assertEqual(shm._rc_class("A", 0), shm._rc_class("T", 1))
+        self.assertEqual(shm._rc_class("T", 0), shm._rc_class("A", 1))
+        self.assertEqual(shm._rc_class("C", 0), shm._rc_class("G", 1))
+        self.assertEqual(shm._rc_class("G", 0), shm._rc_class("C", 1))
+        self.assertNotEqual(shm._rc_class("A", 0), shm._rc_class("A", 1))
+
+    def test_smooth_extends_past_max_n_and_normalizes(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src.csv")
+            out = os.path.join(td, "out.csv.gz")
+            _write_synthetic_csv(src, max_n=16, max_m=16, flat_plus_one=True)
+            res = subprocess.run(
+                [sys.executable, "-I", os.path.join(SCRIPTS_DIR, "smooth_hp_model.py"),
+                 src, out, "--max-n", "24", "--max-m", "28"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("max_n=24, max_m=28", res.stderr)
+            # Verify every row sums to ~1 and has monotonic Student-t tails at n=24
+            raw_out, min_n, max_n, max_m, _ = shm.load_raw_counts(out)
+            self.assertEqual((min_n, max_n, max_m), (2, 24, 28))
+            probs_24 = {}
+            with gzip.open(out, "rt") as f:
+                hdr = f.readline().strip()
+                self.assertEqual(hdr, shm.HEADER)
+                for line in f:
+                    p = line.rstrip("\n").split(",")
+                    if p[0] == "A" and p[1] == "0" and p[2] == "*" and p[3] == "*" and int(p[4]) == 24:
+                        probs_24[int(p[5])] = float(p[7])
+            self.assertEqual(len(probs_24), 29)
+            self.assertAlmostEqual(sum(probs_24.values()), 1.0, places=5)
+            # Far tail m=0 must be strictly lower than near tail m=20 (no flat Laplace cliff)
+            self.assertLess(probs_24[0], probs_24[20])
+
+            # Round-trip load in build/libplegma.so if present
+            so_path = os.path.join(REPO_ROOT, "build", "libplegma.so")
+            if os.path.exists(so_path):
+                plain = os.path.join(td, "out.csv")
+                with gzip.open(out, "rb") as src_f, open(plain, "wb") as dst_f:
+                    dst_f.write(src_f.read())
+                lib = ctypes.CDLL(so_path)
+                lib.plegma_model_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+                lib.plegma_model_load.restype = ctypes.c_void_p
+                lib.plegma_model_free.argtypes = [ctypes.c_void_p]
+                eb = ctypes.create_string_buffer(512)
+                hp = lib.plegma_model_load(plain.encode(), eb, 512)
+                self.assertTrue(hp, f"libplegma failed to load smoothed CSV: {eb.value.decode()}")
+                lib.plegma_model_free(hp)
+
+
+if __name__ == "__main__":
+    unittest.main()
