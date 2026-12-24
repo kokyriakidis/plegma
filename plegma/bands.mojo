@@ -115,6 +115,8 @@ struct _Paths(Movable):
     """The alignments' letters of each kind, summed over the sequences."""
     var copying: Int
     """Inserted letters the same as a consensus letter beside them."""
+    var copying_del: Int
+    """Deleted consensus letters the same as a consensus letter beside them."""
     var worker_aligners: List[Aligner]
     var uniq_first: List[Int]
     var uniq_k: List[Int]
@@ -144,6 +146,7 @@ struct _Paths(Movable):
         self.inserted = 0
         self.deleted = 0
         self.copying = 0
+        self.copying_del = 0
         self.worker_aligners = List[Aligner]()
         self.uniq_first = List[Int]()
         self.uniq_k = List[Int]()
@@ -192,6 +195,7 @@ struct _Paths(Movable):
         self.inserted = 0
         self.deleted = 0
         self.copying = 0
+        self.copying_del = 0
 
         self._collect_unique_members(realigned, sequences, members, weights)
         self._align_missing(aligner, realigned, consensus, sequences, anchors, threads)
@@ -335,7 +339,7 @@ struct _Paths(Movable):
                 for b in range(stride):
                     self.discord[b] += self.w_discord[dbase + b]
                     self.cover[b] += self.w_cover[dbase + b]
-            var sb = slot * 7
+            var sb = slot * 8
             self.total += self.w_stats[sb]
             self.spanned += self.w_stats[sb + 1]
             self.matched += self.w_stats[sb + 2]
@@ -343,6 +347,7 @@ struct _Paths(Movable):
             self.inserted += self.w_stats[sb + 4]
             self.deleted += self.w_stats[sb + 5]
             self.copying += self.w_stats[sb + 6]
+            self.copying_del += self.w_stats[sb + 7]
 
     def _unpack(
         mut self,
@@ -367,8 +372,8 @@ struct _Paths(Movable):
         for b in range(blocks * stride):
             self.w_discord[b] = 0
             self.w_cover[b] = 0
-        self.w_stats.resize(unpack_workers * 7, 0)
-        for s in range(unpack_workers * 7):
+        self.w_stats.resize(unpack_workers * 8, 0)
+        for s in range(unpack_workers * 8):
             self.w_stats[s] = 0
         var enter_p = self.enter.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var leave_p = self.leave.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -414,6 +419,7 @@ struct _Paths(Movable):
             var s_inserted = 0
             var s_deleted = 0
             var s_copying = 0
+            var s_copying_del = 0
             while True:
                 var u = Int(taken.fetch_add(1))
                 if u >= n_uniq:
@@ -443,8 +449,9 @@ struct _Paths(Movable):
                     s_inserted,
                     s_deleted,
                     s_copying,
+                    s_copying_del,
                 )
-            var sb = slot * 7
+            var sb = slot * 8
             ws_p[unsafe_offset=sb] = s_total
             ws_p[unsafe_offset=sb + 1] = s_spanned
             ws_p[unsafe_offset=sb + 2] = s_matched
@@ -452,6 +459,7 @@ struct _Paths(Movable):
             ws_p[unsafe_offset=sb + 4] = s_inserted
             ws_p[unsafe_offset=sb + 5] = s_deleted
             ws_p[unsafe_offset=sb + 6] = s_copying
+            ws_p[unsafe_offset=sb + 7] = s_copying_del
 
         spread(unpack_worker, unpack_workers, unpack_workers)
         self._reduce_unpack_stats(unpack_workers, blocks, stride)
@@ -479,6 +487,7 @@ def _unpack_one_alignment(
     mut s_inserted: Int,
     mut s_deleted: Int,
     mut s_copying: Int,
+    mut s_copying_del: Int,
 ):
     """Walks one alignment's CIGAR into row `k` of `enter`/`leave`, its span, discord/cover tallies, and stats."""
     s_total += w * found.cost
@@ -510,6 +519,10 @@ def _unpack_one_alignment(
         elif ch == 68:  # 'D'
             s_deleted += w * n
             for _ in range(n):
+                if (i > 0 and consensus[i] == consensus[i - 1]) or (
+                    i + 1 < length and consensus[i] == consensus[i + 1]
+                ):
+                    s_copying_del += w
                 leave_p[unsafe_offset=base + i] = Int32(j)
                 wd_p[unsafe_offset=dbase + i] += Int32(w)
                 i += 1

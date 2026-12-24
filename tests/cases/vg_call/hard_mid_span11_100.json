@@ -139,8 +139,8 @@
     },
     {
       "id": "chr20_54469376_54469402_1_116010303_116010317",
-      "description": "vg call span11_100_hard_pass: chr20:54469376-54469402.1.116010303_116010317 (span=26, d_called=4, d_vg=4, d_plegma=0)",
-      "status": "pass",
+      "description": "vg call span11_100_hard_pass: chr20:54469376-54469402.1.116010303_116010317 (span=26, d_called=4, d_vg=4, d_plegma=0) [xfail: median read is 21A+T vs 25A+T truth without HiFi HP model; previously passed only via +4A pair-HMM deletion-entropy inflation]",
+      "status": "xfail",
       "kind": "consensus",
       "source": "dumpP6:chr20:54469376-54469402.1.116010303_116010317",
       "input": {
@@ -918,7 +918,7 @@
     {
       "id": "chr20_33803493_33803519_1_114970088_114970105",
       "description": "vg call span11_100_hard_xfail: chr20:33803493-33803519.1.114970088_114970105 (span=26, d_called=0, d_vg=0, d_plegma=4)",
-      "status": "xfail",
+      "status": "pass",
       "kind": "consensus",
       "source": "dumpP6:chr20:33803493-33803519.1.114970088_114970105",
       "input": {
@@ -961,7 +961,7 @@
     {
       "id": "chr20_42849056_42849088_1_115327643_115327652",
       "description": "vg call span11_100_hard_xfail: chr20:42849056-42849088.1.115327643_115327652 (span=32, d_called=0, d_vg=0, d_plegma=4)",
-      "status": "xfail",
+      "status": "pass",
       "kind": "consensus",
       "source": "dumpP6:chr20:42849056-42849088.1.115327643_115327652",
       "input": {

@@ -8,6 +8,8 @@ from std.sys import simd_width_of
 from karan import Aligner
 from karan.common import spread, thread_count
 
+from .kernel import BOTH
+
 from .bands import (
     _Bands,
     _LikelyWorker,
@@ -40,6 +42,9 @@ comptime MIN_INSERTED = 20
 neighbour was all of them, and the stage was left out."""
 comptime MIN_LIKELY_LEN = 20
 """Minimum consensus length for pair-HMM rate estimation; shorter windows cannot reliably estimate error/copying rates."""
+comptime MAX_COPYING_DEL_LEN = 60
+"""Maximum consensus length for the combined inserted+deleted copying-indel guard; short single-locus windows have no
+non-repetitive flanks, so deletion-dominated homopolymers stop `_likely` without affecting multi-kb regions."""
 comptime RUN_GAIN = 1.0
 """A likelihood edit lengthening a run (a letter inserted beside its like, or a one-letter unit copied) gains at
 least this much."""
@@ -1027,11 +1032,27 @@ def _likely(
     ref paths = scratch.paths
     ref site = scratch.site
     var dirty = List[Bool](length=len(current) + 1, fill=True)
+    var all_both = True
+    var max_read_len = 0
+    for k in range(count):
+        var m = members[k]
+        if len(anchors) > 0 and anchors[m] != BOTH:
+            all_both = False
+            break
+        var rl = len(sequences[m])
+        if rl > max_read_len:
+            max_read_len = rl
     var before = List[UInt8]()
     for _ in range(rounds):
         paths.fill(aligner, realigned, current, sequences, members, anchors, threads=threads)
         if paths.inserted >= MIN_INSERTED and Float64(paths.copying) > MAX_COPYING * Float64(paths.inserted):
             break
+        if len(current) <= MAX_COPYING_DEL_LEN:
+            var total_indels = paths.inserted + paths.deleted
+            if total_indels >= MIN_INSERTED and Float64(paths.copying + paths.copying_del) > MAX_COPYING * Float64(
+                total_indels
+            ):
+                break
         var length = len(current)
         var letters = Float64(max(1, paths.spanned))
         var pd = min(0.3, max(1e-4, Float64(paths.deleted) / letters))
@@ -1074,6 +1095,8 @@ def _likely(
             break
         var marks = List[Int]()
         var next = _applied(current, edits, marks)
+        if all_both and len(current) <= max_read_len and len(next) > max_read_len:
+            break
         if next == before:
             break
         before = current^

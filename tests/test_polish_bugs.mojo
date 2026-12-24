@@ -243,5 +243,84 @@ def test_b8_short_window_likelihood_no_homopolymer_inflation() raises:
     assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "AAAT")
 
 
+def test_b9_likely_does_not_inflate_past_longest_anchored_read() raises:
+    """B9. On fully-anchored read sets (modeled on chr21_16756434_16756457, max read 24 bp), deletion entropy in
+    `_likely` previously inflated the consensus to 30 bp, longer than every input read."""
+    var raw: List[String] = [
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAATCTG",
+        "AAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA",
+    ]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    var max_len = 0
+    for i in range(len(raw)):
+        var b = List[UInt8](raw[i].as_bytes())
+        if len(b) > max_len:
+            max_len = len(b)
+        seqs.append(b^)
+        members.append(i)
+    var start = List[UInt8]("AAAAAAAAAAAAAAAAAATCTG".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_true(
+        len(out) <= max_len,
+        String(t"expected consensus length <= max read length {max_len}, got {len(out)}"),
+    )
+
+
+def test_b10_short_window_deletion_copying_guard() raises:
+    """B10. On short windows (<= MAX_COPYING_DEL_LEN), deletion-dominated homopolymers where >70% of indels copy a
+    neighbour must stop `_likely` so deletion entropy does not inflate the run (chr20_33803493 / chr20_42849056)."""
+    var raw: List[String] = [
+        "AAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAGG",
+        "AAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAGGG",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAGGG",
+    ]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(len(raw)):
+        seqs.append(List[UInt8](raw[i].as_bytes()))
+        members.append(i)
+    var start = List[UInt8]("AAAAAAAAAAAAAAAAAAAAAAAGGG".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "AAAAAAAAAAAAAAAAAAAAAAAGGG")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
