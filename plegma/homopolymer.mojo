@@ -178,6 +178,78 @@ struct _Fields:
         return count
 
 
+def _parse_csv_row(
+    at: Pointer[UInt8, _],
+    line_start: Int,
+    line_end: Int,
+    line_number: Int,
+    source: String,
+    mut keys: List[Int],
+    mut ms: List[Int],
+    mut counts: List[Int],
+    mut values: List[Float64],
+    mut n_count: Int,
+    mut m_count: Int,
+) raises:
+    """Parses and validates one non-empty CSV line into the parallel column lists."""
+    var fields = _Fields(line_start, line_end)
+    var base = fields.flank(at)
+    var strand = fields.integer(at)
+    var left = fields.flank(at)
+    var right = fields.flank(at)
+    var n = fields.integer(at)
+    var m = fields.integer(at)
+    var count = fields.integer(at)
+    fields.skip(at)
+    var value = fields.decimal(at)
+    if fields.at != line_end:
+        raise Error(t"homopolymer model {source}: line {line_number}: 9 fields expected")
+    if base == FLANK_UNKNOWN or strand > 1 or n < 2 or not isfinite(value) or value > 0.0:
+        raise Error(t"homopolymer model {source}: line {line_number}: out of range")
+    if n > MAX_RUN or m > MAX_RUN:
+        raise Error(t"homopolymer model {source}: line {line_number}: a run past {MAX_RUN} letters")
+    n_count = max(n_count, n + 1)
+    m_count = max(m_count, m + 1)
+    keys.append((((base * _STRANDS + strand) * _FLANKS + left) * _FLANKS + right) << 16 | n)
+    ms.append(m)
+    counts.append(count)
+    values.append(value)
+
+
+def _parse_csv_lines(
+    bytes: Span[UInt8, _],
+    source: String,
+    mut keys: List[Int],
+    mut ms: List[Int],
+    mut counts: List[Int],
+    mut values: List[Float64],
+    mut n_count: Int,
+    mut m_count: Int,
+) raises:
+    """Validates the CSV header and parses every non-empty row in `bytes`."""
+    var line_start = 0
+    var line_number = 0
+    var at = bytes.unsafe_ptr()
+    while line_start < len(bytes):
+        var line_end = line_start
+        while line_end < len(bytes) and bytes[line_end] != _NEWLINE:
+            line_end += 1
+        var next = line_end + 1
+        if line_end > line_start and bytes[line_end - 1] == _RETURN:
+            line_end -= 1
+        line_number += 1
+        if line_number == 1:
+            if String(unsafe_from_utf8=bytes[line_start:line_end]) != HEADER:
+                raise Error(t"homopolymer model {source}: not shasta2's csv header")
+            line_start = next
+            continue
+        if line_end > line_start:
+            _parse_csv_row(at, line_start, line_end, line_number, source, keys, ms, counts, values, n_count, m_count)
+        line_start = next
+    if len(keys) == 0:
+        raise Error(t"homopolymer model {source}: empty")
+
+
 struct HomopolymerModel(Copyable, Movable):
     """A homopolymer model read from shasta2's csv (`load` a file, `parse` its text); empty (`loaded` false) by default. Log probabilities in
     dB, as the file writes them."""
@@ -220,10 +292,7 @@ struct HomopolymerModel(Copyable, Movable):
     def parse(text: String, source: String = "text") raises -> HomopolymerModel:
         """The model in `text`, shasta2's csv (a caller holding it in memory, as shasta2 embeds its models); `source`
         names it in errors."""
-        var path = source
         var bytes = text.as_bytes()
-        var line_start = 0
-        var line_number = 0
         # A line is some 30 bytes.
         var lines = len(bytes) // 24 + 1
         var keys = List[Int](capacity=lines)
@@ -232,99 +301,80 @@ struct HomopolymerModel(Copyable, Movable):
         var values = List[Float64](capacity=lines)
         var n_count = 0
         var m_count = 0
-        while line_start < len(bytes):
-            var line_end = line_start
-            while line_end < len(bytes) and bytes[line_end] != _NEWLINE:
-                line_end += 1
-            var next = line_end + 1
-            if line_end > line_start and bytes[line_end - 1] == _RETURN:
-                line_end -= 1
-            line_number += 1
-            if line_number == 1:
-                if String(unsafe_from_utf8=bytes[line_start:line_end]) != HEADER:
-                    raise Error(t"homopolymer model {path}: not shasta2's csv header")
-                line_start = next
-                continue
-            if line_end == line_start:
-                line_start = next
-                continue
-            var fields = _Fields(line_start, line_end)
-            var at = bytes.unsafe_ptr()
-            var base = fields.flank(at)
-            var strand = fields.integer(at)
-            var left = fields.flank(at)
-            var right = fields.flank(at)
-            var n = fields.integer(at)
-            var m = fields.integer(at)
-            var count = fields.integer(at)
-            fields.skip(at)
-            var value = fields.decimal(at)
-            if fields.at != line_end:
-                raise Error(t"homopolymer model {path}: line {line_number}: 9 fields expected")
-            if base == FLANK_UNKNOWN or strand > 1 or n < 2 or not isfinite(value) or value > 0.0:
-                raise Error(t"homopolymer model {path}: line {line_number}: out of range")
-            if n > MAX_RUN or m > MAX_RUN:
-                raise Error(t"homopolymer model {path}: line {line_number}: a run past {MAX_RUN} letters")
-            n_count = max(n_count, n + 1)
-            m_count = max(m_count, m + 1)
-            keys.append((((base * _STRANDS + strand) * _FLANKS + left) * _FLANKS + right) << 16 | n)
-            ms.append(m)
-            counts.append(count)
-            values.append(value)
-            line_start = next
-        if len(keys) == 0:
-            raise Error(t"homopolymer model {path}: empty")
+        _parse_csv_lines(bytes, source, keys, ms, counts, values, n_count, m_count)
         var model = HomopolymerModel()
-        model.n_count = n_count
-        model.m_count = m_count
-        var rows = 4 * _STRANDS * _FLANKS * _FLANKS * n_count
-        model.present = List[Bool](length=rows, fill=False)
-        model.table = List[Float64](length=rows * m_count, fill=1.0)
         var prior = List[Float64](length=n_count, fill=0.0)
+        model._populate_tables(source, keys, ms, counts, values, n_count, m_count, prior)
+        model._validate_rows(source)
+        model.log_prior = model._compute_log_prior(prior)
+        model._resolve()
+        return model^
+
+    def _populate_tables(
+        mut self,
+        source: String,
+        keys: List[Int],
+        ms: List[Int],
+        counts: List[Int],
+        values: List[Float64],
+        n_count: Int,
+        m_count: Int,
+        mut prior: List[Float64],
+    ) raises:
+        """Allocates and fills `present`, `table`, and `*`-row `prior` counts from parsed CSV columns."""
+        self.n_count = n_count
+        self.m_count = m_count
+        var rows = 4 * _STRANDS * _FLANKS * _FLANKS * n_count
+        self.present = List[Bool](length=rows, fill=False)
+        self.table = List[Float64](length=rows * m_count, fill=1.0)
         for k in range(len(keys)):
             var row = (keys[k] >> 16) * n_count + (keys[k] & 0xFFFF)
-            model.present[row] = True
+            self.present[row] = True
             var at = row * m_count + ms[k]
-            if model.table[at] <= 0.0:
-                raise Error(t"homopolymer model {path}: a line twice")
-            model.table[at] = values[k]
+            if self.table[at] <= 0.0:
+                raise Error(t"homopolymer model {source}: a line twice")
+            self.table[at] = values[k]
             # Any flanks (`*` on both sides): the prior's counts.
             if (keys[k] >> 16) % (_FLANKS * _FLANKS) == FLANK_UNKNOWN * _FLANKS + FLANK_UNKNOWN:
                 prior[keys[k] & 0xFFFF] += Float64(counts[k])
-        # Every row present is whole; a flanks' row needs its `*` row; every base and strand has `*` rows.
+
+    def _validate_rows(self, source: String) raises:
+        """Checks every present row is whole, every flank row has its `*` row, and every base/strand has `*` rows."""
         for base in range(4):
             for strand in range(2):
                 var any_star = False
                 for left in range(_FLANKS):
                     for right in range(_FLANKS):
-                        for n in range(n_count):
-                            if not model.present[model._row(base, strand, left, right, n)]:
+                        for n in range(self.n_count):
+                            if not self.present[self._row(base, strand, left, right, n)]:
                                 continue
-                            var star = model._row(base, strand, FLANK_UNKNOWN, FLANK_UNKNOWN, n)
+                            var star = self._row(base, strand, FLANK_UNKNOWN, FLANK_UNKNOWN, n)
                             if left == FLANK_UNKNOWN and right == FLANK_UNKNOWN:
                                 any_star = True
-                            elif not model.present[star]:
-                                raise Error(t"homopolymer model {path}: a flanks' row without its * row")
-                            var at = model._at(base, strand, left, right, n)
-                            for m in range(m_count):
-                                if model.table[at + m] > 0.0:
-                                    raise Error(t"homopolymer model {path}: a row missing a line")
+                            elif not self.present[star]:
+                                raise Error(t"homopolymer model {source}: a flanks' row without its * row")
+                            var at = self._at(base, strand, left, right, n)
+                            for m in range(self.m_count):
+                                if self.table[at + m] > 0.0:
+                                    raise Error(t"homopolymer model {source}: a row missing a line")
                 if not any_star:
-                    raise Error(t"homopolymer model {path}: a base and strand without * rows")
+                    raise Error(t"homopolymer model {source}: a base and strand without * rows")
+
+    def _compute_log_prior(self, mut prior: List[Float64]) -> List[Float64]:
+        """Adds one pseudocount to each present `n` and converts counts to `10 log10 P(n)`."""
         var total = 0.0
-        for n in range(n_count):
+        for n in range(self.n_count):
             var any_base = False
             for base in range(4):
-                any_base = any_base or model.present[model._row(base, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
+                any_base = any_base or self.present[self._row(base, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
             if any_base:
                 prior[n] += 1.0
             total += prior[n]
-        model.log_prior = List[Float64](length=n_count, fill=-Float64.max)
-        for n in range(n_count):
+        var log_prior = List[Float64](length=self.n_count, fill=-Float64.max)
+        for n in range(self.n_count):
             if prior[n] > 0.0:
-                model.log_prior[n] = 10.0 * log10(prior[n] / total)
-        model._resolve()
-        return model^
+                log_prior[n] = 10.0 * log10(prior[n] / total)
+        return log_prior^
 
     @staticmethod
     def _avg_db(a: Float64, b: Float64) -> Float64:

@@ -54,60 +54,56 @@ def _same(seq: List[UInt8], first: Int, last: Int, consensus: List[UInt8], s: In
     return True
 
 
-def _score_edit_read(
-    paths: _Paths,
-    sequences: List[List[UInt8]],
-    unique: List[Int],
-    weight: List[Int],
+def _fill_edit_exact_gains(
     current: List[UInt8],
     s: Int,
     e: Int,
     top: Int,
-    length: Int,
+    columns: Int,
     site: List[Bool],
     block_at: List[Int],
     block_period: List[Int],
-    block_copy: List[Bool],
+    wk: Int32,
+    mut gains: List[Int32],
+    mut block_gain: List[Int32],
+    gain_base: Int,
+    block_base: Int,
+):
+    """Applies exact-match negative gains when a read spans `s..e` with no edits."""
+    for c in range(columns):
+        var i = s + c
+        if i >= top or not site[i]:
+            continue
+        var row = gain_base + c * SLOTS
+        for x in range(4):
+            gains[row + x] -= wk
+        if i < e:
+            gains[row + 4] -= wk
+            var own = _code(current[i])
+            for x in range(4):
+                gains[row + 5 + x] -= Int32(0) if x == own else wk
+    for b in range(len(block_at)):
+        block_gain[block_base + b] -= wk * Int32(block_period[b])
+
+
+def _fill_edit_dp(
+    paths: _Paths,
+    seq: List[UInt8],
+    current: List[UInt8],
+    s: Int,
+    e: Int,
     k: Int,
+    first: Int,
+    last: Int,
+    free_start: Bool,
+    free_end: Bool,
     mut bands: _Bands,
     mut forward: List[Int32],
     mut backward: List[Int32],
-    mut copied: List[Int32],
-    mut ahead: List[Int32],
-    mut gains: List[Int32],
-    mut block_gain: List[Int32],
-    gain_base: Int = 0,
-    block_base: Int = 0,
-):
-    """Scores one unique read `k` across segment `s..e`, accumulating weighted edit-distance gains into `gains` and
-    `block_gain` (at `gain_base` / `block_base`)."""
-    if paths.span_end[k] <= s or paths.span_start[k] >= e:
-        return
+) -> Int32:
+    """Fills forward and backward edit-distance matrices in `bands` and returns the baseline segment cost."""
     var columns = e - s + 1
     var c_last = columns - 1
-    var free_start = paths.span_start[k] > s
-    var free_end = paths.span_end[k] < e
-    ref seq = sequences[unique[k]]
-    var wk = Int32(weight[k])
-    var kb = k * paths.stride
-    var first = Int(paths.enter[kb + s])
-    var last = Int(paths.enter[kb + e]) if e < length else Int(paths.leave[kb + length])
-    if not free_start and not free_end and _same(seq, first, last, current, s, e):
-        for c in range(columns):
-            var i = s + c
-            if i >= top or not site[i]:
-                continue
-            var row = gain_base + c * SLOTS
-            for x in range(4):
-                gains[row + x] -= wk
-            if i < e:
-                gains[row + 4] -= wk
-                var own = _code(current[i])
-                for x in range(4):
-                    gains[row + 5 + x] -= Int32(0) if x == own else wk
-        for b in range(len(block_at)):
-            block_gain[block_base + b] -= wk * Int32(block_period[b])
-        return
     bands.fill(paths, k, s, e, first, last)
     forward.resize(bands.start[columns], INF)
     for j in range(bands.low[0], bands.high[0] + 1):
@@ -126,7 +122,29 @@ def _score_edit_read(
         backward[bands.start[c_last] + j - bands.low[c_last]] = Int32(last - j)
     for c in reversed(range(c_last)):
         _backward_column(backward, bands, c, seq, current[s + c], first, last, free_start, free_end)
-    var base = backward[bands.start[0]]
+    return backward[bands.start[0]]
+
+
+def _accumulate_edit_site_gains(
+    seq: List[UInt8],
+    s: Int,
+    e: Int,
+    top: Int,
+    columns: Int,
+    site: List[Bool],
+    first: Int,
+    last: Int,
+    free_start: Bool,
+    free_end: Bool,
+    bands: _Bands,
+    forward: List[Int32],
+    backward: List[Int32],
+    base: Int32,
+    wk: Int32,
+    mut gains: List[Int32],
+    gain_base: Int,
+):
+    """Accumulates single-letter insert, delete, and substitute edit-distance gains across site columns."""
     for c in range(columns):
         var i = s + c
         if i >= top or not site[i]:
@@ -177,6 +195,30 @@ def _score_edit_read(
             gains[row + 4] += wk * (base - deleted)
             for x in range(4):
                 gains[row + 5 + x] += wk * (base - min(min(deleted + 1, unread_next), min(through + 1, through_by[x])))
+
+
+def _accumulate_edit_block_gains(
+    seq: List[UInt8],
+    current: List[UInt8],
+    s: Int,
+    first: Int,
+    last: Int,
+    free_start: Bool,
+    free_end: Bool,
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+    bands: _Bands,
+    forward: List[Int32],
+    backward: List[Int32],
+    base: Int32,
+    wk: Int32,
+    mut copied: List[Int32],
+    mut ahead: List[Int32],
+    mut block_gain: List[Int32],
+    block_base: Int,
+):
+    """Accumulates whole-repeat-unit delete and copy edit-distance gains into `block_gain`."""
     for b in range(len(block_at)):
         var c = block_at[b] - s
         var p = block_period[b]
@@ -208,6 +250,91 @@ def _score_edit_read(
             for j in range(lo, hi + 1):
                 best = min(best, copied[j - lo] + backward[bands.start[c] + j - lo])
         block_gain[block_base + b] += wk * (base - min(best, base + Int32(p)))
+
+
+def _score_edit_read(
+    paths: _Paths,
+    sequences: List[List[UInt8]],
+    unique: List[Int],
+    weight: List[Int],
+    current: List[UInt8],
+    s: Int,
+    e: Int,
+    top: Int,
+    length: Int,
+    site: List[Bool],
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+    k: Int,
+    mut bands: _Bands,
+    mut forward: List[Int32],
+    mut backward: List[Int32],
+    mut copied: List[Int32],
+    mut ahead: List[Int32],
+    mut gains: List[Int32],
+    mut block_gain: List[Int32],
+    gain_base: Int = 0,
+    block_base: Int = 0,
+):
+    """Scores one unique read `k` across segment `s..e`, accumulating weighted edit-distance gains into `gains` and
+    `block_gain` (at `gain_base` / `block_base`)."""
+    if paths.span_end[k] <= s or paths.span_start[k] >= e:
+        return
+    var columns = e - s + 1
+    var free_start = paths.span_start[k] > s
+    var free_end = paths.span_end[k] < e
+    ref seq = sequences[unique[k]]
+    var wk = Int32(weight[k])
+    var kb = k * paths.stride
+    var first = Int(paths.enter[kb + s])
+    var last = Int(paths.enter[kb + e]) if e < length else Int(paths.leave[kb + length])
+    if not free_start and not free_end and _same(seq, first, last, current, s, e):
+        _fill_edit_exact_gains(
+            current, s, e, top, columns, site, block_at, block_period, wk, gains, block_gain, gain_base, block_base
+        )
+        return
+    var base = _fill_edit_dp(paths, seq, current, s, e, k, first, last, free_start, free_end, bands, forward, backward)
+    _accumulate_edit_site_gains(
+        seq,
+        s,
+        e,
+        top,
+        columns,
+        site,
+        first,
+        last,
+        free_start,
+        free_end,
+        bands,
+        forward,
+        backward,
+        base,
+        wk,
+        gains,
+        gain_base,
+    )
+    _accumulate_edit_block_gains(
+        seq,
+        current,
+        s,
+        first,
+        last,
+        free_start,
+        free_end,
+        block_at,
+        block_period,
+        block_copy,
+        bands,
+        forward,
+        backward,
+        base,
+        wk,
+        copied,
+        ahead,
+        block_gain,
+        block_base,
+    )
 
 
 def _pick_segment_edits(
@@ -261,6 +388,37 @@ def _pick_segment_edits(
         if alone:
             break
     return out^
+
+
+def _append_segment_edits(se: _SegmentEdits, mut edits: _SegmentEdits):
+    """Appends all edits from `se` onto `edits`."""
+    for t in range(len(se.starts)):
+        edits.starts.append(se.starts[t])
+        edits.ends.append(se.ends[t])
+        edits.texts.append(se.texts[t].copy())
+
+
+def _reduce_edit_task_gains(
+    workers: List[_EditWorker],
+    flat_workers: Int,
+    total_gains: Int,
+    total_blocks: Int,
+    mut gains: List[Int32],
+    mut block_gain: List[Int32],
+):
+    """Sums per-worker exact Int32 gain arrays into `gains` and `block_gain`."""
+    gains.resize(total_gains, 0)
+    for x in range(total_gains):
+        gains[x] = 0
+    block_gain.resize(total_blocks, 0)
+    for b in range(total_blocks):
+        block_gain[b] = 0
+    for slot in range(flat_workers):
+        ref w = workers[slot]
+        for x in range(total_gains):
+            gains[x] += w.gains[x]
+        for b in range(total_blocks):
+            block_gain[b] += w.block_gain[b]
 
 
 def _edits_by_task(
@@ -396,18 +554,7 @@ def _edits_by_task(
             )
 
     spread(score_edit_flat, flat_workers, flat_workers)
-    gains.resize(total_gains, 0)
-    for x in range(total_gains):
-        gains[x] = 0
-    block_gain.resize(total_blocks, 0)
-    for b in range(total_blocks):
-        block_gain[b] = 0
-    for slot in range(flat_workers):
-        ref w = scratch.edit_workers[slot]
-        for x in range(total_gains):
-            gains[x] += w.gains[x]
-        for b in range(total_blocks):
-            block_gain[b] += w.block_gain[b]
+    _reduce_edit_task_gains(scratch.edit_workers, flat_workers, total_gains, total_blocks, gains, block_gain)
     for idx in range(n_active):
         var s = seg_s[idx]
         var e = seg_e[idx]
@@ -425,10 +572,59 @@ def _edits_by_task(
             gain_off[idx + 1] - gain_off[idx],
             block_off[idx],
         )
-        for t in range(len(se.starts)):
-            edits.starts.append(se.starts[t])
-            edits.ends.append(se.ends[t])
-            edits.texts.append(se.texts[t].copy())
+        _append_segment_edits(se, edits)
+
+
+def _score_edit_segment(
+    mut w: _EditWorker,
+    paths: _Paths,
+    sequences: List[List[UInt8]],
+    unique: List[Int],
+    weight: List[Int],
+    current: List[UInt8],
+    site: List[Bool],
+    mask: RepeatMask,
+    one_each: Bool,
+    s: Int,
+    e: Int,
+    length: Int,
+    count: Int,
+) -> _SegmentEdits:
+    """Scores every unique read across segment `s..e` on worker `w` and picks its best edits."""
+    var top = e + 1 if e == length else e
+    w.gains.resize((top - s) * SLOTS, 0)
+    for x in range(len(w.gains)):
+        w.gains[x] = 0
+    _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
+    w.block_gain.resize(len(w.block_at), 0)
+    for b in range(len(w.block_gain)):
+        w.block_gain[b] = 0
+    for k in range(count):
+        _score_edit_read(
+            paths,
+            sequences,
+            unique,
+            weight,
+            current,
+            s,
+            e,
+            top,
+            length,
+            site,
+            w.block_at,
+            w.block_period,
+            w.block_copy,
+            k,
+            w.bands,
+            w.forward,
+            w.backward,
+            w.copied,
+            w.ahead,
+            w.gains,
+            w.block_gain,
+        )
+    var alone = one_each or mask.covers(s, e)
+    return _pick_segment_edits(current, s, alone, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain)
 
 
 def _edits_by_segment(
@@ -451,7 +647,6 @@ def _edits_by_segment(
     var length = len(current)
     var count = len(unique)
     var n_active = len(active)
-    # Segment by segment, each on one worker (one worker: the caller's thread).
     var seg_workers = thread_count(threads, n_active)
     while len(scratch.edit_workers) < seg_workers:
         scratch.edit_workers.append(_EditWorker())
@@ -488,52 +683,25 @@ def _edits_by_segment(
                 return
             var idx = Int(seg_order[pos] & 0xFFFFFFFF)
             var g = active[idx]
-            var s = bounds[g]
-            var e = bounds[g + 1]
-            var top = e + 1 if e == length else e
-            w.gains.resize((top - s) * SLOTS, 0)
-            for x in range(len(w.gains)):
-                w.gains[x] = 0
-            _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
-            w.block_gain.resize(len(w.block_at), 0)
-            for b in range(len(w.block_gain)):
-                w.block_gain[b] = 0
-            for k in range(count):
-                _score_edit_read(
-                    paths,
-                    sequences,
-                    unique,
-                    weight,
-                    current,
-                    s,
-                    e,
-                    top,
-                    length,
-                    site,
-                    w.block_at,
-                    w.block_period,
-                    w.block_copy,
-                    k,
-                    w.bands,
-                    w.forward,
-                    w.backward,
-                    w.copied,
-                    w.ahead,
-                    w.gains,
-                    w.block_gain,
-                )
-            var alone = one_each or mask.covers(s, e)
-            seg_edits_p[unsafe_offset=idx] = _pick_segment_edits(
-                current, s, alone, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
+            seg_edits_p[unsafe_offset=idx] = _score_edit_segment(
+                w,
+                paths,
+                sequences,
+                unique,
+                weight,
+                current,
+                site,
+                mask,
+                one_each,
+                bounds[g],
+                bounds[g + 1],
+                length,
+                count,
             )
 
     spread(score_edit_segments, seg_workers, seg_workers)
     for idx in range(n_active):
-        ref se = seg_edits[idx]
-        for t in range(len(se.starts)):
-            edits.starts.append(se.starts[t])
-            edits.ends.append(se.ends[t])
-            edits.texts.append(se.texts[t].copy())
+        _append_segment_edits(seg_edits[idx], edits)
 
 
 def polish(

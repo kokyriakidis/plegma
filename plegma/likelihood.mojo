@@ -98,37 +98,19 @@ struct _LikelyEdit(Copyable, Movable):
         self.text = List[UInt8]()
 
 
-def _score_likely_read(
-    paths: _Paths,
-    sequences: List[List[UInt8]],
-    members: List[Int],
+def _fill_likely_forward(
+    seq: List[UInt8],
     current: List[UInt8],
     s: Int,
-    e: Int,
-    top: Int,
-    length: Int,
-    site: List[Bool],
-    block_at: List[Int],
-    block_period: List[Int],
-    block_copy: List[Bool],
+    columns: Int,
+    first: Int,
     rates: _HmmRates,
-    k: Int,
-    mut bands: _Bands,
+    bands: _Bands,
     mut forward: List[Float64],
     mut slotted: List[Float64],
-    mut backward: List[Float64],
     mut forward_scale: List[Float64],
-    mut backward_scale: List[Float64],
-    mut copied: List[Float64],
-    mut ahead: List[Float64],
-    mut gains: List[Float64],
-    mut block_gain: List[Float64],
 ):
-    """Computes read `k`'s forward/backward pair-HMM DP over segment `s..e` and adds its log-likelihood gains into
-    `gains` and `block_gain`."""
-    if paths.span_start[k] > s or paths.span_end[k] < e:
-        return
-    var columns = e - s + 1
+    """Fills pair-HMM forward, slotted, and log-scale arrays across `columns`."""
     var c_last = columns - 1
     var pd = rates.pd
     var stay = rates.stay
@@ -136,17 +118,6 @@ def _score_likely_read(
     var kept = rates.kept
     var right = rates.right
     var wrong = rates.wrong
-    ref seq = sequences[members[k]]
-    var kb = k * paths.stride
-    var first = Int(paths.enter[kb + s])
-    var last = Int(paths.enter[kb + e]) if e < length else Int(paths.leave[kb + length])
-    bands.fill(paths, k, s, e, first, last)
-    var cells = bands.start[columns]
-    forward.resize(cells, 0.0)
-    slotted.resize(cells, 0.0)
-    backward.resize(cells, 0.0)
-    forward_scale.resize(columns, 0.0)
-    backward_scale.resize(columns, 0.0)
     for j in range(bands.low[0], bands.high[0] + 1):
         forward[j - bands.low[0]] = 1.0 if j == first else 0.0
     forward_scale[0] = 0.0
@@ -210,6 +181,30 @@ def _score_likely_read(
             fwd_p[unsafe_offset=nat + j - nlo] /= most
             j += 1
         forward_scale[c + 1] = forward_scale[c] + log(most)
+
+
+def _fill_likely_backward(
+    seq: List[UInt8],
+    current: List[UInt8],
+    s: Int,
+    e: Int,
+    length: Int,
+    columns: Int,
+    first: Int,
+    last: Int,
+    rates: _HmmRates,
+    bands: _Bands,
+    mut backward: List[Float64],
+    mut backward_scale: List[Float64],
+) -> Float64:
+    """Fills pair-HMM backward and log-scale arrays and returns the unscaled start probability."""
+    var c_last = columns - 1
+    var pd = rates.pd
+    var stay = rates.stay
+    var leave = rates.leave
+    var kept = rates.kept
+    var right = rates.right
+    var wrong = rates.wrong
     var lo_last = bands.low[c_last]
     var at_last = bands.start[c_last]
     for j in reversed(range(lo_last, bands.high[c_last] + 1)):
@@ -248,10 +243,32 @@ def _score_likely_read(
             bwd_p[unsafe_offset=at + bj - lo] /= most
             bj += 1
         backward_scale[c] = backward_scale[c + 1] + log(most)
-    var whole = backward[bands.start[0] + first - bands.low[0]]
-    if whole <= 0:
-        return  # the read's likelihood underflowed (a long stretch of letters before the consensus): no vote
-    var base = log(whole) + backward_scale[0]
+    return backward[bands.start[0] + first - bands.low[0]]
+
+
+def _accumulate_likely_site_gains(
+    seq: List[UInt8],
+    s: Int,
+    e: Int,
+    top: Int,
+    columns: Int,
+    last: Int,
+    site: List[Bool],
+    rates: _HmmRates,
+    bands: _Bands,
+    forward: List[Float64],
+    slotted: List[Float64],
+    backward: List[Float64],
+    forward_scale: List[Float64],
+    backward_scale: List[Float64],
+    base: Float64,
+    mut gains: List[Float64],
+):
+    """Accumulates single-letter insert, delete, and substitute log-likelihood gains across site columns."""
+    var pd = rates.pd
+    var kept = rates.kept
+    var right = rates.right
+    var wrong = rates.wrong
     for c in range(columns):
         var i = s + c
         if i >= top or not site[i]:
@@ -295,6 +312,35 @@ def _score_likely_read(
             for x in range(4):
                 var p = pd * skipped + kept * (wrong * read + (right - wrong) * read_by[x])
                 gains[row + 5 + x] += _log(p) + onward
+
+
+def _accumulate_likely_block_gains(
+    seq: List[UInt8],
+    current: List[UInt8],
+    s: Int,
+    last: Int,
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+    rates: _HmmRates,
+    bands: _Bands,
+    forward: List[Float64],
+    slotted: List[Float64],
+    backward: List[Float64],
+    forward_scale: List[Float64],
+    backward_scale: List[Float64],
+    base: Float64,
+    mut copied: List[Float64],
+    mut ahead: List[Float64],
+    mut block_gain: List[Float64],
+):
+    """Accumulates whole-repeat-unit delete and copy log-likelihood gains into `block_gain`."""
+    var pd = rates.pd
+    var stay = rates.stay
+    var leave = rates.leave
+    var kept = rates.kept
+    var right = rates.right
+    var wrong = rates.wrong
     for b in range(len(block_at)):
         var c = block_at[b] - s
         var p = block_period[b]
@@ -343,6 +389,95 @@ def _score_likely_read(
             block_gain[b] += Float64(p) * log(min(pd, stay * leave))
 
 
+def _score_likely_read(
+    paths: _Paths,
+    sequences: List[List[UInt8]],
+    members: List[Int],
+    current: List[UInt8],
+    s: Int,
+    e: Int,
+    top: Int,
+    length: Int,
+    site: List[Bool],
+    block_at: List[Int],
+    block_period: List[Int],
+    block_copy: List[Bool],
+    rates: _HmmRates,
+    k: Int,
+    mut bands: _Bands,
+    mut forward: List[Float64],
+    mut slotted: List[Float64],
+    mut backward: List[Float64],
+    mut forward_scale: List[Float64],
+    mut backward_scale: List[Float64],
+    mut copied: List[Float64],
+    mut ahead: List[Float64],
+    mut gains: List[Float64],
+    mut block_gain: List[Float64],
+):
+    """Computes read `k`'s forward/backward pair-HMM DP over segment `s..e` and adds its log-likelihood gains into
+    `gains` and `block_gain`."""
+    if paths.span_start[k] > s or paths.span_end[k] < e:
+        return
+    var columns = e - s + 1
+    ref seq = sequences[members[k]]
+    var kb = k * paths.stride
+    var first = Int(paths.enter[kb + s])
+    var last = Int(paths.enter[kb + e]) if e < length else Int(paths.leave[kb + length])
+    bands.fill(paths, k, s, e, first, last)
+    var cells = bands.start[columns]
+    forward.resize(cells, 0.0)
+    slotted.resize(cells, 0.0)
+    backward.resize(cells, 0.0)
+    forward_scale.resize(columns, 0.0)
+    backward_scale.resize(columns, 0.0)
+    _fill_likely_forward(seq, current, s, columns, first, rates, bands, forward, slotted, forward_scale)
+    var whole = _fill_likely_backward(
+        seq, current, s, e, length, columns, first, last, rates, bands, backward, backward_scale
+    )
+    if whole <= 0:
+        return  # the read's likelihood underflowed (a long stretch of letters before the consensus): no vote
+    var base = log(whole) + backward_scale[0]
+    _accumulate_likely_site_gains(
+        seq,
+        s,
+        e,
+        top,
+        columns,
+        last,
+        site,
+        rates,
+        bands,
+        forward,
+        slotted,
+        backward,
+        forward_scale,
+        backward_scale,
+        base,
+        gains,
+    )
+    _accumulate_likely_block_gains(
+        seq,
+        current,
+        s,
+        last,
+        block_at,
+        block_period,
+        block_copy,
+        rates,
+        bands,
+        forward,
+        slotted,
+        backward,
+        forward_scale,
+        backward_scale,
+        base,
+        copied,
+        ahead,
+        block_gain,
+    )
+
+
 def _pick_likely_edit(
     current: List[UInt8],
     s: Int,
@@ -379,6 +514,49 @@ def _pick_likely_edit(
     out.has_edit = True
     _decode_edit(current, s, len(gains), best_x, block_at, block_period, block_copy, out.start, out.end, out.text)
     return out^
+
+
+def _zero_likely_active(cols: List[Int], n_blocks: Int, mut gains: List[Float64], mut block_gain: List[Float64]):
+    """Zeroes active site rows in `gains` and all entries in `block_gain`."""
+    for a_i in range(len(cols)):
+        var row = cols[a_i] * SLOTS
+        for si in range(SLOTS):
+            gains[row + si] = 0.0
+    for b in range(n_blocks):
+        block_gain[b] = 0.0
+
+
+def _reduce_likely_member_gains(
+    cols: List[Int],
+    n_gains: Int,
+    bs: Int,
+    gs: Int,
+    goff: Int,
+    boff: Int,
+    count: Int,
+    member_to_uniq: List[Int],
+    per_read_gains: List[Float64],
+    per_read_blocks: List[Float64],
+    mut gains: List[Float64],
+    mut block_gain: List[Float64],
+):
+    """Sums per-unique-read likelihood gains in exact ascending member order (`0..count-1`)."""
+    gains.resize(n_gains, 0.0)
+    for x in range(n_gains):
+        gains[x] = 0.0
+    block_gain.resize(bs, 0.0)
+    for b in range(bs):
+        block_gain[b] = 0.0
+    for k in range(count):
+        var u = member_to_uniq[k]
+        var gbase = goff + u * gs
+        for a_i in range(len(cols)):
+            var row = cols[a_i] * SLOTS
+            for si in range(SLOTS):
+                gains[row + si] += per_read_gains[gbase + a_i * SLOTS + si]
+        var bbase = boff + u * bs
+        for b in range(bs):
+            block_gain[b] += per_read_blocks[bbase + b]
 
 
 def _likely_edits_by_task(
@@ -508,12 +686,7 @@ def _likely_edits_by_task(
             w.gains.resize(n_gains, 0.0)
             w.block_gain.resize(bs, 0.0)
             ref cols = seg_cols[idx]
-            for a_i in range(len(cols)):
-                var row = cols[a_i] * SLOTS
-                for si in range(SLOTS):
-                    w.gains[row + si] = 0.0
-            for b in range(bs):
-                w.block_gain[b] = 0.0
+            _zero_likely_active(cols, bs, w.gains, w.block_gain)
             _score_likely_read(
                 paths,
                 sequences,
@@ -559,22 +732,20 @@ def _likely_edits_by_task(
         var goff = seg_goff[idx]
         var boff = seg_boff[idx]
         ref cols = seg_cols[idx]
-        gains.resize(n_gains, 0.0)
-        for x in range(n_gains):
-            gains[x] = 0.0
-        block_gain.resize(bs, 0.0)
-        for b in range(bs):
-            block_gain[b] = 0.0
-        for k in range(count):
-            var u = member_to_uniq[k]
-            var gbase = goff + u * gs
-            for a_i in range(len(cols)):
-                var row = cols[a_i] * SLOTS
-                for si in range(SLOTS):
-                    gains[row + si] += per_read_gains[gbase + a_i * SLOTS + si]
-            var bbase = boff + u * bs
-            for b in range(bs):
-                block_gain[b] += per_read_blocks[bbase + b]
+        _reduce_likely_member_gains(
+            cols,
+            n_gains,
+            bs,
+            gs,
+            goff,
+            boff,
+            count,
+            member_to_uniq,
+            per_read_gains,
+            per_read_blocks,
+            gains,
+            block_gain,
+        )
         var chosen = _pick_likely_edit(
             current,
             s,
@@ -588,6 +759,166 @@ def _likely_edits_by_task(
         )
         if chosen.has_edit:
             edits.add(chosen.start, chosen.end, chosen.text)
+
+
+def _score_likely_segment_dedup(
+    mut w: _LikelyWorker,
+    paths: _Paths,
+    sequences: List[List[UInt8]],
+    members: List[Int],
+    current: List[UInt8],
+    site: List[Bool],
+    rates: _HmmRates,
+    s: Int,
+    e: Int,
+    top: Int,
+    length: Int,
+    count: Int,
+    n_blocks: Int,
+    uniq_k: List[Int],
+    member_to_uniq: List[Int],
+    u_count: Int,
+):
+    """Scores each distinct read once and accumulates gains in exact ascending member order."""
+    w.active_cols.clear()
+    for c in range(e - s + 1):
+        if s + c < top and site[s + c]:
+            w.active_cols.append(c)
+    ref active_cols = w.active_cols
+    var gstride = len(active_cols) * SLOTS
+    w.u_gains.resize(u_count * gstride, 0.0)
+    for x in range(u_count * gstride):
+        w.u_gains[x] = 0.0
+    w.u_blocks.resize(u_count * n_blocks, 0.0)
+    for x in range(u_count * n_blocks):
+        w.u_blocks[x] = 0.0
+    for u in range(u_count):
+        _zero_likely_active(active_cols, n_blocks, w.gains, w.block_gain)
+        _score_likely_read(
+            paths,
+            sequences,
+            members,
+            current,
+            s,
+            e,
+            top,
+            length,
+            site,
+            w.block_at,
+            w.block_period,
+            w.block_copy,
+            rates,
+            uniq_k[u],
+            w.bands,
+            w.forward,
+            w.slotted,
+            w.backward,
+            w.forward_scale,
+            w.backward_scale,
+            w.copied,
+            w.ahead,
+            w.gains,
+            w.block_gain,
+        )
+        var gb = u * gstride
+        for a_i in range(len(active_cols)):
+            var row = active_cols[a_i] * SLOTS
+            for si in range(SLOTS):
+                w.u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
+        var bb = u * n_blocks
+        for b in range(n_blocks):
+            w.u_blocks[bb + b] = w.block_gain[b]
+    _zero_likely_active(active_cols, n_blocks, w.gains, w.block_gain)
+    for k in range(count):
+        var u = member_to_uniq[k]
+        var gb = u * gstride
+        for a_i in range(len(active_cols)):
+            var row = active_cols[a_i] * SLOTS
+            for si in range(SLOTS):
+                w.gains[row + si] += w.u_gains[gb + a_i * SLOTS + si]
+        var bb = u * n_blocks
+        for b in range(n_blocks):
+            w.block_gain[b] += w.u_blocks[bb + b]
+
+
+def _score_likely_segment(
+    mut w: _LikelyWorker,
+    paths: _Paths,
+    sequences: List[List[UInt8]],
+    members: List[Int],
+    current: List[UInt8],
+    site: List[Bool],
+    rates: _HmmRates,
+    run_gain: Float64,
+    s: Int,
+    e: Int,
+    length: Int,
+    count: Int,
+    uniq_k: List[Int],
+    member_to_uniq: List[Int],
+    u_count: Int,
+) -> _LikelyEdit:
+    """Scores every read (deduplicating identical members when present) for segment `s..e` and picks its edit."""
+    var top = e + 1 if e == length else e
+    var n_gains = (top - s) * SLOTS
+    w.gains.resize(n_gains, 0.0)
+    for x in range(n_gains):
+        w.gains[x] = 0.0
+    _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
+    var n_blocks = len(w.block_at)
+    w.block_gain.resize(n_blocks, 0.0)
+    for b in range(n_blocks):
+        w.block_gain[b] = 0.0
+    if u_count < count:
+        _score_likely_segment_dedup(
+            w,
+            paths,
+            sequences,
+            members,
+            current,
+            site,
+            rates,
+            s,
+            e,
+            top,
+            length,
+            count,
+            n_blocks,
+            uniq_k,
+            member_to_uniq,
+            u_count,
+        )
+    else:
+        for k in range(count):
+            _score_likely_read(
+                paths,
+                sequences,
+                members,
+                current,
+                s,
+                e,
+                top,
+                length,
+                site,
+                w.block_at,
+                w.block_period,
+                w.block_copy,
+                rates,
+                k,
+                w.bands,
+                w.forward,
+                w.slotted,
+                w.backward,
+                w.forward_scale,
+                w.backward_scale,
+                w.copied,
+                w.ahead,
+                w.gains,
+                w.block_gain,
+            )
+    return _pick_likely_edit(
+        current, s, length, run_gain, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
+    )
 
 
 def _likely_edits_by_segment(
@@ -612,7 +943,6 @@ def _likely_edits_by_segment(
     var u_count = len(uniq_k)
     var n_active = len(active)
     var run_gain = RUN_GAIN
-    # Segment by segment, each on one worker (one worker: the caller's thread), identical reads scored once.
     var seg_workers = thread_count(threads, n_active)
     while len(scratch.likely_workers) < seg_workers:
         scratch.likely_workers.append(_LikelyWorker())
@@ -651,118 +981,22 @@ def _likely_edits_by_segment(
                 return
             var idx = Int(seg_order[pos] & 0xFFFFFFFF)
             var g = active[idx]
-            var s = bounds[g]
-            var e = bounds[g + 1]
-            var top = e + 1 if e == length else e
-            var n_gains = (top - s) * SLOTS
-            w.gains.resize(n_gains, 0.0)
-            for x in range(n_gains):
-                w.gains[x] = 0.0
-            _segment_blocks(current, s, top, site, w.periods, w.block_at, w.block_period, w.block_copy)
-            var n_blocks = len(w.block_at)
-            w.block_gain.resize(n_blocks, 0.0)
-            for b in range(n_blocks):
-                w.block_gain[b] = 0.0
-            if u_count < count:
-                w.active_cols.clear()
-                for c in range(e - s + 1):
-                    if s + c < top and site[s + c]:
-                        w.active_cols.append(c)
-                ref active_cols = w.active_cols
-                var gstride = len(active_cols) * SLOTS
-                w.u_gains.resize(u_count * gstride, 0.0)
-                for x in range(u_count * gstride):
-                    w.u_gains[x] = 0.0
-                w.u_blocks.resize(u_count * n_blocks, 0.0)
-                for x in range(u_count * n_blocks):
-                    w.u_blocks[x] = 0.0
-                for u in range(u_count):
-                    for a_i in range(len(active_cols)):
-                        var row = active_cols[a_i] * SLOTS
-                        for si in range(SLOTS):
-                            w.gains[row + si] = 0.0
-                    for b in range(n_blocks):
-                        w.block_gain[b] = 0.0
-                    _score_likely_read(
-                        paths,
-                        sequences,
-                        members,
-                        current,
-                        s,
-                        e,
-                        top,
-                        length,
-                        site,
-                        w.block_at,
-                        w.block_period,
-                        w.block_copy,
-                        rates,
-                        uniq_k[u],
-                        w.bands,
-                        w.forward,
-                        w.slotted,
-                        w.backward,
-                        w.forward_scale,
-                        w.backward_scale,
-                        w.copied,
-                        w.ahead,
-                        w.gains,
-                        w.block_gain,
-                    )
-                    var gb = u * gstride
-                    for a_i in range(len(active_cols)):
-                        var row = active_cols[a_i] * SLOTS
-                        for si in range(SLOTS):
-                            w.u_gains[gb + a_i * SLOTS + si] = w.gains[row + si]
-                    var bb = u * n_blocks
-                    for b in range(n_blocks):
-                        w.u_blocks[bb + b] = w.block_gain[b]
-                for a_i in range(len(active_cols)):
-                    var row = active_cols[a_i] * SLOTS
-                    for si in range(SLOTS):
-                        w.gains[row + si] = 0.0
-                for b in range(n_blocks):
-                    w.block_gain[b] = 0.0
-                for k in range(count):
-                    var u = member_to_uniq[k]
-                    var gb = u * gstride
-                    for a_i in range(len(active_cols)):
-                        var row = active_cols[a_i] * SLOTS
-                        for si in range(SLOTS):
-                            w.gains[row + si] += w.u_gains[gb + a_i * SLOTS + si]
-                    var bb = u * n_blocks
-                    for b in range(n_blocks):
-                        w.block_gain[b] += w.u_blocks[bb + b]
-            else:
-                for k in range(count):
-                    _score_likely_read(
-                        paths,
-                        sequences,
-                        members,
-                        current,
-                        s,
-                        e,
-                        top,
-                        length,
-                        site,
-                        w.block_at,
-                        w.block_period,
-                        w.block_copy,
-                        rates,
-                        k,
-                        w.bands,
-                        w.forward,
-                        w.slotted,
-                        w.backward,
-                        w.forward_scale,
-                        w.backward_scale,
-                        w.copied,
-                        w.ahead,
-                        w.gains,
-                        w.block_gain,
-                    )
-            seg_edits_p[unsafe_offset=idx] = _pick_likely_edit(
-                current, s, length, run_gain, w.gains, w.block_at, w.block_period, w.block_copy, w.block_gain
+            seg_edits_p[unsafe_offset=idx] = _score_likely_segment(
+                w,
+                paths,
+                sequences,
+                members,
+                current,
+                site,
+                rates,
+                run_gain,
+                bounds[g],
+                bounds[g + 1],
+                length,
+                count,
+                uniq_k,
+                member_to_uniq,
+                u_count,
             )
 
     spread(score_segments, seg_workers, seg_workers)

@@ -446,6 +446,64 @@ def _score_run_lengths(
     return (shared, own0, own1)
 
 
+def _run_end(seq: List[UInt8], start: Int) -> Int:
+    """End index (exclusive) of the homopolymer run starting at `start`."""
+    var end = start
+    while end < len(seq) and seq[end] == seq[start]:
+        end += 1
+    return end
+
+
+def _decide_phased_run(
+    homopolymers: HomopolymerModel,
+    base: Int,
+    len0: Int,
+    len1: Int,
+    flanks0: Tuple[Int, Int],
+    flanks1: Tuple[Int, Int],
+    lengths0: List[Int],
+    lengths1: List[Int],
+    strand_of: List[Int],
+    reads0: List[Int],
+    reads1: List[Int],
+    two_lengths_db: Float64,
+) -> Tuple[Int, Int]:
+    """Decides the two haplotypes' lengths for one differing homopolymer run under `homopolymers`."""
+    var low = max(2, min(len0, len1) - 4)
+    var high = max(len0, len1) + 4
+    var shared_score = 0.0
+    var score0 = 0.0
+    var score1 = 0.0
+    var bests = _score_run_lengths(
+        homopolymers,
+        base,
+        flanks0,
+        flanks1,
+        lengths0,
+        lengths1,
+        strand_of,
+        reads0,
+        reads1,
+        low,
+        high,
+        shared_score,
+        score0,
+        score1,
+    )
+    var shared = bests[0]
+    var own0 = bests[1]
+    var own1 = bests[2]
+    if shared < 0 or own0 < 0 or own1 < 0:
+        return (len0, len1)
+    var out0 = own0 if score0 + score1 - shared_score > two_lengths_db else shared
+    var out1 = own1 if score0 + score1 - shared_score > two_lengths_db else shared
+    if reads_say_one(lengths0):
+        out0 = 1
+    if reads_say_one(lengths1):
+        out1 = 1
+    return (out0, out1)
+
+
 def _reconcile_phased_runs(
     mut aligner: Aligner,
     mut made: List[List[UInt8]],
@@ -473,17 +531,10 @@ def _reconcile_phased_runs(
     var lengths1 = List[Int]()
     for k in range(len(runs0)):
         var s = runs0[k]
-        var e = s
-        while e < len(made[0]) and made[0][e] == made[0][s]:
-            e += 1
+        var e = _run_end(made[0], s)
         var s1 = runs1[k]
-        var e1 = s1
-        while e1 < len(made[1]) and made[1][e1] == made[1][s1]:
-            e1 += 1
+        var e1 = _run_end(made[1], s1)
         var base = Int(encode_base(made[0][s]))
-        var flanks0 = _flanks(made[0], s, e)
-        var flanks1 = _flanks(made[1], s1, e1)
-        var low = max(2, min(e - s, e1 - s1) - 4)
         var high = max(e - s, e1 - s1) + 4
         if not homopolymers.covers(base, high):
             first.append(e - s)
@@ -491,42 +542,22 @@ def _reconcile_phased_runs(
             continue
         _read_lengths_from(aligned0, made[0], s, e, seqs, groups[0], lengths0)
         _read_lengths_from(aligned1, made[1], s1, e1, seqs, groups[1], lengths1)
-        var shared_score = 0.0
-        var score0 = 0.0
-        var score1 = 0.0
-        var bests = _score_run_lengths(
+        var chosen = _decide_phased_run(
             homopolymers,
             base,
-            flanks0,
-            flanks1,
+            e - s,
+            e1 - s1,
+            _flanks(made[0], s, e),
+            _flanks(made[1], s1, e1),
             lengths0,
             lengths1,
             strand_of,
             groups[0],
             groups[1],
-            low,
-            high,
-            shared_score,
-            score0,
-            score1,
+            options.two_lengths_db,
         )
-        var shared = bests[0]
-        var own0 = bests[1]
-        var own1 = bests[2]
-        if shared < 0 or own0 < 0 or own1 < 0:
-            first.append(e - s)
-            second.append(e1 - s1)
-            continue
-        if score0 + score1 - shared_score > options.two_lengths_db:
-            first.append(own0)
-            second.append(own1)
-        else:
-            first.append(shared)
-            second.append(shared)
-        if reads_say_one(lengths0):
-            first[k] = 1
-        if reads_say_one(lengths1):
-            second[k] = 1
+        first.append(chosen[0])
+        second.append(chosen[1])
     var a = made[0].copy()
     var b = made[1].copy()
     made[0] = _set_runs(a, runs0, first)
@@ -545,6 +576,72 @@ def phased_consensus(
     of neither), each made as `consensus` makes one from its reads, and every read's alignment to its haplotype's."""
     var scratch = ConsensusScratch()
     return phased_consensus(scratch, seqs^, haplotypes, anchors, strands, options, homopolymers)
+
+
+def _partition_phased_reads(
+    haplotypes: List[Int],
+    build_anchor: List[Int],
+    mut groups: List[List[Int]],
+    mut cluster_of: List[Int],
+    mut unlabelled: List[Int],
+) raises:
+    """Validates `haplotypes` (0, 1, or -1) and splits building reads into labelled `groups` and `unlabelled`."""
+    for r in range(len(haplotypes)):
+        var h = haplotypes[r]
+        if h != 0 and h != 1 and h != -1:
+            raise Error(t"read {r}: haplotype {h} is not 0, 1 or -1")
+        if h >= 0:
+            cluster_of[r] = h
+            if build_anchor[r] != INSIDE:
+                groups[h].append(r)
+        elif build_anchor[r] != INSIDE:
+            unlabelled.append(r)
+
+
+def _incorporate_unlabelled(
+    mut scratch: ConsensusScratch,
+    seqs: List[List[UInt8]],
+    haplotypes: List[Int],
+    unlabelled: List[Int],
+    unseen: Int,
+    build_anchor: List[Int],
+    strand_of: List[Int],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    threads: Int,
+    mut groups: List[List[Int]],
+    mut made: List[List[UInt8]],
+    mut joined: List[Bool],
+) raises:
+    """Assigns `unlabelled` reads to the haplotype whose distinguishing letters they carry and rebuilds affected
+    haplotypes."""
+    var costs = alignment_costs(options.poa.scoring)
+    var builders = groups[0].copy()
+    builders.extend(groups[1].copy())
+    builders.extend(unlabelled.copy())
+    var sides = _sides(scratch.aligner, made, seqs, builders, unlabelled, costs, haplotypes, threads)
+    var trace = Trace()
+    if trace.on(PHASED):
+        var count = [0, 0, 0, 0]
+        for side in sides:
+            count[min(max(side, 0), TO_BOTH) if side >= 0 else 3] += 1
+        trace.line(
+            PHASED,
+            (
+                t"{len(groups[0])} and {len(groups[1])} labelled reads build; of {len(unlabelled)} unlabelled:"
+                t" {count[0]} to haplotype 0, {count[1]} to 1, {count[2]} to both, {count[3]} to neither"
+            ),
+        )
+    var grew: List[Bool] = [False, False]
+    for i in range(len(unlabelled)):
+        for k in range(2):
+            if sides[i] == k or sides[i] == TO_BOTH:
+                groups[k].append(unlabelled[i])
+                grew[k] = True
+    if unseen >= 0 and not grew[unseen]:  # none of them its own: the labelled one's, as with no unlabelled read
+        made[unseen] = made[1 - unseen].copy()
+        joined[unseen] = joined[1 - unseen]
+    _build_pair(scratch, seqs, groups, grew, build_anchor, strand_of, options, homopolymers, made, joined)
 
 
 def phased_consensus(
@@ -580,19 +677,9 @@ def phased_consensus(
             build_anchor[r] = BOTH
     var groups = List[List[Int]](length=2, fill=List[Int]())
     var cluster_of = List[Int](length=n, fill=-1)
-    for r in range(n):
-        var h = haplotypes[r]
-        if h != 0 and h != 1 and h != -1:
-            raise Error(t"read {r}: haplotype {h} is not 0, 1 or -1")
-        if h >= 0:
-            cluster_of[r] = h
-            if build_anchor[r] != INSIDE:
-                groups[h].append(r)
-    var labelled = [len(groups[0]) > 0, len(groups[1]) > 0]
     var unlabelled = List[Int]()
-    for r in range(n):
-        if haplotypes[r] < 0 and build_anchor[r] != INSIDE:
-            unlabelled.append(r)
+    _partition_phased_reads(haplotypes, build_anchor, groups, cluster_of, unlabelled)
+    var labelled = [len(groups[0]) > 0, len(groups[1]) > 0]
     var duplicate_unlabelled = False
     if not labelled[0] and not labelled[1] and len(unlabelled) > 0:
         groups[0] = unlabelled.copy()
@@ -620,37 +707,134 @@ def phased_consensus(
         joined[0] = joined[1]
     var threads = options.poa.threads
     if len(unlabelled) > 0:
-        var costs = alignment_costs(options.poa.scoring)
-        var builders = groups[0].copy()
-        builders.extend(groups[1].copy())
-        builders.extend(unlabelled.copy())
-        var sides = _sides(scratch.aligner, made, seqs, builders, unlabelled, costs, haplotypes, threads)
-        var trace = Trace()
-        if trace.on(PHASED):
-            var count = [0, 0, 0, 0]
-            for side in sides:
-                count[min(max(side, 0), TO_BOTH) if side >= 0 else 3] += 1
-            trace.line(
-                PHASED,
-                (
-                    t"{len(groups[0])} and {len(groups[1])} labelled reads build; of {len(unlabelled)} unlabelled:"
-                    t" {count[0]} to haplotype 0, {count[1]} to 1, {count[2]} to both, {count[3]} to neither"
-                ),
-            )
-        var grew: List[Bool] = [False, False]
-        for i in range(len(unlabelled)):
-            for k in range(2):
-                if sides[i] == k or sides[i] == TO_BOTH:
-                    groups[k].append(unlabelled[i])
-                    grew[k] = True
-        if unseen >= 0 and not grew[unseen]:  # none of them its own: the labelled one's, as with no unlabelled read
-            made[unseen] = made[1 - unseen].copy()
-            joined[unseen] = joined[1 - unseen]
-        _build_pair(scratch, seqs, groups, grew, build_anchor, strand_of, options, homopolymers, made, joined)
+        _incorporate_unlabelled(
+            scratch,
+            seqs,
+            haplotypes,
+            unlabelled,
+            unseen,
+            build_anchor,
+            strand_of,
+            options,
+            homopolymers,
+            threads,
+            groups,
+            made,
+            joined,
+        )
     _reconcile_phased_runs(scratch.aligner, made, seqs, groups, anchor_of, strand_of, options, homopolymers, threads)
     return _placed(
         scratch.aligner, made^, joined^, seqs, cluster_of, anchor_of, alignment_costs(options.poa.scoring), threads
     )
+
+
+def _phased_locus_order(seqs_batch: List[List[List[UInt8]]]) -> List[UInt64]:
+    """Locus indices sorted by descending total read bases, packed as `(bases << 32) | idx`."""
+    var n = len(seqs_batch)
+    var order = List[UInt64](capacity=n)
+    for i in range(n):
+        var bases = 0
+        for s in seqs_batch[i]:
+            bases += len(s)
+        order.append((UInt64(bases) << 32) | UInt64(i))
+    sort(order)
+    order.reverse()
+    return order^
+
+
+def _phased_batch_parallel(
+    seqs_batch: List[List[List[UInt8]]],
+    haplotypes_batch: List[List[Int]],
+    anchors_batch: List[List[Int]],
+    strands_batch: List[List[Int]],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    workers: Int,
+    mut out: List[Clustered],
+) raises:
+    """Runs `phased_consensus` over `seqs_batch` across `workers` threads, retrying failures sequentially."""
+    var n = len(seqs_batch)
+    var order = _phased_locus_order(seqs_batch)
+    var sub_options = options.copy()
+    sub_options.poa.threads = max(1, options.poa.threads // workers)
+    var failed = List[Bool](length=n, fill=False)
+    var out_p = out.unsafe_ptr()
+    var failed_p = failed.unsafe_ptr()
+    var taken = Atomic[Int64](0)
+    var has_anchors = len(anchors_batch) > 0
+    var has_strands = len(strands_batch) > 0
+
+    def batch_worker(
+        slot: Int,
+    ) {
+        mut taken,
+        imm order,
+        imm seqs_batch,
+        imm haplotypes_batch,
+        imm anchors_batch,
+        imm strands_batch,
+        imm has_anchors,
+        imm has_strands,
+        imm sub_options,
+        imm homopolymers,
+        imm out_p,
+        imm failed_p,
+    }:
+        var local_scratch = ConsensusScratch()
+        while True:
+            var pos = Int(taken.fetch_add(1))
+            if pos >= len(order):
+                return
+            var idx = Int(order[pos] & 0xFFFFFFFF)
+            try:
+                out_p[unsafe_offset=idx] = phased_consensus(
+                    local_scratch,
+                    seqs_batch[idx].copy(),
+                    haplotypes_batch[idx],
+                    anchors_batch[idx].copy() if has_anchors else List[Int](),
+                    strands_batch[idx].copy() if has_strands else List[Int](),
+                    sub_options,
+                    homopolymers,
+                )
+            except:
+                failed_p[unsafe_offset=idx] = True
+
+    spread(batch_worker, workers, workers)
+    var scratch = ConsensusScratch()
+    for idx in range(n):
+        if failed[idx]:
+            out[idx] = phased_consensus(
+                scratch,
+                seqs_batch[idx].copy(),
+                haplotypes_batch[idx],
+                anchors_batch[idx].copy() if has_anchors else List[Int](),
+                strands_batch[idx].copy() if has_strands else List[Int](),
+                options,
+                homopolymers,
+            )
+
+
+def _phased_batch_serial(
+    seqs_batch: List[List[List[UInt8]]],
+    haplotypes_batch: List[List[Int]],
+    anchors_batch: List[List[Int]],
+    strands_batch: List[List[Int]],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    mut out: List[Clustered],
+) raises:
+    """Runs `phased_consensus` sequentially over `seqs_batch`, reusing one `ConsensusScratch`."""
+    var scratch = ConsensusScratch()
+    for idx in range(len(seqs_batch)):
+        out[idx] = phased_consensus(
+            scratch,
+            seqs_batch[idx].copy(),
+            haplotypes_batch[idx],
+            anchors_batch[idx].copy() if len(anchors_batch) > 0 else List[Int](),
+            strands_batch[idx].copy() if len(strands_batch) > 0 else List[Int](),
+            options,
+            homopolymers,
+        )
 
 
 def phased_consensus_batch(
@@ -678,82 +862,9 @@ def phased_consensus_batch(
         return out^
     var workers = thread_count(options.poa.threads, n)
     if workers > 1 and n >= 2:
-        var order = List[UInt64](capacity=n)
-        for i in range(n):
-            var bases = 0
-            for s in seqs_batch[i]:
-                bases += len(s)
-            order.append((UInt64(bases) << 32) | UInt64(i))
-        sort(order)
-        order.reverse()
-        var sub_options = options.copy()
-        sub_options.poa.threads = max(1, options.poa.threads // workers)
-        var failed = List[Bool](length=n, fill=False)
-        var out_p = out.unsafe_ptr()
-        var failed_p = failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
-        var has_anchors = len(anchors_batch) > 0
-        var has_strands = len(strands_batch) > 0
-
-        def batch_worker(
-            slot: Int,
-        ) {
-            mut taken,
-            imm order,
-            imm seqs_batch,
-            imm haplotypes_batch,
-            imm anchors_batch,
-            imm strands_batch,
-            imm has_anchors,
-            imm has_strands,
-            imm sub_options,
-            imm homopolymers,
-            imm out_p,
-            imm failed_p,
-        }:
-            var local_scratch = ConsensusScratch()
-            while True:
-                var pos = Int(taken.fetch_add(1))
-                if pos >= len(order):
-                    return
-                var idx = Int(order[pos] & 0xFFFFFFFF)
-                try:
-                    out_p[unsafe_offset=idx] = phased_consensus(
-                        local_scratch,
-                        seqs_batch[idx].copy(),
-                        haplotypes_batch[idx],
-                        anchors_batch[idx].copy() if has_anchors else List[Int](),
-                        strands_batch[idx].copy() if has_strands else List[Int](),
-                        sub_options,
-                        homopolymers,
-                    )
-                except:
-                    failed_p[unsafe_offset=idx] = True
-
-        spread(batch_worker, workers, workers)
-        var scratch = ConsensusScratch()
-        for idx in range(n):
-            if failed[idx]:
-                out[idx] = phased_consensus(
-                    scratch,
-                    seqs_batch[idx].copy(),
-                    haplotypes_batch[idx],
-                    anchors_batch[idx].copy() if has_anchors else List[Int](),
-                    strands_batch[idx].copy() if has_strands else List[Int](),
-                    options,
-                    homopolymers,
-                )
-        return out^
-
-    var scratch = ConsensusScratch()
-    for idx in range(n):
-        out[idx] = phased_consensus(
-            scratch,
-            seqs_batch[idx].copy(),
-            haplotypes_batch[idx],
-            anchors_batch[idx].copy() if len(anchors_batch) > 0 else List[Int](),
-            strands_batch[idx].copy() if len(strands_batch) > 0 else List[Int](),
-            options,
-            homopolymers,
+        _phased_batch_parallel(
+            seqs_batch, haplotypes_batch, anchors_batch, strands_batch, options, homopolymers, workers, out
         )
+    else:
+        _phased_batch_serial(seqs_batch, haplotypes_batch, anchors_batch, strands_batch, options, homopolymers, out)
     return out^

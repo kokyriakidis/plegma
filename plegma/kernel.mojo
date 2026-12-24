@@ -515,33 +515,11 @@ struct Workspace(Movable):
         var stopping = mode == PREFIX
         self.open.clear()
         if stopping:
-            var first_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
-            var top = Int(NEG)
-            for j in range(self.hi[0] + 1):
-                top = max(top, Int(first_row[unsafe_offset=V + j]) + Int(scoring.match_score) * (m - j))
-            self.reach_of[0] = top
-            if self.waiting[0] > 0:
-                self.open.append(0)
+            self._init_stopping[dt](m, scoring.match_score)
         var scan = _RowScan[dt, V](scoring, local, stopping)
         for r in range(1, n + 1):
             var node = nodes[r - 1]
-            self.choice_at[r] = -1
-            self.preds.clear()
-            for k in range(self.pred_at[r], self.pred_at[r + 1]):
-                self.preds.append(self.pred_rows[k])
-            var ends_here = False
-            self.waiting[r] = 0
-            var e = Int(graph.first_out[node])
-            while e >= 0:
-                var s = Int(graph.edge_to[e])
-                if row_of[s] >= 0:
-                    self.waiting[r] += 1
-                ends_here = ends_here or s == right
-                e = Int(graph.next_out[e])
-            if right == SINK:
-                # A sink of the nodes aligned to: none of its successors among them (the graph's own sinks when
-                # aligning to all of it).
-                ends_here = self.waiting[r] == 0
+            var ends_here = self._load_row_preds(graph, r, node, right, row_of)
             var band = self._band(banded, mode, w, m, m - max(0, topology.remaining[node] - base_remaining))
             var low = band[0]
             var high = band[1]
@@ -551,8 +529,7 @@ struct Workspace(Movable):
             cells += span
             if rebasing and not _rebased_span_fits(scoring, span + V):
                 # A row past what bases keep within 16 bits: the alignment again in 32-bit lanes.
-                for k in range(n):
-                    row_of[nodes[k]] = -1
+                Self._clear_row_of(nodes, row_of)
                 return GraphAlignment(List[Int](), 0, -1, 0)
             # The row's base: its predecessors' highest (a lower one's scores are moved to it as they are read).
             var base_r = self.base_of[self.preds[0]]
@@ -575,22 +552,9 @@ struct Workspace(Movable):
             var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase).unsafe_origin_cast[MutUntrackedOrigin]()
             scan.begin(span)
             if len(self.preds) > 1:
-                self._merge[dt](row, stride, low, high, base_r, letters, scan)
-                var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-                var source_of = flags.unsafe_offset(5 * (span + V))
-                if free_start and low == 0 and h[unsafe_offset=0] < zero:
-                    # The alignment may start at this node: the graph before it skipped free.
-                    h[unsafe_offset=0] = zero
-                    source_of[unsafe_offset=0] = (source_of[unsafe_offset=0] & S(~7)) | S(_START)
-                var at = 0
-                while at < span:
-                    var here = h.unsafe_load[width=V](at)
-                    var packed = source_of.unsafe_load[width=V](at)
-                    var done = scan.step(here, packed, at == 0)
-                    h.unsafe_store(at, done[0])
-                    bytes.unsafe_store(at, done[1].cast[.uint8]())
-                    at += V
-                self._keep_choices[dt](r, span)
+                self._multi_pred_row[dt](
+                    r, row, stride, low, high, span, base_r, letters, free_start, zero, scan, bytes
+                )
             else:
                 self._single_pred_row[dt](row, stride, low, span, self.preds[0], letters, free_start, zero, scan, bytes)
             var row_best = scan.best.reduce_max()
@@ -599,37 +563,18 @@ struct Workspace(Movable):
             _fill[dt](d1.unsafe_offset(span), V)
             _fill[dt](d2.unsafe_offset(span), V)
             self.trace.resize(unsafe_uninit_length=tbase + span)
-            var row_left = low + _first_equal[dt](h, span, row_best)
-            var row_right = low + _last_equal[dt](h, span, row_best)
-            self.left_best[r] = row_left
-            self.right_best[r] = row_right
-            if mode == LOCAL or mode == EXTENSION:
-                end.offer(Int(row_best), base_r, r, row_left, Int(NEG))
-            elif mode == PREFIX:
-                # Every query letter used, at any node; at a sink, the letters left free.
-                if high == m:
-                    end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
-                if ends_here:
-                    end.offer(Int(row_best), base_r, r, row_right, Int(NEG))
-            elif ends_here and high == m:
-                end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
+            self.left_best[r] = low + _first_equal[dt](h, span, row_best)
+            self.right_best[r] = low + _last_equal[dt](h, span, row_best)
+            Self._offer_row_end[dt](
+                mode, r, low, high, m, base_r, ends_here, row_best, self.left_best[r], self.right_best[r], h, end
+            )
             # A row whose best has moved far from its base moves to a new one (its scores less that best).
-            var shift = 0
-            if rebasing and Int(row_best) >= Int(NEG) // 2 and (Int(row_best) > REBASE or Int(row_best) < -REBASE):
-                shift = Int(row_best)
-                _rebased[dt](h, span, S(shift))
-                _rebased[dt](d1, span, S(shift))
-                _rebased[dt](d2, span, S(shift))
+            var shift = Self._rebase_row[dt](row_best, h, d1, d2, span) if rebasing else 0
             self.base_of[r] = base_r + shift
             peak = max(peak, self.live + self.trace.capacity() + 2 * self.choices.capacity() + self.aux.capacity())
             self._release(r, stopping)
             if stopping:
-                if self.waiting[r] > 0:
-                    self.reach_of[r] = Int(scan.reach.reduce_max()) + Int(scoring.match_score) * (m - low) + base_r
-                    self.open.append(r)
-                var top = -(1 << 62)
-                for x in self.open:
-                    top = max(top, self.reach_of[x])
+                var top = self._update_stopping[dt](r, low, m, base_r, scoring.match_score, scan.reach)
                 if end.reached and top <= end.score:
                     break
 
@@ -639,8 +584,7 @@ struct Workspace(Movable):
                 end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
             # Scores near the sentinel are cells nothing reaches.
             if not end.reached:
-                for r in range(n):
-                    row_of[nodes[r]] = -1
+                Self._clear_row_of(nodes, row_of)
                 if banded and w < width:
                     # Wider, and uncapped: the band missed the end.
                     return self.align(
@@ -660,8 +604,7 @@ struct Workspace(Movable):
                 raise Error("no alignment reaches the graph's end")
 
         var aligned = self._traceback(nodes, m, end.row, end.col, scoring)
-        for k in range(n):
-            row_of[nodes[k]] = -1
+        Self._clear_row_of(nodes, row_of)
         return GraphAlignment(aligned^, end.score, cells, peak)
 
     def _init_start_row[
@@ -698,6 +641,162 @@ struct Workspace(Movable):
             first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
         self.trace.resize(self.hi[0] + 1, _SOURCE)
         return direct
+
+    @inline(.always)
+    def _init_stopping[dt: DType](mut self, m: Int, match_score: Int32):
+        """Initializes row 0's upper bound and active frontier for `PREFIX` early stopping."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        comptime NEG = _neg[dt]()
+        var first_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
+        var top = Int(NEG)
+        for j in range(self.hi[0] + 1):
+            top = max(top, Int(first_row[unsafe_offset=V + j]) + Int(match_score) * (m - j))
+        self.reach_of[0] = top
+        if self.waiting[0] > 0:
+            self.open.append(0)
+
+    @inline(.always)
+    def _load_row_preds(mut self, graph: Graph, r: Int, node: Int, right: Int, row_of: List[Int]) -> Bool:
+        """Loads row `r`'s predecessors into `self.preds`, counts live successors, and returns whether `r` ends here."""
+        self.choice_at[r] = -1
+        self.preds.clear()
+        for k in range(self.pred_at[r], self.pred_at[r + 1]):
+            self.preds.append(self.pred_rows[k])
+        var ends_here = False
+        self.waiting[r] = 0
+        var e = Int(graph.first_out[node])
+        while e >= 0:
+            var s = Int(graph.edge_to[e])
+            if row_of[s] >= 0:
+                self.waiting[r] += 1
+            ends_here = ends_here or s == right
+            e = Int(graph.next_out[e])
+        if right == SINK:
+            # A sink of the nodes aligned to: none of its successors among them (the graph's own sinks when
+            # aligning to all of it).
+            ends_here = self.waiting[r] == 0
+        return ends_here
+
+    @staticmethod
+    @inline(.always)
+    def _offer_row_end[
+        dt: DType
+    ](
+        mode: Int,
+        r: Int,
+        low: Int,
+        high: Int,
+        m: Int,
+        base_r: Int,
+        ends_here: Bool,
+        row_best: Scalar[dt],
+        row_left: Int,
+        row_right: Int,
+        h: ImmPointer[Scalar[dt], _],
+        mut end: _End,
+    ):
+        """Offers row `r`'s eligible end position(s) to `end` according to `mode`."""
+        comptime NEG = _neg[dt]()
+        if mode == LOCAL or mode == EXTENSION:
+            end.offer(Int(row_best), base_r, r, row_left, Int(NEG))
+        elif mode == PREFIX:
+            # Every query letter used, at any node; at a sink, the letters left free.
+            if high == m:
+                end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
+            if ends_here:
+                end.offer(Int(row_best), base_r, r, row_right, Int(NEG))
+        elif ends_here and high == m:
+            end.offer(Int(h[unsafe_offset=m - low]), base_r, r, m, Int(NEG))
+
+    @staticmethod
+    @inline(.always)
+    def _rebase_row[
+        dt: DType
+    ](
+        row_best: Scalar[dt],
+        h: MutPointer[Scalar[dt], _],
+        d1: MutPointer[Scalar[dt], _],
+        d2: MutPointer[Scalar[dt], _],
+        span: Int,
+    ) -> Int:
+        """Rebases `h`, `d1`, `d2` by `row_best` when it moves beyond `REBASE`, returning the applied shift."""
+        comptime S = Scalar[dt]
+        comptime NEG = _neg[dt]()
+        if Int(row_best) >= Int(NEG) // 2 and (Int(row_best) > REBASE or Int(row_best) < -REBASE):
+            var shift = Int(row_best)
+            _rebased[dt](h, span, S(shift))
+            _rebased[dt](d1, span, S(shift))
+            _rebased[dt](d2, span, S(shift))
+            return shift
+        return 0
+
+    @inline(.always)
+    def _update_stopping[
+        dt: DType
+    ](
+        mut self,
+        r: Int,
+        low: Int,
+        m: Int,
+        base_r: Int,
+        match_score: Int32,
+        reach: SIMD[dt, simd_width_of[dt]()],
+    ) -> Int:
+        """Records row `r`'s optimistic bound if still open and returns the frontier's max reach."""
+        if self.waiting[r] > 0:
+            self.reach_of[r] = Int(reach.reduce_max()) + Int(match_score) * (m - low) + base_r
+            self.open.append(r)
+        var top = -(1 << 62)
+        for x in self.open:
+            top = max(top, self.reach_of[x])
+        return top
+
+    @staticmethod
+    @inline(.always)
+    def _clear_row_of(nodes: List[Int], mut row_of: List[Int]):
+        """Restores `row_of` entries for `nodes` back to -1."""
+        for k in range(len(nodes)):
+            row_of[nodes[k]] = -1
+
+    @inline(.always)
+    def _multi_pred_row[
+        dt: DType
+    ](
+        mut self,
+        r: Int,
+        row: MutPointer[Scalar[dt], _],
+        stride: Int,
+        low: Int,
+        high: Int,
+        span: Int,
+        base_r: Int,
+        letters: ImmPointer[Scalar[dt], _],
+        free_start: Bool,
+        zero: Scalar[dt],
+        mut scan: _RowScan[dt, simd_width_of[dt]()],
+        bytes: MutPointer[UInt8, _],
+    ):
+        """Merges multiple predecessors, applies free-start, runs the horizontal insertion scan, and saves choices."""
+        comptime V = simd_width_of[dt]()
+        comptime S = Scalar[dt]
+        var h = row.unsafe_offset(V)
+        self._merge[dt](row, stride, low, high, base_r, letters, scan)
+        var flags = self.aux.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+        var source_of = flags.unsafe_offset(5 * (span + V))
+        if free_start and low == 0 and h[unsafe_offset=0] < zero:
+            # The alignment may start at this node: the graph before it skipped free.
+            h[unsafe_offset=0] = zero
+            source_of[unsafe_offset=0] = (source_of[unsafe_offset=0] & S(~7)) | S(_START)
+        var at = 0
+        while at < span:
+            var here = h.unsafe_load[width=V](at)
+            var packed = source_of.unsafe_load[width=V](at)
+            var done = scan.step(here, packed, at == 0)
+            h.unsafe_store(at, done[0])
+            bytes.unsafe_store(at, done[1].cast[.uint8]())
+            at += V
+        self._keep_choices[dt](r, span)
 
     def _single_pred_row[
         dt: DType
