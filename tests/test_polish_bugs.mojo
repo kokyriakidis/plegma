@@ -322,5 +322,40 @@ def test_b10_short_window_deletion_copying_guard() raises:
     assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "AAAAAAAAAAAAAAAAAAAAAAAGGG")
 
 
+def test_b11_without_outliers_never_drops_spanning_majority() raises:
+    """B11. When every read spans both anchors (`BOTH`) and half or more exceed `OUTLIER` against a bloated initial
+    consensus (modeled on chr20_5857775_5857787_0), `_without_outliers` keeps all reads so edit polishing recovers
+    the true consensus instead of locking onto the minority bloat."""
+    var raw: List[String] = [
+        "TCTCTGTGTGTG",
+        "TCTCTGTGTGTG",
+        "TCTCTGTGTGTG",
+        "TCTCTGTGTGTG",
+        "TCTCTGTGTGTG",
+        "TCTCTGTGTGTG",
+        "TCTCTCTGTGTG",
+        "TCTCTCTGTGTG",
+        "TCTCTCTGTGTG",
+        "TCTCTCTCTCTGTGTGTG",
+        "TCTCTCTCTCTGTGTGTG",
+        "TCTCTCTCTCTGTGTGTG",
+        "TCTCTCTCTGTGTGTG",
+        "TCTCTCTCTGTGTGTG",
+        "GTGTGTG",
+        "GTGTGTG",
+        "TCTCTCTGTGTGTG",
+        "TCTCTCTCTCTCTGTGTGTG",
+        "TCTGTGTGTGTG",
+    ]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(len(raw)):
+        seqs.append(List[UInt8](raw[i].as_bytes()))
+        members.append(i)
+    var start = List[UInt8]("TCTCTCTCTCTCTGTGTGTG".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "TCTCTGTGTGTG")
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

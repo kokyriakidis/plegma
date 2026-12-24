@@ -1016,7 +1016,7 @@
     {
       "id": "chr20_5857775_5857787_0_110846483_110846538",
       "description": "complex_sv_het het=0 dp=6: chr20:5857775-5857787.0.110846483_110846538 (len=12, span=12, het=0, max_hp=1, d_called=0, d_vg=0, d_plegma=6, reads=19)",
-      "status": "xfail",
+      "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:5857775-5857787.0.110846483_110846538",
       "input": {

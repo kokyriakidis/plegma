@@ -213,7 +213,7 @@
     {
       "id": "chr20_45457617_45457618_0_115435297_115435301",
       "description": "vg call span12_bias: chr20:45457617-45457618.0.115435297_115435301 (d_called=0, d_vg=0, d_plegma=11)",
-      "status": "xfail",
+      "status": "pass",
       "kind": "consensus",
       "source": "dumpP6:chr20:45457617-45457618.0.115435297_115435301",
       "input": {

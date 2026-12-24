@@ -39,6 +39,7 @@ from .bands import (
     past_the_end,
 )
 from .homopolymer import HomopolymerModel
+from .kernel import BOTH
 from .likelihood import _likely, _sites
 from .run_lengths import _groups, _lengthen_ties, _runs
 from .trace import POLISH, Trace
@@ -755,26 +756,43 @@ def _without_outliers(
     realigned: _Realigned,
     sequences: List[List[UInt8]],
     members: List[Int],
+    anchors: List[Int],
     mut unique: List[Int],
     mut weight: List[Int],
     trace: Trace,
     letters: Int,
 ) -> List[Int]:
     """The members that vote: all of them, less those whose alignment to the consensus (in `realigned`) costs over
-    `OUTLIER` edits a letter, unless that is every one. `unique` and `weight`, the distinct members and how many each
-    stands for, lose the same."""
+    `OUTLIER` edits a letter. When every member spans both anchors (`BOTH`) and half or more exceed `OUTLIER`, the
+    initial consensus itself is the outlier and no reads are dropped. `unique` and `weight`, the distinct members and
+    how many each stands for, lose the same."""
     var count = len(unique)
     var voters = members.copy()
+    var is_out = List[Bool](length=count, fill=False)
+    var both_members = 0
+    var kept_both = 0
+    for k in range(count):
+        var r = unique[k]
+        ref found = realigned.found[r].value()
+        var extent = max(found.reference_end - found.reference_start, found.query_end - found.query_start)
+        var out_k = Float64(found.cost) > OUTLIER * Float64(max(MIN_OUTLIER_SPAN, extent))
+        is_out[k] = out_k
+        var is_both = len(anchors) == 0 or anchors[r] == BOTH
+        if is_both:
+            both_members += weight[k]
+            if not out_k:
+                kept_both += weight[k]
+    var keep_all_both = both_members == len(members) and kept_both * 2 <= both_members
     var kept = List[Int]()
     var kept_weight = List[Int]()
     var outlier = List[Bool](length=len(sequences), fill=False)
     for k in range(count):
-        ref found = realigned.found[unique[k]].value()
-        var extent = max(found.reference_end - found.reference_start, found.query_end - found.query_start)
-        if Float64(found.cost) > OUTLIER * Float64(max(MIN_OUTLIER_SPAN, extent)):
-            outlier[unique[k]] = True
+        var r = unique[k]
+        var is_both = len(anchors) == 0 or anchors[r] == BOTH
+        if is_out[k] and not (keep_all_both and is_both):
+            outlier[r] = True
         else:
-            kept.append(unique[k])
+            kept.append(r)
             kept_weight.append(weight[k])
     if trace.on(POLISH):
         trace.line(
@@ -790,7 +808,7 @@ def _without_outliers(
                 " distinct outliers past ",
                 OUTLIER,
                 " edits a letter",
-                "" if len(kept) > 0 else " (all: none left out)",
+                " (spanning kept)" if keep_all_both else ("" if len(kept) > 0 else " (all: none left out)"),
             ),
         )
     if len(kept) > 0 and len(kept) < count:
@@ -921,7 +939,7 @@ def polish_with_scratch(
     ref paths = scratch.paths
     paths.fill(aligner, realigned, current, sequences, unique, anchors, weight, threads=threads)
     var trace = Trace()
-    var voters = _without_outliers(realigned, sequences, members, unique, weight, trace, len(current))
+    var voters = _without_outliers(realigned, sequences, members, anchors, unique, weight, trace, len(current))
     current = _edit_rounds(
         aligner,
         scratch,
