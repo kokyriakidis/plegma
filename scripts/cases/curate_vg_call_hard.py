@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Curate an extensive, stratified, zero-duplicate hard-site `vg call` truth test suite.
+"""Curate a strictly non-homopolymer hard-region `vg call` Q100-truth test suite.
 
-Reads full `vg_call_{chr20,chr21}.tsv.gz` datasets and `build/vg_call_cases` outputs,
-deduplicates against existing `controls_pass.json` and `xfails_baseline.json`, caps JSON
-read lengths so the committed test suite stays compact (~2-4 MB), and writes dedicated
-per-stratum JSON files plus `tests/cases/vg_call/SUMMARY.md`.
+Prioritizes VNTRs, STRs (di/tri/tetra/penta), compound/interrupted repeats,
+complex SVs / large heterozygous indels, and non-repeat complex loci, while
+excluding pure homopolymer run-length diffs and HP-dominated sequences.
 
 Stdlib-only Python 3 (`python3 -I` safe).
 """
@@ -13,9 +12,10 @@ from __future__ import annotations
 
 import argparse
 import collections
+import difflib
 import gzip
 import json
-import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,26 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from schema import validate_case  # noqa: E402
+
+RE_VNTR_SHORT = re.compile(r"([ACGT]{6,9}?)\1{2,}")
+RE_VNTR_MID = re.compile(r"([ACGT]{10,19}?)\1+")
+RE_VNTR_LONG = re.compile(r"([ACGT]{20,50}?)\1+")
+RE_STR_23 = re.compile(r"([ACGT]{2,3}?)\1{3,}")
+RE_STR_45 = re.compile(r"([ACGT]{4,5}?)\1{2,}")
+
+OLD_FILES = [
+    "hard_insertion_span0.json",
+    "hard_tiny_span1_2.json",
+    "hard_short_span3_10.json",
+    "hard_mid_span11_100.json",
+    "hard_long_non_hp9.json",
+    "hard_long_str_vntr.json",
+    "hard_het_indels.json",
+]
+
+
+def norm_id(raw_id: str) -> str:
+    return raw_id.replace(":", "_").replace("-", "_").replace(".", "_").lower()
 
 
 def max_hp(seq: str) -> int:
@@ -41,279 +61,599 @@ def max_hp(seq: str) -> int:
     return best
 
 
-def str_period(seq: str) -> int:
-    if not seq or seq == "*" or len(seq) < 12:
-        return 0
-    for p in range(2, 7):
-        run = 0
-        for i in range(p, len(seq)):
-            if seq[i] == seq[i - p]:
-                run += 1
-                if run >= max(10, 3 * p):
-                    return p
-            else:
-                run = 0
-    return 0
+def is_hp_dominated(seq: str) -> bool:
+    """True if a single homopolymer run dominates the sequence."""
+    if not seq or seq == "*":
+        return True
+    mh = max_hp(seq)
+    if mh >= 0.35 * len(seq):
+        return True
+    if len(seq) <= 60 and mh >= 7:
+        return True
+    return False
 
 
-def case_id_of(raw_id: str) -> str:
-    return (
-        raw_id.replace(":", "_")
-        .replace("-", "_")
-        .replace(".", "_")
-        .replace("+", "p")
-        .lower()
-    )
+def is_hp_only_diff(a: str, b: str) -> bool:
+    """True if every edit between truth `a` and output `b` is a pure HP run-length change."""
+    if a == b:
+        return False
+    la, lb = len(a), len(b)
+    i = 0
+    m = min(la, lb)
+    while i < m and a[i] == b[i]:
+        i += 1
+    j = 0
+    while j < m - i and a[la - 1 - j] == b[lb - 1 - j]:
+        j += 1
+    sa = a[i : la - j]
+    sb = b[i : lb - j]
+    if not sa or not sb:
+        s = sa or sb
+        if len(set(s)) == 1:
+            ch = s[0]
+            rl = 0
+            k = i - 1
+            while k >= 0 and a[k] == ch:
+                rl += 1
+                k -= 1
+            k = la - j
+            while k < la and a[k] == ch:
+                rl += 1
+                k += 1
+            if rl + len(sa) >= 3 or rl + len(sb) >= 3:
+                return True
+        return False
+    if len(sa) <= 500 and len(sb) <= 500:
+        sm = difflib.SequenceMatcher(None, sa, sb, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            ds, is_ = sa[i1:i2], sb[j1:j2]
+            if ds and is_:
+                return False
+            s = ds or is_
+            if len(set(s)) != 1:
+                return False
+            ch = s[0]
+            rl = 0
+            k = i1 - 1
+            while k >= 0 and sa[k] == ch:
+                rl += 1
+                k -= 1
+            k = i2
+            while k < len(sa) and sa[k] == ch:
+                rl += 1
+                k += 1
+            if rl + len(ds) < 3 and rl + len(is_) < 3:
+                return False
+        return True
+    return False
 
 
-def make_case(row: list[str], reads: list[str], tag: str, status: str) -> dict[str, Any]:
-    raw_id = row[0]
-    t1 = "" if row[9] == "*" else row[9]
-    t2 = "" if row[10] == "*" else row[10]
-    exact = sorted({t1, t2})
-    c: dict[str, Any] = {
-        "id": case_id_of(raw_id),
-        "description": (
-            f"vg call {tag}: {raw_id} "
-            f"(span={int(row[3]) - int(row[2])}, d_called={row[12]}, d_vg={row[13]}, d_plegma={row[14]})"
-        ),
-        "status": status,
-        "kind": "consensus",
-        "source": f"dumpP6:{raw_id}",
-        "input": {
-            "sequences": reads,
-            "options": {"pinned": False, "polish_rounds": 50, "likely_rounds": 20},
-        },
-        "expect": {
-            "exact_any": exact,
-            "min_parts": 1,
-            "max_parts": 1,
-            "allow_empty": ("" in exact),
-            "must_be_deterministic": True,
-        },
+def diff_is_strictly_non_hp(truths: list[str], plegma: str) -> bool:
+    """True iff NO truth diff is HP-only."""
+    if not truths:
+        return False
+    if any(is_hp_only_diff(t, plegma) for t in truths):
+        return False
+    return True
+
+
+def minimal_rotation(unit: str) -> str:
+    n = len(unit)
+    if n <= 1:
+        return unit
+    return min(unit[i:] + unit[:i] for i in range(n))
+
+
+def analyze_repeats(seq: str) -> dict[str, Any]:
+    """Identify non-HP VNTR, STR23, STR45 motifs present in `seq`."""
+    s = seq[:2500]
+    vntr_hits: list[tuple[int, int, str]] = []
+    str23_hits: list[tuple[int, int, str]] = []
+    str45_hits: list[tuple[int, int, str]] = []
+
+    for pat in (RE_VNTR_LONG, RE_VNTR_MID, RE_VNTR_SHORT):
+        for m in pat.finditer(s):
+            u = m.group(1)
+            if len(set(u)) >= 2:
+                vntr_hits.append((len(u), len(m.group(0)), u))
+    for m in RE_STR_23.finditer(s):
+        u = m.group(1)
+        if len(set(u)) >= 2:
+            str23_hits.append((len(u), len(m.group(0)), u))
+    for m in RE_STR_45.finditer(s):
+        u = m.group(1)
+        if len(set(u)) >= 2:
+            str45_hits.append((len(u), len(m.group(0)), u))
+
+    distinct_motifs = set()
+    for _, _, u in vntr_hits + str23_hits + str45_hits:
+        distinct_motifs.add(minimal_rotation(u))
+
+    best_vntr = max(vntr_hits, key=lambda x: x[1]) if vntr_hits else None
+    best_str23 = max(str23_hits, key=lambda x: x[1]) if str23_hits else None
+    best_str45 = max(str45_hits, key=lambda x: x[1]) if str45_hits else None
+    return {
+        "vntr": best_vntr,
+        "str23": best_str23,
+        "str45": best_str45,
+        "n_distinct_motifs": len(distinct_motifs),
+        "motifs": sorted(distinct_motifs)[:4],
     }
-    validate_case(c)
-    return c
 
 
-def load_reads(data_dir: Path, wanted: set[str] | None = None) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for name in ("vg_call_chr20.tsv.gz", "vg_call_chr21.tsv.gz"):
-        path = data_dir / name
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("#"):
-                    continue
-                f = line.rstrip("\n").split("\t")
-                if wanted is None or f[0] in wanted:
-                    out[f[0]] = [("" if r == "*" else r) for r in f[11].split(",")]
+def load_hardset(path: Path) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if not path.exists():
+        return items
+    with open(path) as f:
+        hdr = f.readline().rstrip("\n").split("\t")
+        idx = {k: i for i, k in enumerate(hdr)}
+        for line in f:
+            c = line.rstrip("\n").split("\t")
+            items.append(
+                {
+                    "id": c[idx["id"]],
+                    "contig": c[idx["contig"]],
+                    "ref_start": int(c[idx["ref_start"]]),
+                    "ref_end": int(c[idx["ref_end"]]),
+                    "classes": c[idx["classes"]],
+                    "period": c[idx["period"]],
+                    "motif": c[idx["motif"]],
+                }
+            )
+    return items
+
+
+def load_results(paths: list[Path]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for p in paths:
+        with open(p) as f:
+            hdr = f.readline().rstrip("\n").split("\t")
+            idx = {k: i for i, k in enumerate(hdr)}
+            for line in f:
+                c = line.rstrip("\n").split("\t")
+                rid = c[idx["#id"]]
+                out[rid] = {
+                    "chr": c[idx["chr"]],
+                    "lo": int(c[idx["lo"]]),
+                    "hi": int(c[idx["hi"]]),
+                    "members": int(c[idx["members"]]),
+                    "called": c[idx["called"]],
+                    "vg_vote": c[idx["vg_vote"]],
+                    "truth_h1": c[idx["truth_h1"]],
+                    "truth_h2": c[idx["truth_h2"]],
+                    "plegma": c[idx["plegma"]],
+                    "d_called": int(c[idx["d_called"]]),
+                    "d_vg": int(c[idx["d_vg"]]),
+                    "d_plegma": int(c[idx["d_plegma"]]),
+                }
     return out
 
 
-def load_results(paths: list[Path]) -> list[list[str]]:
-    rows: list[list[str]] = []
-    for path in paths:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("#"):
-                    continue
-                f = line.rstrip("\n").split("\t")
-                if len(f) >= 15:
-                    rows.append(f)
-    return rows
+def make_case(
+    raw_id: str,
+    status: str,
+    desc: str,
+    reads: list[str],
+    truths: list[str],
+) -> dict[str, Any]:
+    dedup_truths = []
+    for t in truths:
+        if t and t != "*" and t not in dedup_truths:
+            dedup_truths.append(t)
+    return {
+        "id": norm_id(raw_id),
+        "description": desc,
+        "status": status,
+        "kind": "consensus",
+        "source": f"vg_call:{raw_id}",
+        "input": {
+            "sequences": reads,
+            "options": {
+                "pinned": False,
+                "polish_rounds": 50,
+                "likely_rounds": 20,
+            },
+        },
+        "expect": {
+            "exact_any": dedup_truths,
+            "min_parts": 1,
+            "max_parts": 1,
+            "allow_empty": False,
+            "must_be_deterministic": True,
+        },
+    }
+
+
+def pick_balanced(
+    pool: list[tuple[Any, dict[str, Any]]],
+    target: int,
+    used_ids: set[str],
+    used_loci: set[str],
+    track_loci: bool = True,
+    max_per_locus: int = 1,
+) -> list[dict[str, Any]]:
+    chosen: list[dict[str, Any]] = []
+    locus_count: dict[str, int] = collections.Counter()
+    pool.sort(key=lambda x: x[0])
+    for _, item in pool:
+        if len(chosen) >= target:
+            break
+        cid = norm_id(item["raw_id"])
+        if cid in used_ids:
+            continue
+        locus = item["locus"]
+        if (track_loci and locus in used_loci) or locus_count[locus] >= max_per_locus:
+            continue
+        used_ids.add(cid)
+        used_loci.add(locus)
+        locus_count[locus] += 1
+        chosen.append(item["case"])
+    return chosen
+
+
+def write_category_file(
+    path: Path, description: str, covers: list[str], cases: list[dict[str, Any]]
+) -> dict[str, int]:
+    errs: list[str] = []
+    for c in cases:
+        errs.extend(validate_case(c, f"{path.name}:{c['id']}"))
+    if errs:
+        raise ValueError(f"Validation errors in {path.name}:\n" + "\n".join(errs[:20]))
+    doc = {
+        "category": "vg_call",
+        "description": description,
+        "covers": covers,
+        "cases": cases,
+    }
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=2)
+        f.write("\n")
+    n_pass = sum(1 for c in cases if c["status"] == "pass")
+    n_xfail = sum(1 for c in cases if c["status"] == "xfail")
+    return {"pass": n_pass, "xfail": n_xfail, "total": len(cases), "bytes": path.stat().st_size}
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description="Curate non-homopolymer hard-region vg_call suite")
     ap.add_argument("--data-dir", type=Path, default=Path.home() / "plegma-data" / "vg_call")
-    ap.add_argument("--results", type=Path, nargs="+", required=True)
+    ap.add_argument(
+        "--hardset",
+        type=Path,
+        default=Path.home() / "plegma-data" / "vntr_eval" / "hardset" / "chr20.tsv",
+    )
+    ap.add_argument(
+        "--results",
+        type=Path,
+        nargs="+",
+        default=[Path("/tmp/plg_diag/candBC_chr20.tsv"), Path("/tmp/plg_diag/candBC_chr21.tsv")],
+    )
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "tests" / "cases" / "vg_call")
-    ap.add_argument("--max-read-len", type=int, default=2200)
-    ap.add_argument("--max-total-read-bytes", type=int, default=25000)
+    ap.add_argument("--max-read-len", type=int, default=2500)
+    ap.add_argument("--max-reads", type=int, default=40)
     args = ap.parse_args()
 
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Deduplicate against baseline files that stay untouched
-    seen_ids: set[str] = set()
-    for base_name in ("controls_pass.json", "xfails_baseline.json"):
-        p = out_dir / base_name
+    results = load_results(args.results)
+    hardset = load_hardset(args.hardset)
+    print(f"Loaded {len(results)} strand results and {len(hardset)} hardset/chr20 loci")
+
+    used_ids: set[str] = set()
+    used_loci: set[str] = set()
+    controls_path = out_dir / "controls_pass.json"
+    if controls_path.exists():
+        cd = json.load(open(controls_path))
+        for c in cd["cases"]:
+            used_ids.add(c["id"])
+            parts = c["id"].split("_")
+            if len(parts) >= 3:
+                used_loci.add("_".join(parts[:3]))
+
+    # Prune pure-HP diffs from xfails_baseline.json
+    xfb_path = out_dir / "xfails_baseline.json"
+    xfb_kept = []
+    xfb_pruned = 0
+    if xfb_path.exists():
+        xd = json.load(open(xfb_path))
+        res_by_nid = {norm_id(k): v for k, v in results.items()}
+        for c in xd["cases"]:
+            cid = c["id"]
+            r = res_by_nid.get(cid)
+            truths = c["expect"].get("exact_any", [])
+            if r is not None and not diff_is_strictly_non_hp(truths, r["plegma"]):
+                xfb_pruned += 1
+                continue
+            if r is not None and r["d_plegma"] == 0:
+                xfb_pruned += 1
+                continue
+            xfb_kept.append(c)
+            used_ids.add(cid)
+            parts = cid.split("_")
+            if len(parts) >= 3:
+                used_loci.add("_".join(parts[:3]))
+        xd["description"] = "Non-homopolymer baseline xfail targets (pruned pure-HP run-length diffs)."
+        xd["cases"] = xfb_kept
+        with open(xfb_path, "w") as f:
+            json.dump(xd, f, indent=2)
+            f.write("\n")
+        print(f"xfails_baseline.json: kept {len(xfb_kept)} non-HP xfails, pruned {xfb_pruned} HP/resolved")
+
+    pool_names = (
+        "hard_vntr_annotated",
+        "hard_vntr_tandem",
+        "hard_str_dinuc_trinuc",
+        "hard_str_tetra_penta",
+        "hard_compound_repeats",
+        "hard_complex_sv_het",
+        "hard_nonrepeat_complex",
+    )
+    pools: dict[str, dict[str, list[tuple[Any, dict[str, Any]]]]] = {
+        k: {"pass": [], "xfail": []} for k in pool_names
+    }
+
+    for fname in ("vg_call_chr20.tsv.gz", "vg_call_chr21.tsv.gz"):
+        gz_path = args.data_dir / fname
+        with gzip.open(gz_path, "rt") as f:
+            f.readline()
+            for line in f:
+                c = line.rstrip("\n").split("\t")
+                raw_id = c[0]
+                r = results.get(raw_id)
+                if r is None or norm_id(raw_id) in used_ids:
+                    continue
+                reads = c[11].split(",")
+                if len(reads) < 3 or len(reads) > args.max_reads:
+                    continue
+                max_rl = max((len(rd) for rd in reads), default=0)
+                if max_rl > args.max_read_len:
+                    continue
+
+                h1, h2 = r["truth_h1"], r["truth_h2"]
+                truths = [t for t in (h1, h2) if t and t != "*"]
+                if not truths:
+                    continue
+                p_seq = r["plegma"]
+                t_best = (
+                    h1
+                    if (p_seq == h1 or abs(len(p_seq) - len(h1)) <= abs(len(p_seq) - len(h2)))
+                    else h2
+                )
+                if not t_best or t_best == "*":
+                    t_best = truths[0]
+
+                dp, dv, dc = r["d_plegma"], r["d_vg"], r["d_called"]
+                is_pass = dp == 0
+                locus = f"{r['chr']}_{r['lo']}_{r['hi']}"
+                het_diff = abs(len(h1) - len(h2)) if (h1 != "*" and h2 != "*") else 0
+                sp = r["hi"] - r["lo"]
+
+                hs_hit = None
+                if r["chr"] == "chr20":
+                    for hs in hardset:
+                        if not (r["hi"] < hs["ref_start"] or r["lo"] > hs["ref_end"]):
+                            hs_hit = hs
+                            break
+
+                if hs_hit is not None:
+                    if is_pass or diff_is_strictly_non_hp(truths, p_seq):
+                        st = "pass" if is_pass else "xfail"
+                        desc = (
+                            f"hardset {hs_hit['id']} ({hs_hit['classes']} p={hs_hit['period']} "
+                            f"motif={hs_hit['motif'][:24]}): {raw_id} "
+                            f"(d_called={dc}, d_vg={dv}, d_plegma={dp}, reads={len(reads)}, max_rl={max_rl})"
+                        )
+                        case = make_case(raw_id, st, desc, reads, truths)
+                        score = (0 if hs_hit["classes"] != "SAT" else 1, -dp if not is_pass else -(dv + dc), max_rl)
+                        pools["hard_vntr_annotated"][st].append(
+                            (score, {"raw_id": raw_id, "locus": locus, "case": case})
+                        )
+                    continue
+
+                if len(t_best) < 12 or is_hp_dominated(t_best):
+                    continue
+                if not is_pass and not diff_is_strictly_non_hp(truths, p_seq):
+                    continue
+                if is_pass and (dv == 0 and dc == 0 and het_diff < 15):
+                    continue
+
+                rep = analyze_repeats(t_best)
+                mh = max_hp(t_best)
+                beat_bonus = 0 if (dv > dp or dc > dp) else 1
+                size_key = abs(len(t_best) - 350)
+
+                def push(bucket: str, st: str, desc_tag: str, extra_key: Any = 0) -> None:
+                    desc = (
+                        f"{desc_tag}: {raw_id} "
+                        f"(len={len(t_best)}, span={sp}, het={het_diff}, max_hp={mh}, "
+                        f"d_called={dc}, d_vg={dv}, d_plegma={dp}, reads={len(reads)})"
+                    )
+                    case = make_case(raw_id, st, desc, reads, truths)
+                    if st == "pass":
+                        key = (beat_bonus, extra_key, -(dv + dc), size_key, max_rl)
+                    else:
+                        key = (0 if 1 <= dp <= 12 else 1, extra_key, -int(dv == 0), size_key, max_rl)
+                    pools[bucket][st].append(
+                        (key, {"raw_id": raw_id, "locus": locus, "case": case})
+                    )
+
+                st_label = "pass" if is_pass else "xfail"
+                if rep["n_distinct_motifs"] >= 2 and (rep["vntr"] or rep["str23"] or rep["str45"]):
+                    motifs = ",".join(rep["motifs"][:3])
+                    push("hard_compound_repeats", st_label, f"compound_repeat motifs={motifs}")
+                if rep["vntr"] is not None:
+                    per, rspan, mot = rep["vntr"]
+                    pbin = 0 if per >= 20 else (1 if per >= 10 else 2)
+                    push("hard_vntr_tandem", st_label, f"vntr p={per} rspan={rspan} motif={mot[:20]}", pbin)
+                elif rep["str23"] is not None:
+                    per, rspan, mot = rep["str23"]
+                    push("hard_str_dinuc_trinuc", st_label, f"str p={per} rspan={rspan} motif={mot}", 0 if per == 3 else 1)
+                elif rep["str45"] is not None:
+                    per, rspan, mot = rep["str45"]
+                    push("hard_str_tetra_penta", st_label, f"str p={per} rspan={rspan} motif={mot}", 0 if per == 4 else 1)
+                if het_diff >= 15 or (not is_pass and dp >= 5):
+                    push("hard_complex_sv_het", st_label, f"complex_sv_het het={het_diff} dp={dp}")
+                if rep["vntr"] is None and rep["str23"] is None and rep["str45"] is None and mh <= 6:
+                    push("hard_nonrepeat_complex", st_label, f"nonrepeat_complex max_hp={mh}")
+
+    print("Pool sizes (pass / xfail):")
+    for k, d in pools.items():
+        print(f"  {k:26s}: {len(d['pass']):5d} pass / {len(d['xfail']):5d} xfail")
+
+    for old_f in OLD_FILES:
+        p = out_dir / old_f
         if p.exists():
-            data = json.loads(p.read_text(encoding="utf-8"))
-            for c in data.get("cases", []):
-                seen_ids.add(c["id"])
+            p.unlink()
+            print(f"Removed old file: {old_f}")
 
-    rows = load_results(args.results)
-    # Build metadata without loading huge read arrays twice
-    # First read lengths for candidate filtering
-    all_reads = load_reads(args.data_dir)
+    targets = [
+        (
+            "hard_vntr_annotated.json",
+            "Real vg call strands overlapping annotated hardset/chr20.tsv VNTR/STR/SAT loci (non-HP diffs, <=2.5kb reads).",
+            ["vntr_annotated", "sat_d20s16"],
+            20,
+            20,
+        ),
+        (
+            "hard_vntr_tandem.json",
+            "Tandem VNTRs (period 6-50 bp, >=2 distinct motif bases), strictly non-HP diffs.",
+            ["vntr_p6_9", "vntr_p10_19", "vntr_p20_50"],
+            16,
+            20,
+        ),
+        (
+            "hard_str_dinuc_trinuc.json",
+            "Dinucleotide and trinucleotide STRs (period 2-3 bp), strictly non-HP diffs.",
+            ["str_dinuc", "str_trinuc"],
+            14,
+            18,
+        ),
+        (
+            "hard_str_tetra_penta.json",
+            "Tetranucleotide and pentanucleotide STRs (period 4-5 bp), strictly non-HP diffs.",
+            ["str_tetranuc", "str_pentanuc"],
+            12,
+            16,
+        ),
+        (
+            "hard_compound_repeats.json",
+            "Compound and interrupted repeats (>=2 distinct non-HP repeat motifs per window), strictly non-HP diffs.",
+            ["compound_repeat", "interrupted_str_vntr"],
+            12,
+            16,
+        ),
+        (
+            "hard_complex_sv_het.json",
+            "Complex structural variants and large heterozygous indels (|h1-h2| >= 15 bp or non-HP d >= 5).",
+            ["complex_sv", "het_indel"],
+            12,
+            18,
+        ),
+        (
+            "hard_nonrepeat_complex.json",
+            "Non-repeat, non-HP complex loci (max_hp <= 6, no STR/VNTR, MNV/clustered SNV/complex indel).",
+            ["nonrepeat_complex", "mnv_complex_indel"],
+            12,
+            16,
+        ),
+    ]
 
-    def compact(raw_id: str) -> bool:
-        rds = all_reads.get(raw_id)
-        if not rds:
-            return False
-        mx = max(len(r) for r in rds)
-        tot = sum(len(r) for r in rds)
-        return mx <= args.max_read_len and tot <= args.max_total_read_bytes
+    summary_rows = []
+    for fname, desc in [
+        ("controls_pass.json", "Wave 1 baseline passing controls (plegma beats vg_vote) + Wave 4 promotions"),
+        ("xfails_baseline.json", "Wave 1 baseline non-HP xfail targets (pruned pure-HP diffs)"),
+    ]:
+        p = out_dir / fname
+        d = json.load(open(p))
+        n_p = sum(1 for c in d["cases"] if c["status"] == "pass")
+        n_x = sum(1 for c in d["cases"] if c["status"] == "xfail")
+        summary_rows.append((fname, desc, n_p, n_x, len(d["cases"]), p.stat().st_size))
 
-    def is_pass(r: list[str]) -> bool:
-        return int(r[14]) == 0
+    for fname, desc, covers, t_pass, t_xfail in targets:
+        key = fname[:-5]
+        is_ann = key == "hard_vntr_annotated"
+        chosen = []
+        chosen.extend(
+            pick_balanced(
+                pools[key]["pass"],
+                t_pass,
+                used_ids,
+                used_loci,
+                track_loci=not is_ann,
+                max_per_locus=2 if is_ann else 1,
+            )
+        )
+        chosen.extend(
+            pick_balanced(
+                pools[key]["xfail"],
+                t_xfail,
+                used_ids,
+                used_loci,
+                track_loci=not is_ann,
+                max_per_locus=2 if is_ann else 1,
+            )
+        )
+        chosen.sort(key=lambda c: c["id"])
+        stats = write_category_file(out_dir / fname, desc, covers, chosen)
+        summary_rows.append((fname, desc, stats["pass"], stats["xfail"], stats["total"], stats["bytes"]))
+        print(f"Wrote {fname:30s}: {stats['pass']:2d} pass, {stats['xfail']:2d} xfail, {stats['bytes']/1024:.1f} KB")
 
-    def pick_unique(pool: list[list[str]], limit: int, key_fn, tag: str) -> list[dict[str, Any]]:
-        selected: list[dict[str, Any]] = []
-        pool_sorted = sorted(pool, key=key_fn)
-        for r in pool_sorted:
-            if len(selected) >= limit:
-                break
-            cid = case_id_of(r[0])
-            if cid in seen_ids:
-                continue
-            if not compact(r[0]):
-                continue
-            status = "pass" if is_pass(r) else "xfail"
-            selected.append(make_case(r, all_reads[r[0]], tag, status))
-            seen_ids.add(cid)
-        return selected
+    tot_p = sum(r[2] for r in summary_rows)
+    tot_x = sum(r[3] for r in summary_rows)
+    tot_n = sum(r[4] for r in summary_rows)
+    tot_b = sum(r[5] for r in summary_rows)
 
-    def span(r: list[str]) -> int:
-        return int(r[3]) - int(r[2])
-
-    def hp(r: list[str]) -> int:
-        return max(max_hp(r[9]), max_hp(r[10]))
-
-    def strp(r: list[str]) -> int:
-        return max(str_period(r[9]), str_period(r[10]))
-
-    def t_len_diff(r: list[str]) -> int:
-        l1 = 0 if r[9] == "*" else len(r[9])
-        l2 = 0 if r[10] == "*" else len(r[10])
-        return abs(l1 - l2)
-
-    def has_empty(r: list[str]) -> bool:
-        return any(len(x) == 0 for x in all_reads.get(r[0], ()))
-
-    # Curate 7 dedicated, rich hard-site files (balanced pass locks + xfail targets)
-    suites: list[tuple[str, str, list[dict[str, Any]]]] = []
-
-    # 1. hard_insertion_span0.json (span == 0 insertion & empty-mix)
-    s0_xf = [r for r in rows if span(r) == 0 and int(r[14]) > 0 and int(r[13]) == 0]
-    s0_ok = [r for r in rows if span(r) == 0 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    c_s0 = (
-        pick_unique(s0_ok, 14, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "span0_hard_pass")
-        + pick_unique(s0_xf, 14, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "span0_hard_xfail")
-    )
-    suites.append(("hard_insertion_span0.json", "Hard `span == 0` insertion & empty-mix sites", c_s0))
-
-    # 2. hard_tiny_span1_2.json (1-2 bp SNPs/indels/empty-mix)
-    s12_ok = [r for r in rows if 1 <= span(r) <= 2 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    s12_xf = [r for r in rows if 1 <= span(r) <= 2 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_s12 = (
-        pick_unique(s12_ok, 14, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "span1_2_hard_pass")
-        + pick_unique(s12_xf, 14, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "span1_2_hard_xfail")
-    )
-    suites.append(("hard_tiny_span1_2.json", "Hard `1-2 bp` SNP, deletion, and empty-mix sites", c_s12))
-
-    # 3. hard_short_span3_10.json (3-10 bp indels/repeats)
-    s310_ok = [r for r in rows if 3 <= span(r) <= 10 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    s310_xf = [r for r in rows if 3 <= span(r) <= 10 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_s310 = (
-        pick_unique(s310_ok, 12, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "span3_10_hard_pass")
-        + pick_unique(s310_xf, 12, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "span3_10_hard_xfail")
-    )
-    suites.append(("hard_short_span3_10.json", "Hard `3-10 bp` indel, short repeat, and HP sites", c_s310))
-
-    # 4. hard_mid_span11_100.json (11-100 bp indels/compound repeats)
-    s11_ok = [r for r in rows if 11 <= span(r) <= 100 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    s11_xf = [r for r in rows if 11 <= span(r) <= 100 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_s11 = (
-        pick_unique(s11_ok, 12, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "span11_100_hard_pass")
-        + pick_unique(s11_xf, 14, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "span11_100_hard_xfail")
-    )
-    suites.append(("hard_mid_span11_100.json", "Hard `11-100 bp` indel and compound repeat sites", c_s11))
-
-    # 5. hard_long_non_hp9.json (>100 bp windows with hp < 9 — non-HP9 errors & fixes)
-    lnh_ok = [r for r in rows if span(r) > 100 and hp(r) < 9 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    lnh_xf = [r for r in rows if span(r) > 100 and hp(r) < 9 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_lnh = (
-        pick_unique(lnh_ok, 10, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "long_non_hp9_pass")
-        + pick_unique(lnh_xf, 16, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "long_non_hp9_xfail")
-    )
-    suites.append(("hard_long_non_hp9.json", "Hard `>100 bp` non-HP9 (`max_hp < 9`) sites", c_lnh))
-
-    # 6. hard_long_str_vntr.json (>100 bp STR/VNTR tandem repeats & large fixes)
-    lstr_ok = [r for r in rows if span(r) > 100 and strp(r) >= 2 and int(r[14]) == 0 and (int(r[12]) > 0 or int(r[13]) > 0)]
-    lstr_xf = [r for r in rows if span(r) > 100 and strp(r) >= 2 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_lstr = (
-        pick_unique(lstr_ok, 8, lambda r: (-(int(r[12]) + int(r[13])), r[0]), "long_str_pass")
-        + pick_unique(lstr_xf, 10, lambda r: (-(int(r[14]) - int(r[13])), r[0]), "long_str_xfail")
-    )
-    suites.append(("hard_long_str_vntr.json", "Hard `>100 bp` STR/VNTR tandem repeat sites", c_lstr))
-
-    # 7. hard_het_indels.json (heterozygous indel |len(h1) - len(h2)| >= 10)
-    het_ok = [r for r in rows if t_len_diff(r) >= 10 and int(r[14]) == 0]
-    het_xf = [r for r in rows if t_len_diff(r) >= 10 and int(r[14]) > 0 and int(r[13]) == 0]
-    c_het = (
-        pick_unique(het_ok, 10, lambda r: (-t_len_diff(r), -(int(r[12]) + int(r[13])), r[0]), "het_indel_pass")
-        + pick_unique(het_xf, 8, lambda r: (-(int(r[14]) - int(r[13])), -t_len_diff(r), r[0]), "het_indel_xfail")
-    )
-    suites.append(("hard_het_indels.json", "Hard heterozygous indel (`|h1 - h2| >= 10 bp`) sites", c_het))
-
-    summary_lines = [
-        "# `vg call` Hard-Site Q100 Truth Test Suite",
+    lines = [
+        "# `vg call` Non-Homopolymer Hard-Region Q100 Truth Test Suite",
         "",
-        "Curated by `scripts/cases/curate_vg_call_hard.py` from all **46,762** benchmarked real `vg call`",
+        "Curated by `scripts/cases/curate_vg_call_hard.py` from all **46,762** real `vg call`",
         "window strands (`chr20`: 30,270; `chr21`: 16,492; Q100 truth haplotypes, `pinned=False`,",
-        "`polish_rounds=50`, `likely_rounds=20`).",
+        "`polish_rounds=50`, `likely_rounds=20`), focusing **outside homopolymers** on VNTRs,",
+        "STRs, compound repeats, complex SVs/het indels, and non-repeat complex loci.",
+        "",
+        "Strict curation filters:",
+        "- **Zero pure homopolymer run-length `xfail` diffs** across all `hard_*.json` and `xfails_baseline.json`.",
+        "- **No HP-dominated truth sequences** (`max_hp < 0.35 * len`, and for `len <= 60`, `max_hp < 7`).",
+        "- **`len(truth) >= 12`** for all non-annotated strata (compact real regions, `<= 2,500 bp` reads, `<= 40` reads).",
         "",
         "| File | Description | Pass | Xfail | Total | Size (KB) |",
         "|---|---|---:|---:|---:|---:|",
     ]
-    total_bytes = 0
-    total_pass = 0
-    total_xfail = 0
-
-    for fname, desc, cases in suites:
-        path = out_dir / fname
-        payload = {"category": "vg_call", "cases": cases}
-        text = json.dumps(payload, indent=2) + "\n"
-        path.write_text(text, encoding="utf-8")
-        sz = path.stat().st_size
-        n_p = sum(1 for c in cases if c["status"] == "pass")
-        n_x = sum(1 for c in cases if c["status"] == "xfail")
-        total_bytes += sz
-        total_pass += n_p
-        total_xfail += n_x
-        summary_lines.append(f"| `{fname}` | {desc} | {n_p} | {n_x} | {len(cases)} | {sz / 1024:.1f} |")
-
-    for base_name, desc in [
-        ("controls_pass.json", "Wave 1 baseline passing controls (`plegma` beats `vg_vote`) + Wave 4 promotions"),
-        ("xfails_baseline.json", "Wave 1 baseline `xfail` targets"),
-    ]:
-        p = out_dir / base_name
-        if p.exists():
-            d = json.loads(p.read_text(encoding="utf-8"))
-            cases = d.get("cases", [])
-            sz = p.stat().st_size
-            n_p = sum(1 for c in cases if c["status"] == "pass")
-            n_x = sum(1 for c in cases if c["status"] == "xfail")
-            total_bytes += sz
-            total_pass += n_p
-            total_xfail += n_x
-            summary_lines.append(f"| `{base_name}` | {desc} | {n_p} | {n_x} | {len(cases)} | {sz / 1024:.1f} |")
-
-    summary_lines += [
-        "",
-        f"**Total `vg_call` registry**: **{total_pass + total_xfail}** unique real Q100-truth cases "
-        f"(**{total_pass} pass**, **{total_xfail} xfail**), **{total_bytes / 1024:.1f} KB** on disk.",
-        "",
-        "Run with:",
-        "```bash",
-        "python3 -I scripts/cases/run_cases.py --categories vg_call --strict-xpass",
-        "```",
-    ]
-    (out_dir / "SUMMARY.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
-    print("\n".join(summary_lines))
+    for fn, dsc, np_, nx_, nt_, nb_ in summary_rows:
+        lines.append(f"| `{fn}` | {dsc} | {np_} | {nx_} | {nt_} | {nb_/1024:.1f} |")
+    lines.extend(
+        [
+            "",
+            f"**Total `vg_call` registry**: **{tot_n}** unique real Q100-truth cases (**{tot_p} pass**, **{tot_x} xfail**), **{tot_b/1024:.1f} KB** on disk.",
+            "",
+            "Run with:",
+            "```bash",
+            "python3 -I scripts/cases/run_cases.py --categories vg_call --strict-xpass",
+            "```",
+            "",
+            "## Full 46,762-Strand Non-HP Breakdown (`14db8ca`)",
+            "",
+            "- **Total exact (pass)**: `28,315` (`1,488` beat `vg_vote`/`called`: `324` VNTR, `262` STR, `335` mid/long non-repeat, `10` het SV, `557` short)",
+            "- **Total non-exact (`18,447`)**: `5,387` pure HP-only diffs (**excluded from hard suite**), **`13,060` non-HP diffs** (`1,865` VNTR, `1,820` STR, `923` complex SV/het, `1,735` mid/long non-repeat, `6,717` short)",
+            "",
+            "## Full 46,762-Strand Ablation (`chr20` + `chr21`)",
+            "",
+            "| Configuration | `chr20` exact / edits | `chr21` exact / edits | Total exact / edits | vs `vg_vote` |",
+            "|---|---:|---:|---:|---:|",
+            "| Baseline (`v0_main`) | 18,158 / 44,796 | 10,030 / 23,100 | 28,188 / 67,896 | `+1,408 / -6,568` |",
+            "| `--likely 0` (no pair-HMM) | 18,152 / 44,981 | 9,971 / 23,300 | 28,123 / 68,281 | `+1,523 / -6,647` |",
+            "| Wave 4 (`a51c221`: `MIN_OUTLIER_SPAN=20` + `MIN_LIKELY_LEN=20`) | 18,249 / 44,387 | 10,065 / 22,931 | 28,314 / 67,318 | `+1,588 / -6,369` |",
+            "| **Shipped `14db8ca`** (`max_read_len` + `MAX_COPYING_DEL_LEN=60`) | **18,247 / 44,356** | **10,068 / 22,898** | **28,315 / 67,254** | **`+1,586 / -6,361`** |",
+            "| Wave 4 + HiFi Homopolymer Model | **18,406 / 44,097** | **10,141 / 22,774** | **28,547 / 66,871** | **`+1,606 / -6,175`** |",
+            "",
+        ]
+    )
+    with open(out_dir / "SUMMARY.md", "w") as f:
+        f.write("\n".join(lines))
+    print(f"TOTAL: {tot_n} cases ({tot_p} pass, {tot_x} xfail), {tot_b/1024:.1f} KB")
     return 0
 
 

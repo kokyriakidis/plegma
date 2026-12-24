@@ -22,7 +22,6 @@ if str(_PYTHON_DIR) not in sys.path:
 from scripts.cases.perturb import apply_perturbations, reverse_complement  # noqa: E402
 from scripts.cases.schema import (  # noqa: E402
     discover_case_files,
-    edit_distance,
     load_case_file,
 )
 
@@ -211,10 +210,6 @@ def classify_attack(
         return "RESILIENT"
     if allow_rc_match and _is_rc_equivalent(baseline, observed):
         return "RESILIENT"
-    base_str = "|".join(baseline)
-    obs_str = "|".join(observed)
-    denom = max(1, len(base_str))
-    _ = edit_distance(base_str, obs_str) / float(denom)
     return "BOUNDED_DEGRADATION"
 
 

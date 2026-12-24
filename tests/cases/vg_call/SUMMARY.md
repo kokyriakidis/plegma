@@ -1,27 +1,38 @@
-# `vg call` Hard-Site Q100 Truth Test Suite
+# `vg call` Non-Homopolymer Hard-Region Q100 Truth Test Suite
 
-Curated by `scripts/cases/curate_vg_call_hard.py` from all **46,762** benchmarked real `vg call`
+Curated by `scripts/cases/curate_vg_call_hard.py` from all **46,762** real `vg call`
 window strands (`chr20`: 30,270; `chr21`: 16,492; Q100 truth haplotypes, `pinned=False`,
-`polish_rounds=50`, `likely_rounds=20`).
+`polish_rounds=50`, `likely_rounds=20`), focusing **outside homopolymers** on VNTRs,
+STRs, compound repeats, complex SVs/het indels, and non-repeat complex loci.
+
+Strict curation filters:
+- **Zero pure homopolymer run-length `xfail` diffs** across all `hard_*.json` and `xfails_baseline.json`.
+- **No HP-dominated truth sequences** (`max_hp < 0.35 * len`, and for `len <= 60`, `max_hp < 7`).
+- **`len(truth) >= 12`** for all non-annotated strata (compact real regions, `<= 2,500 bp` reads, `<= 40` reads).
 
 | File | Description | Pass | Xfail | Total | Size (KB) |
 |---|---|---:|---:|---:|---:|
-| `hard_insertion_span0.json` | Hard `span == 0` insertion & empty-mix sites | 14 | 14 | 28 | 28.7 |
-| `hard_tiny_span1_2.json` | Hard `1-2 bp` SNP, deletion, and empty-mix sites | 14 | 14 | 28 | 28.2 |
-| `hard_short_span3_10.json` | Hard `3-10 bp` indel, short repeat, and HP sites | 12 | 12 | 24 | 25.8 |
-| `hard_mid_span11_100.json` | Hard `11-100 bp` indel and compound repeat sites | 13 | 13 | 26 | 39.5 |
-| `hard_long_non_hp9.json` | Hard `>100 bp` non-HP9 (`max_hp < 9`) sites | 10 | 16 | 26 | 385.5 |
-| `hard_long_str_vntr.json` | Hard `>100 bp` STR/VNTR tandem repeat sites | 8 | 10 | 18 | 305.6 |
-| `hard_het_indels.json` | Hard heterozygous indel (`|h1 - h2| >= 10 bp`) sites | 10 | 8 | 18 | 188.7 |
-| `controls_pass.json` | Wave 1 baseline passing controls (`plegma` beats `vg_vote`) + Wave 4 promotions | 11 | 0 | 11 | 80.8 |
-| `xfails_baseline.json` | Wave 1 baseline `xfail` targets | 0 | 17 | 17 | 297.9 |
+| `controls_pass.json` | Wave 1 baseline passing controls (plegma beats vg_vote) + Wave 4 promotions | 11 | 0 | 11 | 80.8 |
+| `xfails_baseline.json` | Wave 1 baseline non-HP xfail targets (pruned pure-HP diffs) | 0 | 12 | 12 | 144.1 |
+| `hard_vntr_annotated.json` | Real vg call strands overlapping annotated hardset/chr20.tsv VNTR/STR/SAT loci (non-HP diffs, <=2.5kb reads). | 12 | 4 | 16 | 307.4 |
+| `hard_vntr_tandem.json` | Tandem VNTRs (period 6-50 bp, >=2 distinct motif bases), strictly non-HP diffs. | 16 | 20 | 36 | 795.9 |
+| `hard_str_dinuc_trinuc.json` | Dinucleotide and trinucleotide STRs (period 2-3 bp), strictly non-HP diffs. | 14 | 18 | 32 | 967.3 |
+| `hard_str_tetra_penta.json` | Tetranucleotide and pentanucleotide STRs (period 4-5 bp), strictly non-HP diffs. | 12 | 16 | 28 | 558.8 |
+| `hard_compound_repeats.json` | Compound and interrupted repeats (>=2 distinct non-HP repeat motifs per window), strictly non-HP diffs. | 12 | 16 | 28 | 370.2 |
+| `hard_complex_sv_het.json` | Complex structural variants and large heterozygous indels (|h1-h2| >= 15 bp or non-HP d >= 5). | 12 | 18 | 30 | 802.9 |
+| `hard_nonrepeat_complex.json` | Non-repeat, non-HP complex loci (max_hp <= 6, no STR/VNTR, MNV/clustered SNV/complex indel). | 12 | 16 | 28 | 338.1 |
 
-**Total `vg_call` registry**: **196** unique real Q100-truth cases (**92 pass**, **104 xfail**), **1380.7 KB** on disk.
+**Total `vg_call` registry**: **221** unique real Q100-truth cases (**101 pass**, **120 xfail**), **4365.5 KB** on disk.
 
 Run with:
 ```bash
 python3 -I scripts/cases/run_cases.py --categories vg_call --strict-xpass
 ```
+
+## Full 46,762-Strand Non-HP Breakdown (`14db8ca`)
+
+- **Total exact (pass)**: `28,315` (`1,488` beat `vg_vote`/`called`: `324` VNTR, `262` STR, `335` mid/long non-repeat, `10` het SV, `557` short)
+- **Total non-exact (`18,447`)**: `5,387` pure HP-only diffs (**excluded from hard suite**), **`13,060` non-HP diffs** (`1,865` VNTR, `1,820` STR, `923` complex SV/het, `1,735` mid/long non-repeat, `6,717` short)
 
 ## Full 46,762-Strand Ablation (`chr20` + `chr21`)
 
@@ -30,24 +41,5 @@ python3 -I scripts/cases/run_cases.py --categories vg_call --strict-xpass
 | Baseline (`v0_main`) | 18,158 / 44,796 | 10,030 / 23,100 | 28,188 / 67,896 | `+1,408 / -6,568` |
 | `--likely 0` (no pair-HMM) | 18,152 / 44,981 | 9,971 / 23,300 | 28,123 / 68,281 | `+1,523 / -6,647` |
 | Wave 4 (`a51c221`: `MIN_OUTLIER_SPAN=20` + `MIN_LIKELY_LEN=20`) | 18,249 / 44,387 | 10,065 / 22,931 | 28,314 / 67,318 | `+1,588 / -6,369` |
-| Candidate B (`max_read_len` cap on `BOTH`-anchored `_likely`) | 18,247 / 44,386 | 10,067 / 22,923 | 28,314 / 67,309 | `+1,588 / -6,369` |
-| **Candidate B+C** (`max_read_len` + `MAX_COPYING_DEL_LEN=60`) | **18,247 / 44,356** | **10,068 / 22,898** | **28,315 / 67,254** | **`+1,586 / -6,361`** |
+| **Shipped `14db8ca`** (`max_read_len` + `MAX_COPYING_DEL_LEN=60`) | **18,247 / 44,356** | **10,068 / 22,898** | **28,315 / 67,254** | **`+1,586 / -6,361`** |
 | Wave 4 + HiFi Homopolymer Model | **18,406 / 44,097** | **10,141 / 22,774** | **28,547 / 66,871** | **`+1,606 / -6,175`** |
-
-## Rejected Hypotheses (Evaluated on 46,762 `vg call` Strands + 5,869 HG002 Aardvark Regions)
-
-| Hypothesis | 46,762 `vg call` (exact / edits / vs `vg_vote`) | HG002 5,869 Aardvark | Reason Rejected |
-|---|---|---|---|
-| Guard 1A (global `copying+copying_del > 0.7*(I+D)` break) | 28,324 / 67,174 / `+1,587,-6,341` | **9 worse, 9 better** (`chr12:97961394` 141→201) | Shut off `_likely` on long multi-kb regions, losing flank edits |
-| Guard 1C (`no_run_grow` on `copying_del`) | 28,298 / 67,374 / `+1,578,-6,392` | — | Blocked legitimate +1 bp homopolymer fixes |
-| Guard 1D (`pd_cap` frozen at round 0) | 28,309 / 67,263 / `+1,586,-6,365` | **1 worse, 1 better** (`chr12:97961394` 141→150) | Failed `0 worse` gate on HG002 regions |
-| Candidate A (`block_copy[b] < RUN_GAIN`) | 28,314 / 67,318 / `+1,588,-6,369` | — | Complete no-op (all `block_copy` edits already `>= 1.0` nat) |
-| Fix 2 (`_escape_local_min` top-2 reads) | 28,257 / 67,446 / `+1,619,-6,511` | — | Hurt even for `len >= 5` (+6 edits) and `len < 5` (+122 edits) |
-
-## Key Hard-Site Root-Cause Findings (52 `xfail`s inspected)
-
-- **11 / 52**: uniform pair-HMM (`_likely`) over-extends STRs/HPs past exact `edit` truth (10 broke `d_edit=0`), e.g. `chr21_16756434_16756457` (22 bp -> 30 bp, longest read 24 bp; HiFi model restores `d=1`). Disabling `_likely` globally hurts (`-191 exact / +959 edits` across 46,762 strands), so `_likely` stays enabled.
-- **26+ / 52**: irreducible read noise / HP-length bias where truth is not the `sum_ed` minimizer (`hifi_model` fixes/improves 15/52 cases overall, 3 worse).
-- **4 / 52**: greedy edit-polish local minimum on compound STRs (`sum_ed(edit) > sum_ed(truth)`).
-- **11 / 52**: window-boundary `d=1..2` edits optimal under edit distance (`sum_ed(edit) <= sum_ed(truth)`).
-- **8 calibrated `xfail`s** (`allow_empty: true`): ~50/50 empty-mix sites where `plegma` outputs `""`.

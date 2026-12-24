@@ -71,3 +71,5 @@ python3 -I scripts/cases/run_cases.py --audit-coverage
 - `scripts/cases/capture_case.py`: captures a FASTA file or failing `vg_call` row JSON into `tests/cases/<category>/<id>.json`.
 - `scripts/cases/perturb.py`: deterministic stdlib-only read-set perturbation engine (`shuffle_order`, `flip_strand`, `downsample`, `inject_empty`, `hp_jitter`, `drop_anchor`, `inject_foreign`, `truncate_reads`).
 - `scripts/cases/redteam.py`: parallel perturbation sweeper classifying outcomes as `RESILIENT`, `BOUNDED_DEGRADATION`, `EXPECTED_EMPTY`, `CRASH_OR_EMPTY`, or `SILENT_CORRUPTION`.
+- `scripts/cases/curate_vg_call_hard.py`: curates the strictly non-homopolymer `vg_call` hard-region suite (VNTRs, di/tri/tetra/penta STRs, compound repeats, complex SVs/het indels, non-repeat complex loci) with zero pure-HP-diff `xfail`s and writes `tests/cases/vg_call/SUMMARY.md`.
+- `scripts/cases/curate_vntr_regions.py`: curates real diploid HG002 VNTR/STR region cases (`tests/cases/regions/hard_vntr_diploid.json`) and real HPRC/HG002 VNTR/SV reference-anchored MSA cases (`tests/cases/ref/vntr_haplotypes.json`).
