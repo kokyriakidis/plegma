@@ -1033,5 +1033,73 @@ def test_clusters_kept_apart_do_not_depend_on_read_order() raises:
         assert_true(a.consensus[k] in b.consensus)
 
 
+def test_hp_model_refinement_does_not_collapse_het() raises:
+    """Bug 1 regression: applying a deletion-biased HP model inside cluster refinement pulls raw reads from the
+    longer-HP haplotype until it drops below min_freq and collapses a true het into hom; refinement must assign raw
+    reads against raw read-space consensuses and apply the HP model once after convergence."""
+    var model = HomopolymerModel.load("tests/cases/fixtures/ont_del_biased_hp_model.csv")
+    var left = _b("CGTCAGTCGTACGATCGTAGCTGACTGACTGCGTACGTAGCTAGCATCGATCGTACG")
+    var right = _b("GCTAGCATCGATCGTACGTAGCTAGCTGACTGCGTACGATCGTAGCTGACTGACTAG")
+    var reads = List[List[UInt8]]()
+    var strands = List[Int]()
+    # 12 reads of shorter haplotype (with a 6bp non-HP indel motif + 18bp A-run observed deletion-biased ~16)
+    # 20 reads of longer haplotype (with 6bp motif + 24bp A-run observed deletion-biased ~20)
+    var h0_runs: List[Int] = [14, 15, 16, 15, 14, 16, 15, 15, 16, 14, 15, 15]
+    var h1_runs: List[Int] = [20, 19, 21, 20, 19, 20, 21, 20, 19, 20, 21, 19, 20, 20, 21, 19, 20, 20, 21, 19]
+    var motif = _b("GTCTAG")
+    for k in range(len(h0_runs)):
+        var r = left.copy()
+        for _ in range(h0_runs[k]):
+            r.append(UInt8(ord("A")))
+        r.extend(right.copy())
+        reads.append(r^)
+        strands.append(k % 2)
+    for k in range(len(h1_runs)):
+        var r = left.copy()
+        r.extend(motif.copy())
+        for _ in range(h1_runs[k]):
+            r.append(UInt8(ord("A")))
+        r.extend(right.copy())
+        reads.append(r^)
+        strands.append(k % 2)
+    var options = _unpinned()
+    options.two_lengths_db = 18.0
+    var got = clustered_consensus(
+        reads^, strands=strands, max_clusters=2, min_freq=0.25, options=options, homopolymers=model
+    )
+    assert_equal(len(got.consensus), 2)
+
+
+def test_reconcile_runs_at_model_upper_boundary() raises:
+    """Bug 2 regression: diploid HP reconciliation must not bail out when max(len0, len1) + 4 exceeds the model
+    upper bound (max_n=40 in _wide_model, max_n=28 in hifi_max28_hp_model)."""
+    var model = HomopolymerModel.load("tests/cases/fixtures/hifi_max28_hp_model.csv")
+    var left = _b("CGTCAGTCGTACGATCGTAGCTGACTGACTGCGTACGTAGCTAGCATCGATCGTACG")
+    var right = _b("GCTAGCATCGATCGTACGTAGCTAGCTGACTGCGTACGATCGTAGCTGACTGACTAG")
+    var h0_lens: List[Int] = [27, 27, 27, 27, 28, 28, 28, 27, 26, 28]
+    var h1_lens: List[Int] = [28, 28, 28, 28, 28, 29, 28, 28, 27, 28]
+    var reads = List[List[UInt8]]()
+    var strands = List[Int]()
+    var haps = List[Int]()
+    for k in range(10):
+        reads.append(_with_run(left, h0_lens[k], right))
+        strands.append(k % 2)
+        haps.append(0)
+        reads.append(_with_run(left, h1_lens[k], right))
+        strands.append(1 - (k % 2))
+        haps.append(1)
+    var options = _unpinned()
+    options.two_lengths_db = 5.0
+    var phased = phased_consensus(reads.copy(), haps, strands=strands, options=options, homopolymers=model)
+    assert_equal(len(phased.consensus), 2)
+    assert_true(phased.consensus[0] == phased.consensus[1])
+    var cl_opts = _unpinned()
+    cl_opts.two_lengths_db = 18.0
+    var cl = clustered_consensus(
+        reads^, strands=strands, max_clusters=2, min_freq=0.25, options=cl_opts, homopolymers=model
+    )
+    assert_equal(len(cl.consensus), 1)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -436,15 +436,19 @@ def _two_lengths_from(
         return -Float64.max
     var low = max(2, min(run_length[0], run_length[1]) - 4)
     var high = max(run_length[0], run_length[1]) + 4
-    if not model.covers(base, high):
+    if not model.covers(base, run_length[0]) or not model.covers(base, run_length[1]):
         shorter = min(run_length[0], run_length[1])
         longer = max(run_length[0], run_length[1])
         return Float64.max if longer - shorter > 1 else -Float64.max
     var n_len = len(lengths)
     var n_span = high - low + 1
     var lp = List[Float64](length=n_span * n_len, fill=0.0)
+    var valid = List[Bool](length=n_span, fill=False)
     var one = -Float64.max
     for n in range(low, high + 1):
+        if not model.covers(base, n):
+            continue
+        valid[n - low] = True
         var row = (n - low) * n_len
         var total = 0.0
         for k in range(n_len):
@@ -458,8 +462,12 @@ def _two_lengths_from(
     shorter = run_length[0]
     longer = run_length[0] + 1
     for n1 in range(low, high + 1):
+        if not valid[n1 - low]:
+            continue
         var row1 = (n1 - low) * n_len
         for n2 in range(n1 + 1, high + 1):
+            if not valid[n2 - low]:
+                continue
             var row2 = (n2 - low) * n_len
             var total = 0.0
             for k in range(n_len):

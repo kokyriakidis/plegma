@@ -535,8 +535,7 @@ def _reconcile_phased_runs(
         var s1 = runs1[k]
         var e1 = _run_end(made[1], s1)
         var base = Int(encode_base(made[0][s]))
-        var high = max(e - s, e1 - s1) + 4
-        if not homopolymers.covers(base, high):
+        if not homopolymers.covers(base, e - s) or not homopolymers.covers(base, e1 - s1):
             first.append(e - s)
             second.append(e1 - s1)
             continue

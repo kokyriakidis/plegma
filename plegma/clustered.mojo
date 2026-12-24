@@ -611,7 +611,6 @@ def _refine_clusters(
     side: Int,
     min_freq: Float64,
     options: ConsensusOptions,
-    homopolymers: HomopolymerModel,
     threads: Int,
     trace: Trace,
     mut groups: List[List[Int]],
@@ -662,12 +661,12 @@ def _refine_clusters(
             for k in range(len(groups)):
                 for r in groups[k]:
                     label[r] = k
-            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
+            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
             continue
         if not moved:
             break
         groups = next^
-        made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
+        made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
     # A read of a cluster dropped in the last round joins the consensus it differs from least.
     if len(groups) >= 2:
         _place_dropped(scratch.aligner, made, seqs, builders, build_anchor, side, MOVING_COSTS, threads, groups)
@@ -720,7 +719,17 @@ def clustered_consensus(
     var costs = alignment_costs(options.poa.scoring)
     var threads = options.poa.threads
     var joined = List[Bool]()
-    var made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
+    var no_hp = HomopolymerModel()
+    var made = _made(
+        scratch,
+        seqs,
+        groups,
+        build_anchor,
+        strand_of,
+        options,
+        no_hp if (len(groups) >= 2 and homopolymers.loaded()) else homopolymers,
+        joined,
+    )
     if len(groups) >= 2:
         var telling = List[Bool](length=n, fill=True)
         var side = _one_side(builders, build_anchor)
@@ -733,7 +742,6 @@ def clustered_consensus(
             side,
             min_freq,
             options,
-            homopolymers,
             threads,
             trace,
             groups,
@@ -741,6 +749,8 @@ def clustered_consensus(
             joined,
             telling,
         )
+        if homopolymers.loaded() and len(groups) >= 2:
+            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
         var root = List[Int]()
         for k in range(len(groups)):
             root.append(k)
