@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/smooth_hp_model.py."""
+"""Unit tests for scripts/smooth_hp_model.py and scripts/em_hp_model.py."""
 import ctypes
 import gzip
+import json
 import math
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 sys.path.insert(0, SCRIPTS_DIR)
 
+import em_hp_model as ehm  # noqa: E402
 import smooth_hp_model as shm  # noqa: E402
 
 
@@ -23,14 +26,15 @@ def _write_synthetic_csv(path, max_n=16, max_m=16, flat_plus_one=True):
         for b in ("A", "C", "G", "T"):
             for st in (0, 1):
                 for n in range(2, max_n + 1):
-                    # Simple synthetic counts centered slightly below n
+                    # Deletion-biased counts with wider left (deletion) tail than right (insertion) tail
                     counts = [1 if flat_plus_one else 0] * (max_m + 1)
-                    center = max(1, min(max_m, n - (1 if n >= 12 else 0)))
-                    counts[center] += 400 if n < 10 else 60
-                    if center - 1 >= 0:
-                        counts[center - 1] += 80 if n < 10 else 25
-                    if center + 1 <= max_m:
-                        counts[center + 1] += 40 if n < 10 else 10
+                    counts[n] += 300 if n < 10 else 120
+                    if n - 1 >= 0:
+                        counts[n - 1] += 100 if n < 10 else 80
+                    if n - 2 >= 0:
+                        counts[n - 2] += 25 if n < 10 else 45
+                    if n + 1 <= max_m:
+                        counts[n + 1] += 30 if n < 10 else 20
                     tot = sum(counts)
                     for m, c in enumerate(counts):
                         p = c / tot if tot > 0 else 0.0
@@ -58,6 +62,21 @@ class TestSmoothHpModel(unittest.TestCase):
         self.assertEqual(shm._rc_class("C", 0), shm._rc_class("G", 1))
         self.assertEqual(shm._rc_class("G", 0), shm._rc_class("C", 1))
         self.assertNotEqual(shm._rc_class("A", 0), shm._rc_class("A", 1))
+
+    def test_skew_asymmetry_left_wider_than_right(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src.csv")
+            _write_synthetic_csv(src, max_n=22, max_m=28, flat_plus_one=False)
+            raw, min_n, max_n_src, max_m_src, _ = shm.load_raw_counts(src)
+            _, _, _, params = shm.smooth_model(raw, min_n, max_n_src, max_m_src, max_n=30, max_m=35)
+            pr = params["AT_0"]
+            ln = math.log(20.0)
+            sig_m = math.exp(pr["sm_slope"] * ln + pr["sm_int"])
+            sig_p = math.exp(pr["sp_slope"] * ln + pr["sp_int"])
+            self.assertGreater(sig_m, sig_p)
+            self.assertGreater(pr["drift_a"], 0.0)
+            self.assertLessEqual(pr["drift_gamma"], 1.8)
+            self.assertGreaterEqual(pr["drift_gamma"], 0.5)
 
     def test_smooth_extends_past_max_n_and_normalizes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -100,6 +119,58 @@ class TestSmoothHpModel(unittest.TestCase):
                 hp = lib.plegma_model_load(plain.encode(), eb, 512)
                 self.assertTrue(hp, f"libplegma failed to load smoothed CSV: {eb.value.decode()}")
                 lib.plegma_model_free(hp)
+
+    def test_em_recovers_deletion_bias_without_truth(self):
+        rng = random.Random(42)
+        loci = []
+        true_ns = []
+        for _ in range(240):
+            tn = rng.choice([4, 6, 8, 12, 16])
+            b = rng.choice(["A", "T", "C", "G"])
+            reads = []
+            for _ in range(18):
+                u = rng.random()
+                if tn <= 8:
+                    # Low-error anchor runs
+                    if u < 0.03:
+                        m = max(1, tn - 1)
+                    elif u < 0.99:
+                        m = tn
+                    else:
+                        m = tn + 1
+                else:
+                    # Deletion-biased longer runs (same shape as HiFi n=20..30)
+                    if u < 0.30:
+                        m = max(1, tn - 1)
+                    elif u < 0.38:
+                        m = max(1, tn - 2)
+                    elif u < 0.90:
+                        m = tn
+                    else:
+                        m = tn + 1
+                reads.append([m, rng.choice([0, 1])])
+            loci.append({"b": b, "r": reads})
+            true_ns.append(tn)
+
+        with tempfile.TemporaryDirectory() as td:
+            in_p = os.path.join(td, "loci.json")
+            out_p = os.path.join(td, "em.csv.gz")
+            with open(in_p, "w") as f:
+                json.dump(loci, f)
+            subprocess.run(
+                [sys.executable, "-I", os.path.join(SCRIPTS_DIR, "em_hp_model.py"),
+                 in_p, out_p, "--rounds", "2", "--max-n", "24", "--max-m", "28"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(os.path.exists(out_p))
+
+        table, ests, params = ehm.calibrate_em(loci, rounds=2, max_n=24, max_m=28)
+        exact = sum(1 for e, tn in zip(ests, true_ns) if e == tn)
+        self.assertGreaterEqual(exact / len(true_ns), 0.90)
+        # Recovered model must preserve negative deletion bias at n=16
+        p16, _ = table[("A", 0, "*", "*", 16)]
+        mean_diff = sum((m - 16) * p for m, p in enumerate(p16))
+        self.assertLess(mean_diff, -0.1)
 
     def test_bundled_models_load_cleanly(self):
         bundled = [
