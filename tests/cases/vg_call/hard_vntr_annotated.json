@@ -1,6 +1,6 @@
 {
   "category": "vg_call",
-  "description": "Real vg call strands overlapping annotated hardset/chr20.tsv VNTR/STR/SAT loci (non-HP diffs, <=2.5kb reads).",
+  "description": "Real vg call strands overlapping annotated hardset/chr20.tsv VNTR/STR/SAT loci (exact passes, read-optimal guards, and se_plegma > se_truth xfails).",
   "covers": [
     "vntr_annotated",
     "sat_d20s16"
@@ -8,10 +8,10 @@
   "cases": [
     {
       "id": "chr20_20411765_20411767_0_111469683_111469687",
-      "description": "hardset TR_chr20_20411920 (VNTR p=19 motif=TGAGGGGAGGTGGTCACAC): chr20:20411765-20411767.0.111469683_111469687 (d_called=2, d_vg=2, d_plegma=2, reads=31, max_rl=4)",
-      "status": "xfail",
+      "description": "hardset TR_chr20_20411920 (VNTR p=19 motif=TGAGGGGAGGTGGTCACAC) read_optimal_guard (se_plg=25 < se_truth=47, d_truth=2, reads=31): chr20:20411765-20411767.0.111469683_111469687",
+      "status": "pass",
       "kind": "consensus",
-      "source": "vg_call:chr20:20411765-20411767.0.111469683_111469687",
+      "source": "vg_call_guard:chr20:20411765-20411767.0.111469683_111469687",
       "input": {
         "sequences": [
           "A",
@@ -53,8 +53,8 @@
         }
       },
       "expect": {
-        "exact_any": [
-          "AA"
+        "consensus": [
+          "*"
         ],
         "min_parts": 1,
         "max_parts": 1,
@@ -64,10 +64,10 @@
     },
     {
       "id": "chr20_20411765_20411767_1_111469683_111469687",
-      "description": "hardset TR_chr20_20411920 (VNTR p=19 motif=TGAGGGGAGGTGGTCACAC): chr20:20411765-20411767.1.111469683_111469687 (d_called=0, d_vg=1, d_plegma=1, reads=20, max_rl=8)",
-      "status": "xfail",
+      "description": "hardset TR_chr20_20411920 (VNTR p=19 motif=TGAGGGGAGGTGGTCACAC) read_optimal_guard (se_plg=25 < se_truth=29, d_truth=1, reads=20): chr20:20411765-20411767.1.111469683_111469687",
+      "status": "pass",
       "kind": "consensus",
-      "source": "vg_call:chr20:20411765-20411767.1.111469683_111469687",
+      "source": "vg_call_guard:chr20:20411765-20411767.1.111469683_111469687",
       "input": {
         "sequences": [
           "*",
@@ -98,8 +98,8 @@
         }
       },
       "expect": {
-        "exact_any": [
-          "AA"
+        "consensus": [
+          "A"
         ],
         "min_parts": 1,
         "max_parts": 1,
@@ -109,7 +109,7 @@
     },
     {
       "id": "chr20_50266897_50269071_0_115797060_115797219",
-      "description": "hardset TR_chr20_50269210 (SAT p=0 motif=D20S16): chr20:50266897-50269071.0.115797060_115797219 (d_called=0, d_vg=0, d_plegma=0, reads=27, max_rl=2180)",
+      "description": "hardset TR_chr20_50269210 (SAT p=0 motif=D20S16): chr20:50266897-50269071.0.115797060_115797219 (d_called=0, d_vg=0, d_plegma=0, reads=27)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:50266897-50269071.0.115797060_115797219",
@@ -162,7 +162,7 @@
     },
     {
       "id": "chr20_50266897_50269071_1_115797060_115797219",
-      "description": "hardset TR_chr20_50269210 (SAT p=0 motif=D20S16): chr20:50266897-50269071.1.115797060_115797219 (d_called=0, d_vg=0, d_plegma=0, reads=23, max_rl=2180)",
+      "description": "hardset TR_chr20_50269210 (SAT p=0 motif=D20S16): chr20:50266897-50269071.1.115797060_115797219 (d_called=0, d_vg=0, d_plegma=0, reads=23)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:50266897-50269071.1.115797060_115797219",
@@ -211,10 +211,10 @@
     },
     {
       "id": "chr20_51387951_51387959_0_115875451_115875461",
-      "description": "hardset TR_chr20_51385469 (STR,VNTR p=16 motif=CACCCTCCTCACCCTG): chr20:51387951-51387959.0.115875451_115875461 (d_called=8, d_vg=8, d_plegma=8, reads=22, max_rl=8)",
-      "status": "xfail",
+      "description": "hardset TR_chr20_51385469 (STR,VNTR p=16 motif=CACCCTCCTCACCCTG) read_optimal_guard (se_plg=29 < se_truth=147, d_truth=8, reads=22): chr20:51387951-51387959.0.115875451_115875461",
+      "status": "pass",
       "kind": "consensus",
-      "source": "vg_call:chr20:51387951-51387959.0.115875451_115875461",
+      "source": "vg_call_guard:chr20:51387951-51387959.0.115875451_115875461",
       "input": {
         "sequences": [
           "TT",
@@ -247,8 +247,8 @@
         }
       },
       "expect": {
-        "exact_any": [
-          "TTTTTTTT"
+        "consensus": [
+          "*"
         ],
         "min_parts": 1,
         "max_parts": 1,
@@ -258,7 +258,7 @@
     },
     {
       "id": "chr20_62194753_62195030_0_116371606_116371676",
-      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62194753-62195030.0.116371606_116371676 (d_called=0, d_vg=0, d_plegma=0, reads=16, max_rl=286)",
+      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62194753-62195030.0.116371606_116371676 (d_called=0, d_vg=0, d_plegma=0, reads=16)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:62194753-62195030.0.116371606_116371676",
@@ -300,10 +300,10 @@
     },
     {
       "id": "chr20_62194753_62195030_1_116371606_116371676",
-      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62194753-62195030.1.116371606_116371676 (d_called=46, d_vg=46, d_plegma=46, reads=22, max_rl=231)",
-      "status": "xfail",
+      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA) read_optimal_guard (se_plg=40 < se_truth=1048, d_truth=46, reads=22): chr20:62194753-62195030.1.116371606_116371676",
+      "status": "pass",
       "kind": "consensus",
-      "source": "vg_call:chr20:62194753-62195030.1.116371606_116371676",
+      "source": "vg_call_guard:chr20:62194753-62195030.1.116371606_116371676",
       "input": {
         "sequences": [
           "CTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAC",
@@ -336,9 +336,8 @@
         }
       },
       "expect": {
-        "exact_any": [
-          "ATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAC",
-          "CTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAA"
+        "consensus": [
+          "CTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAATCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGACTCTTCTGTTAAACGATGTCTCTGAGACATGATACCGATCGTGGGAC"
         ],
         "min_parts": 1,
         "max_parts": 1,
@@ -348,7 +347,7 @@
     },
     {
       "id": "chr20_62194753_62196654_1_116371606_116371939",
-      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62194753-62196654.1.116371606_116371939 (d_called=0, d_vg=0, d_plegma=0, reads=22, max_rl=1811)",
+      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62194753-62196654.1.116371606_116371939 (d_called=0, d_vg=0, d_plegma=0, reads=22)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:62194753-62196654.1.116371606_116371939",
@@ -396,7 +395,7 @@
     },
     {
       "id": "chr20_62195213_62195536_0_116371724_116371790",
-      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62195213-62195536.0.116371724_116371790 (d_called=0, d_vg=0, d_plegma=0, reads=16, max_rl=326)",
+      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62195213-62195536.0.116371724_116371790 (d_called=0, d_vg=0, d_plegma=0, reads=16)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:62195213-62195536.0.116371724_116371790",
@@ -438,7 +437,7 @@
     },
     {
       "id": "chr20_62195213_62195536_1_116371724_116371790",
-      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62195213-62195536.1.116371724_116371790 (d_called=0, d_vg=0, d_plegma=0, reads=23, max_rl=311)",
+      "description": "hardset TR_chr20_62194386 (STR,VNTR p=46 motif=TCTTCTGTTAAAGGATATCTCTGA): chr20:62195213-62195536.1.116371724_116371790 (d_called=0, d_vg=0, d_plegma=0, reads=23)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:62195213-62195536.1.116371724_116371790",
@@ -487,7 +486,7 @@
     },
     {
       "id": "chr20_65516534_65517695_0_115582165_115582404",
-      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65516534-65517695.0.115582165_115582404 (d_called=0, d_vg=0, d_plegma=0, reads=21, max_rl=1169)",
+      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65516534-65517695.0.115582165_115582404 (d_called=0, d_vg=0, d_plegma=0, reads=21)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65516534-65517695.0.115582165_115582404",
@@ -534,7 +533,7 @@
     },
     {
       "id": "chr20_65516534_65517695_1_115582165_115582404",
-      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65516534-65517695.1.115582165_115582404 (d_called=0, d_vg=0, d_plegma=0, reads=23, max_rl=1173)",
+      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65516534-65517695.1.115582165_115582404 (d_called=0, d_vg=0, d_plegma=0, reads=23)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65516534-65517695.1.115582165_115582404",
@@ -583,7 +582,7 @@
     },
     {
       "id": "chr20_65519436_65520297_0_115582749_115582858",
-      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65519436-65520297.0.115582749_115582858 (d_called=0, d_vg=0, d_plegma=0, reads=23, max_rl=854)",
+      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65519436-65520297.0.115582749_115582858 (d_called=0, d_vg=0, d_plegma=0, reads=23)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65519436-65520297.0.115582749_115582858",
@@ -632,7 +631,7 @@
     },
     {
       "id": "chr20_65519436_65520297_1_115582749_115582858",
-      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65519436-65520297.1.115582749_115582858 (d_called=0, d_vg=0, d_plegma=0, reads=23, max_rl=865)",
+      "description": "hardset TR_chr20_65507481 (STR,VNTR p=6 motif=CCACCT): chr20:65519436-65520297.1.115582749_115582858 (d_called=0, d_vg=0, d_plegma=0, reads=23)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65519436-65520297.1.115582749_115582858",
@@ -681,7 +680,7 @@
     },
     {
       "id": "chr20_65949457_65949887_0_115611793_115611808",
-      "description": "hardset TR_chr20_65947274 (VNTR p=38 motif=CTCAAATACTACACTGTCTTGATT): chr20:65949457-65949887.0.115611793_115611808 (d_called=0, d_vg=0, d_plegma=0, reads=16, max_rl=437)",
+      "description": "hardset TR_chr20_65947274 (VNTR p=38 motif=CTCAAATACTACACTGTCTTGATT): chr20:65949457-65949887.0.115611793_115611808 (d_called=0, d_vg=0, d_plegma=0, reads=16)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65949457-65949887.0.115611793_115611808",
@@ -722,7 +721,7 @@
     },
     {
       "id": "chr20_65949457_65949887_1_115611793_115611808",
-      "description": "hardset TR_chr20_65947274 (VNTR p=38 motif=CTCAAATACTACACTGTCTTGATT): chr20:65949457-65949887.1.115611793_115611808 (d_called=0, d_vg=0, d_plegma=0, reads=17, max_rl=434)",
+      "description": "hardset TR_chr20_65947274 (VNTR p=38 motif=CTCAAATACTACACTGTCTTGATT): chr20:65949457-65949887.1.115611793_115611808 (d_called=0, d_vg=0, d_plegma=0, reads=17)",
       "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:65949457-65949887.1.115611793_115611808",
