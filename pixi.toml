@@ -26,10 +26,12 @@ htslib = ">=1.21,<2"
 prepare = "mkdir -p build"
 # The submodules deps/sporos (FASTA/FASTQ reading) and deps/karan (pairwise alignment) are on every include path.
 build = { cmd = "mojo precompile -I deps/sporos -I deps/karan plegma -o build/plegma.mojoc", depends-on = ["prepare"] }
+build-vg-call-cases = { cmd = "mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan tests/vg_call_cases.mojo -o build/vg_call_cases", depends-on = ["prepare"] }
 build-region-cases = { cmd = "mojo build -D ASSERT=none -I . -I deps/sporos -I deps/karan tests/region_cases.mojo -o build/region_cases", depends-on = ["prepare"] }
 # Real regions of HG002 (pgphase's MSA regions, experiments/region) scored against GIAB Q100 by Aardvark: fails on any
 # case made worse.
-test-regions = { cmd = "./build/region_cases --threads 10 --consensus --write build/regions.tsv tests/data/regions/hifi_homopolymer_model.csv.gz tests/data/regions/cases.fa.gz && python3 -I tests/score_regions.py tests/data/regions build/regions.tsv --threads 10", depends-on = ["build-region-cases"] }
+test-regions = { cmd = "THREADS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1); ./build/region_cases --threads $THREADS --consensus --write build/regions.tsv tests/data/regions/hifi_homopolymer_model.csv.gz tests/data/regions/cases.fa.gz && python3 -I tests/score_regions.py tests/data/regions build/regions.tsv --threads $THREADS", depends-on = ["build-region-cases"] }
+test-harness = "python3 -I tests/test_eval_swarm.py && python3 -I tests/test_case_registry.py && python3 -I tests/test_perturb.py && python3 -I tests/test_harness.py && python3 -I tests/test_contracts.py && python3 -I tests/test_cli.py"
 # Every test built and run in parallel on all cores (tests/run.sh); the region cases last, on all cores.
 test = { cmd = "bash tests/run.sh", depends-on = ["prepare"] }
 # The command line, `plegma poa` (abPOA's flags) and `plegma ref`: `pixi run build-cli`, then `build/plegma -h`.

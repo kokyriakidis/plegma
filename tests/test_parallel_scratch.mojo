@@ -1,8 +1,10 @@
 """Tests for `ConsensusScratch` reuse and bit-exact parallel determinism across every major plegma API."""
 
+from std.atomic import Atomic
 from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 
 from karan import Costs
+from karan.common import hardware_threads, spread, thread_count
 
 from plegma.clustered import clustered_consensus, clustered_consensus_batch
 from plegma.consensus import ConsensusOptions, ConsensusScratch, consensus, consensus_batch
@@ -363,6 +365,86 @@ def test_audit_fixes_and_flattened_polish_bit_exact() raises:
     assert_equal(ph3.consensus[1], ph1.consensus[1])
     assert_equal(ph3.members[0], ph1.members[0])
     assert_equal(ph3.members[1], ph1.members[1])
+
+
+def test_all_core_spread_and_determinism() raises:
+    var hw = hardware_threads()
+    assert_true(hw >= 1)
+    assert_equal(thread_count(hw, hw), hw)
+
+    # Verify `spread` runs all items exactly once across all hardware threads and overlaps concurrently.
+    var items = hw * 8
+    var counts = List[Int64](length=items, fill=0)
+    var counts_p = counts.unsafe_ptr()
+    var total = Atomic[Int64](0)
+    var active = Atomic[Int64](0)
+    var max_active = Atomic[Int64](0)
+
+    def work(item: Int) {imm counts_p, mut total, mut active, mut max_active, imm hw, imm items}:
+        var cur = active.fetch_add(1) + 1
+        while True:
+            var prev = max_active.load()
+            if cur <= prev:
+                break
+            var expected = prev
+            if max_active.compare_exchange(expected, cur):
+                break
+        counts_p[unsafe_offset=item] += 1
+        _ = total.fetch_add(1)
+        if hw > 1 and items >= hw * 4:
+            var acc = UInt64(item + 1)
+            for _ in range(50000):
+                acc = acc * 6364136223846793005 + 1442695040888963407
+            if acc == 0:
+                _ = total.fetch_add(0)
+        _ = active.fetch_sub(1)
+
+    spread(work, items, hw)
+    assert_equal(Int(total.load()), items)
+    for i in range(items):
+        assert_equal(Int(counts[i]), 1)
+    assert_true(Int(max_active.load()) >= 1)
+    if hw > 1:
+        assert_true(Int(max_active.load()) >= 2)
+
+    # Verify 1t vs `hardware_threads()` bit-exact determinism in consensus, clustered_consensus, and phased_consensus.
+    var hap0 = _rng_seq(1301, 420)
+    var hap1 = hap0.copy()
+    for pos in [60, 140, 220, 300, 360]:
+        hap1[pos] = UInt8(ord("A")) if hap1[pos] != UInt8(ord("A")) else UInt8(ord("T"))
+    var reads = List[List[UInt8]]()
+    var labels = List[Int]()
+    for r in range(24):
+        var h = r % 2
+        reads.append(_mutate(hap0 if h == 0 else hap1, UInt64(13000 + r), 2))
+        labels.append(h if r < 16 else -1)
+
+    var o1 = ConsensusOptions()
+    o1.poa.seeded = False
+    o1.poa.threads = 1
+    var ohw = ConsensusOptions()
+    ohw.poa.seeded = False
+    ohw.poa.threads = hw
+
+    var c1 = consensus(reads.copy(), options=o1)
+    var chw = consensus(reads.copy(), options=ohw)
+    assert_equal(len(chw), len(c1))
+    for k in range(len(c1)):
+        assert_equal(chw[k], c1[k])
+
+    var cl1 = clustered_consensus(reads.copy(), options=o1)
+    var clhw = clustered_consensus(reads.copy(), options=ohw)
+    assert_equal(len(clhw.consensus), len(cl1.consensus))
+    for k in range(len(cl1.consensus)):
+        assert_equal(clhw.consensus[k], cl1.consensus[k])
+        assert_equal(clhw.members[k], cl1.members[k])
+
+    var ph1 = phased_consensus(reads.copy(), labels, options=o1)
+    var phhw = phased_consensus(reads.copy(), labels, options=ohw)
+    assert_equal(len(phhw.consensus), len(ph1.consensus))
+    for k in range(len(ph1.consensus)):
+        assert_equal(phhw.consensus[k], ph1.consensus[k])
+        assert_equal(phhw.members[k], ph1.members[k])
 
 
 def main() raises:

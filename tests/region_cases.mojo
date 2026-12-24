@@ -20,7 +20,7 @@ from std.atomic import Atomic
 from std.sys import argv, exit
 
 from karan import distance
-from karan.common import spread, thread_count
+from karan.common import hardware_threads, spread, thread_count
 from sporos.fasta import read_file
 
 from plegma.consensus import ConsensusOptions, ConsensusScratch
@@ -169,7 +169,7 @@ def main() raises:
     var model_path = String()
     var write_path = String()
     var consensus = False
-    var threads = 10
+    var threads = hardware_threads()
     var paths = List[String]()
     var i = 1
     while i < len(args):
