@@ -17,7 +17,7 @@ from .bands import PolishScratch
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .kernel import BOTH, GLOBAL, INSIDE, LEFT, RIGHT
-from .poa import Poa, PoaOptions, PoaScratch, poa_with_scratch
+from .poa import Poa, PoaOptions, PoaScratch, _poa_with_scratch
 from .polish import polish_with_scratch
 
 
@@ -82,6 +82,11 @@ struct ConsensusScratch(Movable):
         self.worker_aligners = List[Aligner]()
         self.polish = PolishScratch()
 
+    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+        """Cheaply releases only oversized POA and polishing buffers (zero cost on normal loci)."""
+        self.poa.trim_buffers(max_bytes)
+        self.polish.trim_buffers(max_bytes)
+
     def trim(mut self, max_bytes: Int = 16 * 1024 * 1024):
         """Releases oversized buffers after extreme outlier loci so workers do not pin hundreds of MB."""
         self.poa.trim(max_bytes)
@@ -91,11 +96,15 @@ struct ConsensusScratch(Movable):
 
 
 def _is_outlier(seqs: List[List[UInt8]]) -> Bool:
-    """Whether a locus is an extreme outlier worth trimming scratch buffers afterward."""
+    """Whether a locus is an extreme outlier worth resetting `karan::Aligner` slabs afterward."""
     var total_bases = 0
+    var max_read = 0
     for s in seqs:
-        total_bases += len(s)
-    return total_bases > 600000
+        var n = len(s)
+        total_bases += n
+        if n > max_read:
+            max_read = n
+    return total_bases > 600000 or max_read > 16000
 
 
 def consensus(
@@ -120,13 +129,27 @@ def consensus(
     homopolymers: HomopolymerModel = HomopolymerModel(),
 ) raises -> List[List[UInt8]]:
     """As `consensus`, reusing `scratch` across calls."""
+    return _consensus_inner(scratch, seqs^, anchors, strands, options, homopolymers, True)
+
+
+def _consensus_inner(
+    mut scratch: ConsensusScratch,
+    var seqs: List[List[UInt8]],
+    anchors: List[Int],
+    strands: List[Int],
+    options: ConsensusOptions,
+    homopolymers: HomopolymerModel,
+    trim_after: Bool,
+) raises -> List[List[UInt8]]:
+    """Internal `consensus` allowing outer callers (`clustered_consensus`, `phased_consensus`) to defer trimming
+    until the end of the whole locus."""
     options.check()
     _check(len(seqs), anchors, strands)
     if len(seqs) == 0:
         return [List[UInt8]()]
     if len(anchors) == 0:
         var all_spanning = List[Int](length=len(seqs), fill=BOTH)
-        return consensus(scratch, seqs^, all_spanning, strands, options, homopolymers)
+        return _consensus_inner(scratch, seqs^, all_spanning, strands, options, homopolymers, trim_after)
     if INSIDE in anchors:
         var kept = List[List[UInt8]]()
         var kept_anchors = List[Int]()
@@ -137,15 +160,16 @@ def consensus(
                 kept_anchors.append(anchors[r])
                 if len(strands) > 0:
                     kept_strands.append(strands[r])
-        return consensus(scratch, kept^, kept_anchors, kept_strands, options, homopolymers)
-    var names = List[String](capacity=len(seqs))
-    for k in range(len(seqs)):
-        names.append(String(t"r{k}"))
-    var outlier = _is_outlier(seqs)
-    var made = poa_with_scratch(names, seqs, anchors, options.poa, Graph(), scratch.poa, scratch.aligner)
+        return _consensus_inner(scratch, kept^, kept_anchors, kept_strands, options, homopolymers, trim_after)
+    var names = List[String]()
+    var outlier = trim_after and _is_outlier(seqs)
+    var made = _poa_with_scratch(names, seqs, anchors, options.poa, Graph(), scratch.poa, scratch.aligner)
     var out = polished(scratch, made, seqs, anchors, strands, options, homopolymers)
-    if outlier:
-        scratch.trim()
+    if trim_after:
+        if outlier:
+            scratch.trim()
+        else:
+            scratch.trim_buffers()
     return out^
 
 

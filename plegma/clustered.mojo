@@ -6,13 +6,13 @@ from std.atomic import Atomic
 from karan import Aligner, Alignment, Costs, Mode
 from karan.common import spread, thread_count
 
-from .clusters import GAP, MISSING, cluster_rows
+from .clusters import cluster_graph
 from .consensus import ConsensusOptions, ConsensusScratch, _check, _is_outlier
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
 from .placement import Clustered, _aligned, _consensus_of, _mode, _oriented, _placed, alignment_costs
-from .poa import poa_with_scratch
+from .poa import _poa_with_scratch
 from .runs import (
     _align_group_reads,
     _apart_by_runs_alone,
@@ -68,31 +68,15 @@ def _first_split(
     options: ConsensusOptions,
 ) raises -> List[List[Int]]:
     """The reads `spanning`, all anchored as `anchor` says, split as `cluster_rows` splits their MSA's rows."""
-    var names = List[String](capacity=len(spanning))
+    var names = List[String]()
     var mine = List[List[UInt8]](capacity=len(spanning))
     for r in spanning:
-        names.append(String(t"r{r}"))
         mine.append(seqs[r].copy())
-    var made = poa_with_scratch(
+    var made = _poa_with_scratch(
         names, mine, List[Int](length=len(spanning), fill=anchor), options.poa, Graph(), scratch.poa, scratch.aligner
     )
-    var by_path = made.graph.msa()
-    var rows = List[String](capacity=len(spanning))
-    for k in range(len(spanning)):
-        var row = List[UInt8](by_path[made.shown[k]].as_bytes())
-        if anchor == LEFT:
-            var c = len(row) - 1
-            while c >= 0 and row[c] == GAP:
-                row[c] = MISSING
-                c -= 1
-        elif anchor == RIGHT:
-            var c = 0
-            while c < len(row) and row[c] == GAP:
-                row[c] = MISSING
-                c += 1
-        rows.append(String(unsafe_from_utf8=row))
     var out = List[List[Int]]()
-    for part in cluster_rows(rows, max_clusters, min_freq, options.poa.threads):
+    for part in cluster_graph(made.graph, made.shown, anchor, max_clusters, min_freq, options.poa.threads):
         var reads = List[Int](capacity=len(part))
         for k in part:
             reads.append(spanning[k])
@@ -842,6 +826,8 @@ def clustered_consensus(
     )
     if outlier:
         scratch.trim()
+    else:
+        scratch.trim_buffers()
     return result^
 
 

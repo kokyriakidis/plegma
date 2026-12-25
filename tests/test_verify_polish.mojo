@@ -314,6 +314,7 @@ def _edit_gains(
         var block_copy = List[Bool]()
         _blocks(consensus, s, top, site, block_at, block_period, block_copy)
         var block_gain = List[Int32](length=len(block_at), fill=0)
+        var seq_codes = List[UInt8]()
         for k in range(len(unique)):
             _score_edit_read(
                 paths,
@@ -335,6 +336,7 @@ def _edit_gains(
                 backward,
                 copied,
                 ahead,
+                seq_codes,
                 gains,
                 block_gain,
             )
@@ -386,6 +388,7 @@ def _likely_gains(
         var block_copy = List[Bool]()
         _blocks(consensus, s, top, site, block_at, block_period, block_copy)
         var block_gain = List[Float64](length=len(block_at), fill=0.0)
+        var seq_codes = List[UInt8]()
         for k in range(len(members)):
             _score_likely_read(
                 paths,
@@ -410,6 +413,7 @@ def _likely_gains(
                 backward_scale,
                 copied,
                 ahead,
+                seq_codes,
                 gains,
                 block_gain,
             )

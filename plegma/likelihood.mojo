@@ -10,6 +10,7 @@ from karan.common import spread, thread_count
 
 from .kernel import BOTH
 
+from .alphabet import encode_into
 from .bands import (
     _Bands,
     _LikelyWorker,
@@ -282,11 +283,12 @@ def _fill_likely_backward(
 
 
 def _accumulate_likely_site_gains(
-    seq: List[UInt8],
+    seq_codes: List[UInt8],
     s: Int,
     e: Int,
     top: Int,
     columns: Int,
+    first: Int,
     last: Int,
     site: List[Bool],
     rates: _HmmRates,
@@ -299,11 +301,16 @@ def _accumulate_likely_site_gains(
     base: Float64,
     mut gains: List[Float64],
 ):
-    """Accumulates single-letter insert, delete, and substitute log-likelihood gains across site columns."""
+    """Accumulates single-letter insert, delete, and substitute log-likelihood gains across site columns, keeping
+    exact scalar summation order inside the bounds-check-free interior for Float64 bit-exactness."""
     var pd = rates.pd
     var kept = rates.kept
     var right = rates.right
     var wrong = rates.wrong
+    var fwd_p = forward.unsafe_ptr()
+    var slt_p = slotted.unsafe_ptr()
+    var bwd_p = backward.unsafe_ptr()
+    var cod_p = seq_codes.unsafe_ptr()
     for c in range(columns):
         var i = s + c
         if i >= top or not site[i]:
@@ -311,6 +318,15 @@ def _accumulate_likely_site_gains(
         var lo = bands.low[c]
         var hi = bands.high[c]
         var at = bands.start[c]
+        var has_next = i < e
+        var lo_next = bands.low[c + 1] if has_next else 0
+        var hi_next = bands.high[c + 1] if has_next else -1
+        var at_next = bands.start[c + 1] if has_next else 0
+        var j_start = max(lo, lo_next) if has_next else lo
+        var j_end = min(hi, last)
+        if has_next:
+            j_end = min(j_end, hi_next)
+
         var deleted = 0.0
         var skipped = 0.0
         var read = 0.0
@@ -318,30 +334,75 @@ def _accumulate_likely_site_gains(
         var skipped_here = 0.0
         var read_here = 0.0
         var read_here_by = SIMD[DType.float64, 4](0)
-        for j in range(lo, hi + 1):
-            var after = slotted[at + j - lo]
-            var code = _code(seq[j]) if j < last else 4
-            skipped_here += after * backward[at + j - lo]
+
+        var pre_end = min(j_start, hi + 1)
+        for j in range(lo, pre_end):
+            var off = at + j - lo
+            var after = slt_p[unsafe_offset=off]
+            var code = Int(cod_p[unsafe_offset=j - first]) if j < last else 4
+            skipped_here += after * bwd_p[unsafe_offset=off]
             if j < last and j + 1 <= hi:
-                var u = after * backward[at + j + 1 - lo]
+                var u = after * bwd_p[unsafe_offset=off + 1]
                 read_here += u
                 if code < 4:
                     read_here_by[code] += u
-            if i < e:
+            if has_next:
                 var next = bands.at_float(backward, c + 1, j)
-                deleted += forward[at + j - lo] * next
+                deleted += fwd_p[unsafe_offset=off] * next
                 skipped += after * next
                 if j < last:
                     var t = after * bands.at_float(backward, c + 1, j + 1)
                     read += t
                     if code < 4:
                         read_by[code] += t
+
+        var mid_start = max(lo, j_start)
+        var mid_end = max(mid_start, j_end)
+        for j in range(mid_start, mid_end):
+            var off = at + j - lo
+            var after = slt_p[unsafe_offset=off]
+            var code = Int(cod_p[unsafe_offset=j - first])
+            skipped_here += after * bwd_p[unsafe_offset=off]
+            var u = after * bwd_p[unsafe_offset=off + 1]
+            read_here += u
+            if code < 4:
+                read_here_by[code] += u
+            if has_next:
+                var noff = at_next + j - lo_next
+                var next = bwd_p[unsafe_offset=noff]
+                deleted += fwd_p[unsafe_offset=off] * next
+                skipped += after * next
+                var t = after * bwd_p[unsafe_offset=noff + 1]
+                read += t
+                if code < 4:
+                    read_by[code] += t
+
+        for j in range(mid_end, hi + 1):
+            var off = at + j - lo
+            var after = slt_p[unsafe_offset=off]
+            var code = Int(cod_p[unsafe_offset=j - first]) if j < last else 4
+            skipped_here += after * bwd_p[unsafe_offset=off]
+            if j < last and j + 1 <= hi:
+                var u = after * bwd_p[unsafe_offset=off + 1]
+                read_here += u
+                if code < 4:
+                    read_here_by[code] += u
+            if has_next:
+                var next = bands.at_float(backward, c + 1, j)
+                deleted += fwd_p[unsafe_offset=off] * next
+                skipped += after * next
+                if j < last:
+                    var t = after * bands.at_float(backward, c + 1, j + 1)
+                    read += t
+                    if code < 4:
+                        read_by[code] += t
+
         var row = c * SLOTS
         var here = forward_scale[c] + backward_scale[c] - base
         for x in range(4):
             var p = pd * skipped_here + kept * (wrong * read_here + (right - wrong) * read_here_by[x])
             gains[row + x] += _log(p) + here
-        if i < e:
+        if has_next:
             var onward = forward_scale[c] + backward_scale[c + 1] - base
             gains[row + 4] += _log(deleted) + onward
             for x in range(4):
@@ -411,8 +472,9 @@ def _accumulate_likely_block_gains(
                     most = max(most, v)
                 if most <= 0:
                     most = 1e-300
+                var inv_most = 1.0 / most
                 for j in range(lo, wide + 1):
-                    ahead[j - lo] /= most
+                    ahead[j - lo] *= inv_most
                 scale += log(most)
                 swap(copied, ahead)
             for j in range(lo, hi + 1):
@@ -447,6 +509,7 @@ def _score_likely_read(
     mut backward_scale: List[Float64],
     mut copied: List[Float64],
     mut ahead: List[Float64],
+    mut seq_codes: List[UInt8],
     mut gains: List[Float64],
     mut block_gain: List[Float64],
 ):
@@ -473,12 +536,17 @@ def _score_likely_read(
     if whole <= 0:
         return  # the read's likelihood underflowed (a long stretch of letters before the consensus): no vote
     var base = log(whole) + backward_scale[0]
+    var slen = max(0, last - first)
+    seq_codes.resize(unsafe_uninit_length=slen)
+    if slen > 0:
+        encode_into(Span(seq)[first:last], seq_codes.unsafe_ptr())
     _accumulate_likely_site_gains(
-        seq,
+        seq_codes,
         s,
         e,
         top,
         columns,
+        first,
         last,
         site,
         rates,
@@ -745,6 +813,7 @@ def _likely_edits_by_task(
                 w.backward_scale,
                 w.copied,
                 w.ahead,
+                w.seq_codes,
                 w.gains,
                 w.block_gain,
             )
@@ -852,6 +921,7 @@ def _score_likely_segment_dedup(
             w.backward_scale,
             w.copied,
             w.ahead,
+            w.seq_codes,
             w.gains,
             w.block_gain,
         )
@@ -948,6 +1018,7 @@ def _score_likely_segment(
                 w.backward_scale,
                 w.copied,
                 w.ahead,
+                w.seq_codes,
                 w.gains,
                 w.block_gain,
             )
@@ -1089,7 +1160,17 @@ def _likely(
         var pi = min(0.3, max(1e-4, per_slot / (1.0 + per_slot)))
         var rates = _HmmRates(pd, pi / 4.0, 1.0 - pi, 1.0 - pd, 1.0 - ps, ps / 3.0)
         _sites(paths, support, share, site)
-        var mask = RepeatMask(Span(current), REPEAT_K, REPEAT_DISTANCE)
+        var mask = RepeatMask()
+        mask.fill(
+            Span(current),
+            REPEAT_K,
+            REPEAT_DISTANCE,
+            scratch.rm_keys,
+            scratch.rm_pos,
+            scratch.rm_stamp,
+            scratch.rm_gen,
+            scratch.rm_marked,
+        )
         var bounds = _segments(current, paths.discord, mask)
 
         var active = _active_segments(bounds, site, dirty, length, paths, count, True)

@@ -140,8 +140,23 @@ def poa_with_scratch(
     mut karan_aligner: Aligner,
 ) raises -> Poa:
     """As `poa`, reusing `aligner` and `karan_aligner` across calls."""
-    options.check()
     if len(names) != len(seqs):
+        raise Error(t"poa: {len(names)} names for {len(seqs)} sequences")
+    return _poa_with_scratch(names, seqs, anchors, options, start^, aligner, karan_aligner)
+
+
+def _poa_with_scratch(
+    mut names: List[String],
+    mut seqs: List[List[UInt8]],
+    anchors: List[Int],
+    options: PoaOptions,
+    var start: Graph,
+    mut aligner: PoaScratch,
+    mut karan_aligner: Aligner,
+) raises -> Poa:
+    """Internal `poa_with_scratch` that also accepts an empty `names` list to skip synthetic name allocations."""
+    options.check()
+    if len(names) != 0 and len(names) != len(seqs):
         raise Error(t"poa: {len(names)} names for {len(seqs)} sequences")
     if len(anchors) != len(seqs):
         raise Error(t"poa: {len(anchors)} anchors for {len(seqs)} sequences")

@@ -646,6 +646,7 @@ struct _EditWorker(Movable):
     var block_period: List[Int]
     var block_copy: List[Bool]
     var block_gain: List[Int32]
+    var seq_codes: List[UInt8]
 
     def __init__(out self):
         self.bands = _Bands()
@@ -659,6 +660,7 @@ struct _EditWorker(Movable):
         self.block_period = List[Int]()
         self.block_copy = List[Bool]()
         self.block_gain = List[Int32]()
+        self.seq_codes = List[UInt8]()
 
 
 struct _LikelyWorker(Movable):
@@ -681,6 +683,7 @@ struct _LikelyWorker(Movable):
     var active_cols: List[Int]
     var u_gains: List[Float64]
     var u_blocks: List[Float64]
+    var seq_codes: List[UInt8]
 
     def __init__(out self):
         self.bands = _Bands()
@@ -700,6 +703,7 @@ struct _LikelyWorker(Movable):
         self.active_cols = List[Int]()
         self.u_gains = List[Float64]()
         self.u_blocks = List[Float64]()
+        self.seq_codes = List[UInt8]()
 
 
 struct PolishScratch(Movable):
@@ -719,6 +723,12 @@ struct PolishScratch(Movable):
     var hl_cnt: List[Int]
     var edit_workers: List[_EditWorker]
     var likely_workers: List[_LikelyWorker]
+    var repeat_mask: RepeatMask
+    var rm_keys: List[UInt64]
+    var rm_pos: List[Int32]
+    var rm_stamp: List[Int32]
+    var rm_gen: Int32
+    var rm_marked: List[UInt8]
 
     def __init__(out self):
         self.paths = _Paths()
@@ -735,22 +745,48 @@ struct PolishScratch(Movable):
         self.hl_cnt = List[Int]()
         self.edit_workers = List[_EditWorker]()
         self.likely_workers = List[_LikelyWorker]()
+        self.repeat_mask = RepeatMask()
+        self.rm_keys = List[UInt64]()
+        self.rm_pos = List[Int32]()
+        self.rm_stamp = List[Int32]()
+        self.rm_gen = 0
+        self.rm_marked = List[UInt8]()
 
-    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
-        """Releases oversized polishing DP and path-cache buffers after outlier loci."""
+    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+        """Cheaply releases only oversized polishing DP and path-cache buffers."""
         if (self.paths.enter.capacity() + self.paths.leave.capacity()) * 4 > max_bytes:
             self.paths.enter = List[Int32]()
             self.paths.leave = List[Int32]()
             self.paths.discord = List[Int32]()
             self.paths.cover = List[Int32]()
             self.paths.align_results = List[Optional[Alignment]]()
-        self.paths.worker_aligners = List[Aligner]()
-        self.edit_workers = List[_EditWorker]()
-        self.likely_workers = List[_LikelyWorker]()
+        for i in range(len(self.edit_workers)):
+            if (
+                self.edit_workers[i].forward.capacity() + self.edit_workers[i].backward.capacity()
+            ) * 4 > max_bytes // 2:
+                self.edit_workers[i] = _EditWorker()
+        for i in range(len(self.likely_workers)):
+            if (
+                self.likely_workers[i].forward.capacity() + self.likely_workers[i].backward.capacity()
+            ) * 8 > max_bytes // 2:
+                self.likely_workers[i] = _LikelyWorker()
         if self.gains.capacity() * 4 > max_bytes // 2:
             self.gains = List[Int32]()
         if self.likely_gains.capacity() * 8 > max_bytes // 2:
             self.likely_gains = List[Float64]()
+        if self.rm_keys.capacity() * 8 > max_bytes // 2:
+            self.rm_keys = List[UInt64]()
+            self.rm_pos = List[Int32]()
+            self.rm_stamp = List[Int32]()
+            self.rm_gen = 0
+            self.rm_marked = List[UInt8]()
+
+    def trim(mut self, max_bytes: Int = 24 * 1024 * 1024):
+        """Releases oversized polishing DP and path-cache buffers after outlier loci."""
+        self.trim_buffers(max_bytes)
+        self.paths.worker_aligners = List[Aligner]()
+        self.edit_workers = List[_EditWorker]()
+        self.likely_workers = List[_LikelyWorker]()
 
 
 def _segment_blocks(
@@ -904,14 +940,61 @@ struct RepeatMask(Movable):
     var masked_before: List[Int32]
     """How many masked k-mer starts precede each position."""
 
+    def __init__(out self):
+        self.k = 0
+        self.masked_before = List[Int32]()
+
     def __init__(out self, sequence: ImmSpan[UInt8, _], k: Int, distance: Int):
+        self.k = 0
+        self.masked_before = List[Int32]()
+        var keys = List[UInt64]()
+        var pos = List[Int32]()
+        var stamp = List[Int32]()
+        var gen = Int32(0)
+        var marked = List[UInt8]()
+        self.fill(sequence, k, distance, keys, pos, stamp, gen, marked)
+
+    def fill(
+        mut self,
+        sequence: ImmSpan[UInt8, _],
+        k: Int,
+        distance: Int,
+        mut keys: List[UInt64],
+        mut pos: List[Int32],
+        mut stamp: List[Int32],
+        mut gen: Int32,
+        mut marked: List[UInt8],
+    ):
         self.k = k
         var n = len(sequence)
-        self.masked_before = List[Int32](length=n + 1, fill=0)
+        self.masked_before.resize(n + 1, 0)
+        self.masked_before[0] = 0
         if k <= 0 or k >= 32 or n < k:
+            for i in range(n):
+                self.masked_before[i + 1] = 0
             return
-        var marked = List[Bool](length=n, fill=False)
-        var last = Dict[UInt64, Int]()
+        marked.resize(n, 0)
+        for i in range(n):
+            marked[i] = 0
+        var cap = 64
+        while cap < 2 * n:
+            cap <<= 1
+        if len(keys) < cap:
+            keys.resize(cap, 0)
+            pos.resize(cap, 0)
+            stamp.resize(cap, 0)
+            gen = 0
+        var table_cap = len(keys)
+        var table_mask = UInt64(table_cap - 1)
+        gen += 1
+        if gen == 0 or gen >= Int32.max - 1:
+            for i in range(table_cap):
+                stamp[i] = 0
+            gen = 1
+        var kp = keys.unsafe_ptr()
+        var pp = pos.unsafe_ptr()
+        var sp = stamp.unsafe_ptr()
+        var mp = marked.unsafe_ptr()
         var mask = (UInt64(1) << UInt64(2 * k)) - 1
         var key = UInt64(0)
         var valid = 0
@@ -922,13 +1005,26 @@ struct RepeatMask(Movable):
             if valid < k:
                 continue
             var start = i - k + 1
-            var seen = last.get(key)
-            if seen and start - seen.value() <= distance:
-                marked[start] = True
-                marked[seen.value()] = True
-            last[key] = start
+            var slot = Int(((key * 11400714819323198485) >> 32) & table_mask)
+            while True:
+                if sp[unsafe_offset=slot] != gen:
+                    sp[unsafe_offset=slot] = gen
+                    kp[unsafe_offset=slot] = key
+                    pp[unsafe_offset=slot] = Int32(start)
+                    break
+                if kp[unsafe_offset=slot] == key:
+                    var prev = Int(pp[unsafe_offset=slot])
+                    if start - prev <= distance:
+                        mp[unsafe_offset=start] = 1
+                        mp[unsafe_offset=prev] = 1
+                    pp[unsafe_offset=slot] = Int32(start)
+                    break
+                slot = (slot + 1) & (table_cap - 1)
+        var mb = self.masked_before.unsafe_ptr()
+        var acc = Int32(0)
         for i in range(n):
-            self.masked_before[i + 1] = self.masked_before[i] + Int32(1 if marked[i] else 0)
+            acc += Int32(mp[unsafe_offset=i])
+            mb[unsafe_offset=i + 1] = acc
 
     def covers(self, start: Int, end: Int) -> Bool:
         """Whether any k-mer of `start ..< end` is masked."""

@@ -151,6 +151,11 @@ struct PoaScratch(Movable):
         self.workspace.trim(max_bytes)
         self.scratch.trim(max_bytes)
 
+    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+        """Cheaply releases only oversized POA workspace and worker buffers."""
+        self.workspace.trim(max_bytes)
+        self.scratch.trim_buffers(max_bytes)
+
     def order_of(mut self, graph: Graph) raises -> ref[self.topology.order] List[Int]:
         self.topology.compute_order(graph, self.topo_in, self.topo_ready)
         return self.topology.order

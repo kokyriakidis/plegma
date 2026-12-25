@@ -221,6 +221,36 @@ def _last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scala
 
 
 @inline(.always)
+def _first_last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Tuple[Int, Int]:
+    """The first and last cells in `0 ..< span` of `h` holding `value` in a single SIMD pass."""
+    comptime V = simd_width_of[dt]()
+    var lane = iota[dt, V]()
+    var first = span
+    var last = -1
+    var vv = SIMD[dt, V](value)
+    var v_hi = SIMD[dt, V](Scalar[dt](V))
+    var v_lo = SIMD[dt, V](Scalar[dt](-1))
+    var at = 0
+    while at + V <= span:
+        var hit = h.unsafe_load[width=V](at).eq(vv)
+        if hit.reduce_or():
+            if first == span:
+                first = at + Int(hit.select(lane, v_hi).reduce_min())
+            last = at + Int(hit.select(lane, v_lo).reduce_max())
+        at += V
+    while at < span:
+        if h[unsafe_offset=at] == value:
+            if first == span:
+                first = at
+            last = at
+        at += 1
+    if first == span:
+        var fallback = max(span - 1, 0)
+        return (fallback, 0)
+    return (first, last)
+
+
+@inline(.always)
 def _prefix_max[dt: DType, width: Int](v: SIMD[dt, width]) -> SIMD[dt, width]:
     """Each lane's maximum over itself and the lanes before it."""
     comptime assert width <= 64, "SIMD prefix max supports up to 64 lanes"

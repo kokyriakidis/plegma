@@ -119,12 +119,8 @@ struct Graph(Movable, Sized):
             e = Int(self.next_out[e])
         return -1
 
-    def _link(mut self, before: Int, after: Int):
-        var found = self.edge(before, after)
-        if found >= 0:
-            self.edge_weight[found] += 1
-            self.weight_version += 1
-            return
+    @inline(.always)
+    def _append_edge(mut self, before: Int, after: Int):
         var e = Int32(len(self.edge_to))
         self.edge_from.append(Int32(before))
         self.edge_to.append(Int32(after))
@@ -146,6 +142,17 @@ struct Graph(Movable, Sized):
         self.topology_version += 1
         self.weight_version += 1
 
+    @inline(.always)
+    def _link(mut self, before: Int, after: Int):
+        var e = Int(self.first_out[before])
+        while e >= 0:
+            if Int(self.edge_to[e]) == after:
+                self.edge_weight[e] += 1
+                self.weight_version += 1
+                return
+            e = Int(self.next_out[e])
+        self._append_edge(before, after)
+
     def _on_path(mut self, mut path: List[Int32], node: Int):
         if len(path) > 0:
             self._link(Int(path[len(path) - 1]), node)
@@ -154,8 +161,13 @@ struct Graph(Movable, Sized):
     def add(mut self, name: String, sequence: Span[UInt8, _]) -> Int:
         """Adds `sequence` as a path of new nodes, each its own column; returns the path's index."""
         var path = List[Int32](capacity=len(sequence))
+        var prev = -1
         for c in sequence:
-            self._on_path(path, self._node(c, -1))
+            var node = self._node(c, -1)
+            if prev >= 0:
+                self._append_edge(prev, node)
+            path.append(Int32(node))
+            prev = node
         self.paths.append(path^)
         self.names.append(name)
         return len(self.paths) - 1

@@ -774,6 +774,8 @@ def phased_consensus(
     )
     if outlier:
         scratch.trim()
+    else:
+        scratch.trim_buffers()
     return result^
 
 

@@ -3,10 +3,12 @@ summed edit distance to it, followed by pair-HMM likelihood polishing (`likeliho
 run-length repair (`run_lengths.mojo`)."""
 
 from std.atomic import Atomic
+from std.sys import simd_width_of
 
 from karan import Aligner
 from karan.common import spread, thread_count
 
+from .alphabet import encode_into
 from .bands import (
     APART,
     INF,
@@ -129,7 +131,7 @@ def _fill_edit_dp(
 
 
 def _accumulate_edit_site_gains(
-    seq: List[UInt8],
+    seq_codes: List[UInt8],
     s: Int,
     e: Int,
     top: Int,
@@ -147,7 +149,14 @@ def _accumulate_edit_site_gains(
     mut gains: List[Int32],
     gain_base: Int,
 ):
-    """Accumulates single-letter insert, delete, and substitute edit-distance gains across site columns."""
+    """Accumulates single-letter insert, delete, and substitute edit-distance gains across site columns using SIMD."""
+    comptime W = simd_width_of[DType.int32]()
+    comptime Vec = SIMD[DType.int32, W]
+    comptime VecU8 = SIMD[DType.uint8, W]
+    var inf_v = Vec(INF)
+    var fwd_p = forward.unsafe_ptr()
+    var bwd_p = backward.unsafe_ptr()
+    var cod_p = seq_codes.unsafe_ptr()
     for c in range(columns):
         var i = s + c
         if i >= top or not site[i]:
@@ -155,46 +164,133 @@ def _accumulate_edit_site_gains(
         var lo = bands.low[c]
         var hi = bands.high[c]
         var at = bands.start[c]
+        var has_next = i < e
+        var lo_next = bands.low[c + 1] if has_next else 0
+        var hi_next = bands.high[c + 1] if has_next else -1
+        var at_next = bands.start[c + 1] if has_next else 0
+
+        var j_start = max(lo, lo_next) if has_next else lo
+        var j_end = min(hi, last)
+        if has_next:
+            j_end = min(j_end, hi_next)
+
         var kept = INF
         var inserted = INF
         var inserted_by = SIMD[DType.int32, 4](INF)
         var deleted = INF
         var through = INF
         var through_by = SIMD[DType.int32, 4](INF)
-        for j in range(lo, hi + 1):
-            var f = forward[at + j - lo]
+
+        var pre_end = min(j_start, hi + 1)
+        for j in range(lo, pre_end):
+            var f = fwd_p[unsafe_offset=at + j - lo]
             if f >= INF:
                 continue
-            kept = min(kept, f + backward[at + j - lo])
-            if i < e:
+            kept = min(kept, f + bwd_p[unsafe_offset=at + j - lo])
+            if has_next:
                 deleted = min(deleted, f + bands.at(backward, c + 1, j))
             if j < last:
-                var code = _code(seq[j])
-                var u = f + backward[at + j + 1 - lo] if j + 1 <= hi else INF
+                var code = Int(cod_p[unsafe_offset=j - first])
+                var u = f + bwd_p[unsafe_offset=at + j + 1 - lo] if j + 1 <= hi else INF
                 inserted = min(inserted, u)
                 if code < 4:
                     inserted_by[code] = min(inserted_by[code], u)
-                if i < e:
+                if has_next:
                     var t = f + bands.at(backward, c + 1, j + 1)
                     through = min(through, t)
                     if code < 4:
                         through_by[code] = min(through_by[code], t)
+
+        var vec_start = max(lo, j_start)
+        var j = vec_start
+        if j + W <= j_end:
+            var kept_v = inf_v
+            var ins_v = inf_v
+            var ins0 = inf_v
+            var ins1 = inf_v
+            var ins2 = inf_v
+            var ins3 = inf_v
+            var del_v = inf_v
+            var thr_v = inf_v
+            var thr0 = inf_v
+            var thr1 = inf_v
+            var thr2 = inf_v
+            var thr3 = inf_v
+            while j + W <= j_end:
+                var off = at + j - lo
+                var f = fwd_p.unsafe_load[width=W](off)
+                var valid = f.lt(inf_v)
+                var b0 = bwd_p.unsafe_load[width=W](off)
+                var b1 = bwd_p.unsafe_load[width=W](off + 1)
+                kept_v = min(kept_v, valid.select(f + b0, inf_v))
+                var u = valid.select(f + b1, inf_v)
+                ins_v = min(ins_v, u)
+                var cv = cod_p.unsafe_load[width=W](j - first)
+                ins0 = min(ins0, cv.eq(VecU8(0)).select(u, inf_v))
+                ins1 = min(ins1, cv.eq(VecU8(1)).select(u, inf_v))
+                ins2 = min(ins2, cv.eq(VecU8(2)).select(u, inf_v))
+                ins3 = min(ins3, cv.eq(VecU8(3)).select(u, inf_v))
+                if has_next:
+                    var noff = at_next + j - lo_next
+                    var bn0 = bwd_p.unsafe_load[width=W](noff)
+                    var bn1 = bwd_p.unsafe_load[width=W](noff + 1)
+                    del_v = min(del_v, valid.select(f + bn0, inf_v))
+                    var t = valid.select(f + bn1, inf_v)
+                    thr_v = min(thr_v, t)
+                    thr0 = min(thr0, cv.eq(VecU8(0)).select(t, inf_v))
+                    thr1 = min(thr1, cv.eq(VecU8(1)).select(t, inf_v))
+                    thr2 = min(thr2, cv.eq(VecU8(2)).select(t, inf_v))
+                    thr3 = min(thr3, cv.eq(VecU8(3)).select(t, inf_v))
+                j += W
+            kept = min(kept, kept_v.reduce_min())
+            inserted = min(inserted, ins_v.reduce_min())
+            inserted_by[0] = min(inserted_by[0], ins0.reduce_min())
+            inserted_by[1] = min(inserted_by[1], ins1.reduce_min())
+            inserted_by[2] = min(inserted_by[2], ins2.reduce_min())
+            inserted_by[3] = min(inserted_by[3], ins3.reduce_min())
+            if has_next:
+                deleted = min(deleted, del_v.reduce_min())
+                through = min(through, thr_v.reduce_min())
+                through_by[0] = min(through_by[0], thr0.reduce_min())
+                through_by[1] = min(through_by[1], thr1.reduce_min())
+                through_by[2] = min(through_by[2], thr2.reduce_min())
+                through_by[3] = min(through_by[3], thr3.reduce_min())
+
+        while j <= hi:
+            var f = fwd_p[unsafe_offset=at + j - lo]
+            if f < INF:
+                kept = min(kept, f + bwd_p[unsafe_offset=at + j - lo])
+                if has_next:
+                    deleted = min(deleted, f + bands.at(backward, c + 1, j))
+                if j < last:
+                    var code = Int(cod_p[unsafe_offset=j - first])
+                    var u = f + bwd_p[unsafe_offset=at + j + 1 - lo] if j + 1 <= hi else INF
+                    inserted = min(inserted, u)
+                    if code < 4:
+                        inserted_by[code] = min(inserted_by[code], u)
+                    if has_next:
+                        var t = f + bands.at(backward, c + 1, j + 1)
+                        through = min(through, t)
+                        if code < 4:
+                            through_by[code] = min(through_by[code], t)
+            j += 1
+
         var unread = INF
         var unread_next = INF
         if free_end and last >= lo and last <= hi:
-            var f = forward[at + last - lo]
-            unread = f + backward[at + last - lo]
-            if i < e:
+            var f = fwd_p[unsafe_offset=at + last - lo]
+            unread = f + bwd_p[unsafe_offset=at + last - lo]
+            if has_next:
                 unread_next = f + bands.at(backward, c + 1, last)
         if free_start and first >= lo and first <= hi:
-            var f = forward[at + first - lo]
-            unread = min(unread, f + backward[at + first - lo])
-            if i < e:
+            var f = fwd_p[unsafe_offset=at + first - lo]
+            unread = min(unread, f + bwd_p[unsafe_offset=at + first - lo])
+            if has_next:
                 unread_next = min(unread_next, f + bands.at(backward, c + 1, first))
         var row = gain_base + c * SLOTS
         for x in range(4):
             gains[row + x] += wk * (base - min(min(kept + 1, unread), min(inserted + 1, inserted_by[x])))
-        if i < e:
+        if has_next:
             gains[row + 4] += wk * (base - deleted)
             for x in range(4):
                 gains[row + 5 + x] += wk * (base - min(min(deleted + 1, unread_next), min(through + 1, through_by[x])))
@@ -275,6 +371,7 @@ def _score_edit_read(
     mut backward: List[Int32],
     mut copied: List[Int32],
     mut ahead: List[Int32],
+    mut seq_codes: List[UInt8],
     mut gains: List[Int32],
     mut block_gain: List[Int32],
     gain_base: Int = 0,
@@ -298,8 +395,12 @@ def _score_edit_read(
         )
         return
     var base = _fill_edit_dp(paths, seq, current, s, e, k, first, last, free_start, free_end, bands, forward, backward)
+    var slen = max(0, last - first)
+    seq_codes.resize(unsafe_uninit_length=slen)
+    if slen > 0:
+        encode_into(Span(seq)[first:last], seq_codes.unsafe_ptr())
     _accumulate_edit_site_gains(
-        seq,
+        seq_codes,
         s,
         e,
         top,
@@ -550,6 +651,7 @@ def _edits_by_task(
                 w.backward,
                 w.copied,
                 w.ahead,
+                w.seq_codes,
                 w.gains,
                 w.block_gain,
                 gain_off[idx],
@@ -623,6 +725,7 @@ def _score_edit_segment(
             w.backward,
             w.copied,
             w.ahead,
+            w.seq_codes,
             w.gains,
             w.block_gain,
         )
@@ -883,7 +986,17 @@ def _edit_rounds(
         previous_total = paths.total
         var length = len(current)
         _sites(paths, support, share, site)
-        var mask = RepeatMask(Span(current), REPEAT_K, REPEAT_DISTANCE)
+        var mask = RepeatMask()
+        mask.fill(
+            Span(current),
+            REPEAT_K,
+            REPEAT_DISTANCE,
+            scratch.rm_keys,
+            scratch.rm_pos,
+            scratch.rm_stamp,
+            scratch.rm_gen,
+            scratch.rm_marked,
+        )
         var bounds = _segments(current, paths.discord, mask)
 
         var active = _active_segments(bounds, site, dirty, length, paths, count, False)

@@ -11,7 +11,7 @@ output for output.
   one consensus better (`_polish_thin`).
 """
 
-from std.collections import Dict, Set
+from std.collections import Dict
 from std.math import exp, log
 
 from karan import Costs, Mode
@@ -143,10 +143,18 @@ def _code(letter: UInt8) -> UInt8:
 
 
 def _codes(letters: List[UInt8]) -> List[UInt8]:
-    var out = List[UInt8](capacity=len(letters))
-    for c in letters:
-        out.append(_code(c))
+    var out = List[UInt8]()
+    _codes_into(letters, out)
     return out^
+
+
+def _codes_into(letters: List[UInt8], mut out: List[UInt8]):
+    var n = len(letters)
+    out.resize(unsafe_uninit_length=n)
+    var src = letters.unsafe_ptr()
+    var dst = out.unsafe_ptr()
+    for i in range(n):
+        dst[unsafe_offset=i] = _code(src[unsafe_offset=i])
 
 
 def phased_region(
@@ -300,7 +308,7 @@ def _polish_thin(
     chr6:32,488,621-32,498,477), when such reads fit each consensus. Flank reads of a real two-haplotype split fit
     both; when all fit one, the other has no flank support and joining them carries one phase across the region
     (HG00171 HLA-DRB4, both haplotypes with the insertion). `out.clustered` and `out.reads` replaced when made."""
-    var placed = Set[Int]()
+    var placed = List[Bool](length=len(reads), fill=False)
     var seqs = List[List[UInt8]]()
     var haps = List[Int]()
     var anchors = List[Int]()
@@ -309,7 +317,7 @@ def _polish_thin(
     var longest = 0
     for ci in range(2):
         for idx in members[ci]:
-            placed.add(idx)
+            placed[idx] = True
             seqs.append(reads.seqs[idx].copy())
             haps.append(ci)
             anchors.append(reads.anchors[idx])
@@ -325,12 +333,13 @@ def _polish_thin(
     var lcs = _lcs(c0, c1)
     var min_ext = _min_extend(options)
     var has_cache = len(cached_pick) == len(reads)
+    var read_codes = List[UInt8]()
     var added = 0
     var to_second = 0
     for i in range(len(reads)):
         var anchor = reads.anchors[i]
         var length = len(reads.seqs[i])
-        if length <= 0 or length >= MAX_READ_SEGMENT or anchor == INSIDE or anchor == BOTH or i in placed:
+        if length <= 0 or length >= MAX_READ_SEGMENT or anchor == INSIDE or anchor == BOTH or placed[i]:
             continue
         var ci: Int
         if has_cache and cached_pick[i] != -2:
@@ -338,7 +347,8 @@ def _polish_thin(
         else:
             var mode = Mode.PREFIX if anchor == LEFT else Mode.SUFFIX
             var shared = lcp if anchor == LEFT else lcs
-            ci = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options, shared, min_ext)
+            _codes_into(reads.seqs[i], read_codes)
+            ci = _pick_consensus(scratch, c0, c1, read_codes, costs, mode, options, shared, min_ext)
         if ci < 0:
             continue
         seqs.append(reads.seqs[i].copy())
@@ -417,8 +427,8 @@ def _pick_consensus(
     costs: Costs,
     mode: Mode,
     options: ConsensusOptions,
-    shared: Int,
-    min_ext: Int,
+    shared: Int = 0,
+    min_ext: Int = 0,
 ) raises -> Int:
     """The consensus a read over one end fits better: `0` if `d0 + AMBIGUITY_MARGIN <= d1`, `1` if `d1 +
     AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact LCP/LCS prefix/suffix equivalence and overflow pruning to skip
@@ -492,10 +502,10 @@ def _thin_unheld(
                 own[c] += 1
     if own[0] >= MIN_HAP_READS and own[1] >= MIN_HAP_READS:
         return check^
-    var placed = Set[Int]()
+    var placed = List[Bool](length=len(reads), fill=False)
     for c in range(2):
         for idx in members[c]:
-            placed.add(idx)
+            placed[idx] = True
     var costs = _pick_costs(options)
     var c0 = _codes(got.consensus[0])
     var c1 = _codes(got.consensus[1])
@@ -507,6 +517,7 @@ def _thin_unheld(
     var lab_cluster = List[Int]()
     var lab_hap = List[Int]()
     var lab_ps = List[Int64]()
+    var read_codes = List[UInt8]()
     for i in range(len(reads)):
         var anchor = reads.anchors[i]
         if (
@@ -514,7 +525,7 @@ def _thin_unheld(
             or len(reads.seqs[i]) >= MAX_READ_SEGMENT
             or anchor == INSIDE
             or anchor == BOTH
-            or i in placed
+            or placed[i]
             or not reads.mapped[i]
         ):
             continue
@@ -523,7 +534,8 @@ def _thin_unheld(
             continue
         var mode = Mode.PREFIX if anchor == LEFT else Mode.SUFFIX
         var shared = lcp if anchor == LEFT else lcs
-        var c = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options, shared, min_ext)
+        _codes_into(reads.seqs[i], read_codes)
+        var c = _pick_consensus(scratch, c0, c1, read_codes, costs, mode, options, shared, min_ext)
         cached_pick[i] = c
         if c < 0:
             continue

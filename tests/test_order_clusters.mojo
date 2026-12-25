@@ -3,7 +3,9 @@
 from std.testing import TestSuite, assert_equal, assert_true
 
 from plegma.bands import REPEAT_DISTANCE, REPEAT_K, RepeatMask, _periods, _segments
-from plegma.clusters import cluster_rows
+from plegma.clusters import GAP, MISSING, cluster_graph, cluster_rows
+from plegma.graph import Graph
+from plegma.kernel import BOTH, LEFT, RIGHT
 from plegma.order import _before, _ranks, guide_order
 
 
@@ -138,3 +140,38 @@ def test_guide_order_validates_k_and_w_on_small_inputs() raises:
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
+
+
+def test_cluster_graph_matches_msa_and_cluster_rows() raises:
+    var rows: List[String] = [
+        "ACGTACGT--ACGT",
+        "ACGTACGT--ACGT",
+        "ACGGACGTATACGT",
+        "ACGGACGTATACGT",
+        "ACGTACGT------",
+        "--------------",
+    ]
+    var names: List[String] = ["r0", "r1", "r2", "r3", "r4", "r5"]
+    var graph = Graph.from_msa(names, rows)
+    var shown: List[Int] = [0, 1, 2, 3, 4, 5]
+    for anchor in [BOTH, LEFT, RIGHT]:
+        var expected_rows = List[String]()
+        var msa_rows = graph.msa()
+        for k in range(len(shown)):
+            var row = List[UInt8](msa_rows[shown[k]].as_bytes())
+            if anchor == LEFT:
+                var c = len(row) - 1
+                while c >= 0 and row[c] == GAP:
+                    row[c] = MISSING
+                    c -= 1
+            elif anchor == RIGHT:
+                var c = 0
+                while c < len(row) and row[c] == GAP:
+                    row[c] = MISSING
+                    c += 1
+            expected_rows.append(String(unsafe_from_utf8=row))
+        var want = cluster_rows(expected_rows, 2, 0.25)
+        var got = cluster_graph(graph, shown, anchor, 2, 0.25)
+        assert_equal(len(got), len(want))
+        for c in range(len(want)):
+            assert_equal(got[c], want[c])

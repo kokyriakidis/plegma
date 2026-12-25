@@ -7,7 +7,7 @@ from std.atomic import Atomic
 from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
-from .consensus import ConsensusOptions, ConsensusScratch, consensus
+from .consensus import ConsensusOptions, ConsensusScratch, _consensus_inner
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .alphabet import reverse_complement
 from .kernel import BOTH, INSIDE, LEFT, RIGHT, Scoring
@@ -131,7 +131,7 @@ def _consensus_of(
         mine.append(seqs[r].copy())
         mine_anchors.append(anchors[r])
         mine_strands.append(strands[r])
-    var parts = consensus(scratch, mine^, mine_anchors, mine_strands, options, homopolymers)
+    var parts = _consensus_inner(scratch, mine^, mine_anchors, mine_strands, options, homopolymers, False)
     joined = len(parts) == 1
     var best = 1 if len(parts) > 1 and len(parts[1]) > len(parts[0]) else 0
     var chosen = List[UInt8]()

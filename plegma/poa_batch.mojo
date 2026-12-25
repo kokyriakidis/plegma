@@ -327,7 +327,7 @@ def _twin(
     var twin = seen.find(_seq_hash(seqs[r]), seqs[r], seqs)
     if twin < 0:
         return False
-    path_of[r] = graph.add_twin_path(names[r], path_of[twin])
+    path_of[r] = graph.add_twin_path(names[r] if len(names) > 0 else "", path_of[twin])
     return True
 
 
@@ -353,7 +353,7 @@ def _add_spanning(
     while pos < len(order) and (pos < seq_limit or len(graph) == 0):
         var r = order[pos]
         if len(graph) == 0:
-            path_of[r] = graph.add(names[r], Span(seqs[r]))
+            path_of[r] = graph.add(names[r] if len(names) > 0 else "", Span(seqs[r]))
             if not options.strand:
                 seen.add(_seq_hash(seqs[r]), r, seqs)
             pos += 1
@@ -374,9 +374,10 @@ def _add_spanning(
                 if other.score > found.score:
                     seqs[r] = flipped^
                     found = other^
-                    names[r] += "_reverse_complement"
+                    if len(names) > 0:
+                        names[r] += "_reverse_complement"
                     reversed.append(r)
-        path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes)
+        path_of[r] = graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), found.nodes)
         if not options.strand:
             seen.add(_seq_hash(seqs[r]), r, seqs)
         _maybe_prefetch(aligner, seqs, order, pos, options, options.mode, prev_consensus)
@@ -420,9 +421,10 @@ def _add_spanning(
                 continue
             if out_flipped[u]:
                 seqs[r] = out_seqs[u].copy()
-                names[r] += "_reverse_complement"
+                if len(names) > 0:
+                    names[r] += "_reverse_complement"
                 reversed.append(r)
-            path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), out_nodes[u])
+            path_of[r] = graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), out_nodes[u])
             if not options.strand:
                 seen.add(_seq_hash(seqs[r]), r, seqs)
         pos = end
@@ -452,7 +454,7 @@ def _add_anchored(
             if _twin(graph, names, seqs, r, seen, path_of):
                 continue
             var found = aligner._align_tracked(graph, seqs[r], options, mode, anchors, r, topo_ver, weight_ver)
-            path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes)
+            path_of[r] = graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), found.nodes)
             seen.add(_seq_hash(seqs[r]), r, seqs)
             _maybe_prefetch(aligner, seqs, order, idx, options, mode, prev_consensus)
         return
@@ -483,7 +485,7 @@ def _add_anchored(
             if u < 0:
                 _ = _twin(graph, names, seqs, r, seen, path_of)
                 continue
-            path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), out_nodes[u])
+            path_of[r] = graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), out_nodes[u])
             seen.add(_seq_hash(seqs[r]), r, seqs)
         pos = end
 
@@ -499,4 +501,4 @@ def _add_strays(
 ) raises:
     for r in strays:
         var found = aligner.align(graph, seqs[r], options, options.mode)
-        path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes)
+        path_of[r] = graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), found.nodes)

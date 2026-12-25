@@ -8,9 +8,9 @@ those already placed.
 from std.atomic import Atomic
 
 from karan.common import spread, thread_count
-from sporos import minimizer_positions
-
-from .alphabet import encode_base
+from sporos.alphabet import CodeBuffer
+from sporos.minimizers import minimizer_positions_from_codes
+from sporos.window import PADDING
 
 
 def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
@@ -20,13 +20,18 @@ def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     var keys = List[UInt64]()
     if len(seq) < k + w - 1:  # one full window: w k-mers
         return keys^
-    var positions = minimizer_positions(seq, k=k, w=w)
+    var codes = CodeBuffer.encode(seq, PADDING)
+    var cp = codes.unsafe_ptr()
+    var sp = seq.unsafe_ptr()
+    var positions = minimizer_positions_from_codes(cp, len(seq), k=k, w=w)
+    keys.reserve(len(positions))
     for p in positions:
+        var start = Int(p)
         var key = UInt64(0)
         var ok = True
         for i in range(k):
-            var code = encode_base(seq[Int(p) + i])
-            if code > 3:
+            var code = cp[unsafe_offset=start + i]
+            if code > 3 or (code == 3 and (sp[unsafe_offset=start + i] | 0x20) == 0x75):
                 ok = False
                 break
             key = (key << 2) | UInt64(code)
@@ -217,96 +222,7 @@ def guide_order(seqs: List[List[UInt8]], k: Int = 19, w: Int = 10, threads: Int 
     decide, not their places in `seqs` (`_before`: the longer, then the first in letter order), so the order is the
     same however the reads come: abPOA's (the earlier first, ties to the earlier) made a read set's consensus
     depend on its input order. (The pair's more central read first instead cost a simulated set a letter.)"""
-    if k < 1 or k > 31:
-        raise Error(t"guide order: k {k} past 1..31 (a k-mer's 2k bits and a spare in 64)")
-    if w < 1:
-        raise Error(t"guide order: a window of {w} k-mers holds no minimizer")
-    var n = len(seqs)
-    var order = List[Int]()
-    if n <= 2:
-        for i in range(n):
-            order.append(i)
-        if n == 2 and _before(seqs[1], seqs[0]):
-            order.reverse()
-        return order^
-    var keys = List[List[UInt64]](length=n, fill=List[UInt64]())
-    var workers = thread_count(threads, n)
-    var extract_workers = workers if workers > 1 and n >= 8 else 1
-    var keys_p = keys.unsafe_ptr()
-    var failed = List[Bool](length=n, fill=False)
-    var failed_p = failed.unsafe_ptr()
-    var taken = Atomic[Int64](0)
-
-    def extract(slot: Int) {mut taken, imm n, imm seqs, imm k, imm w, imm keys_p, imm failed_p}:
-        while True:
-            var i = Int(taken.fetch_add(1))
-            if i >= n:
-                return
-            try:
-                keys_p[unsafe_offset=i] = _minimizer_keys(Span(seqs[i]), k, w)
-            except:
-                failed_p[unsafe_offset=i] = True
-
-    spread(extract, extract_workers, extract_workers)
-    for i in range(n):
-        if failed[i]:
-            keys[i] = _minimizer_keys(Span(seqs[i]), k, w)
-    var similar = List[Float64](length=n * n, fill=0.0)
-    var pair_workers = workers if workers > 1 and n >= 16 else 1
-    var sim_p = similar.unsafe_ptr()
-    var pair_taken = Atomic[Int64](0)
-
-    def pairwise(slot: Int) {mut pair_taken, imm n, imm keys, imm sim_p}:
-        while True:
-            var i = Int(pair_taken.fetch_add(1))
-            if i >= n:
-                return
-            for j in range(i + 1, n):
-                var both = _shared(keys[i], keys[j])
-                var either = len(keys[i]) + len(keys[j]) - both
-                var value = Float64(both) / Float64(either) if either > 0 else 0.0
-                sim_p[unsafe_offset=i * n + j] = value
-
-    spread(pairwise, pair_workers, pair_workers)
-    for i in range(n):
-        for j in range(i + 1, n):
-            similar[j * n + i] = similar[i * n + j]
-
-    var ranks = _ranks(seqs)
-
-    def ahead(i: Int, j: Int) {imm ranks} -> Bool:
-        """Whether `i` goes before `j` of a pair."""
-        return ranks[i] < ranks[j]
-
-    var best = -1.0
-    var first = 0
-    var second = 1
-    for i in range(n):
-        for j in range(i + 1, n):
-            var value = similar[i * n + j]
-            var a = i if ahead(i, j) else j
-            var b = j if a == i else i
-            # As similar: the pair whose first goes before the other pair's first, then whose second does.
-            if value > best or (value == best and (ahead(a, first) or (not ahead(first, a) and ahead(b, second)))):
-                best = value
-                first = a
-                second = b
-    var placed = List[Bool](length=n, fill=False)
-    var total = List[Float64](length=n, fill=0.0)
-    for x in [first, second]:
-        order.append(x)
-        placed[x] = True
-        for i in range(n):
-            total[i] += similar[x * n + i]
-    while len(order) < n:
-        var pick = -1
-        for i in range(n):
-            if placed[i]:
-                continue
-            if pick < 0 or total[i] > total[pick] or (total[i] == total[pick] and ranks[i] < ranks[pick]):
-                pick = i
-        order.append(pick)
-        placed[pick] = True
-        for i in range(n):
-            total[i] += similar[pick * n + i]
-    return order^
+    var reads = List[Int](capacity=len(seqs))
+    for i in range(len(seqs)):
+        reads.append(i)
+    return guide_order_subset(seqs, reads, k, w, threads)

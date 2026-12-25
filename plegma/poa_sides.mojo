@@ -35,11 +35,11 @@ def _one_side(
     while pos < len(order) and (pos < seq_limit or len(graph) == 0):
         var r = order[pos]
         if len(graph) == 0:
-            paths.append(graph.add(names[r], Span(seqs[r])))
+            paths.append(graph.add(names[r] if len(names) > 0 else "", Span(seqs[r])))
             pos += 1
             continue
         var found = aligner._align_tracked(graph, seqs[r], options, mode, empty_anchors, r, topo_ver, weight_ver)
-        paths.append(graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes))
+        paths.append(graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), found.nodes))
         _maybe_prefetch(aligner, seqs, order, pos, options, mode, prev_consensus)
         pos += 1
 
@@ -56,7 +56,7 @@ def _one_side(
         )
         for i in range(len(batch_reads)):
             var r = batch_reads[i]
-            paths.append(graph.fuse_nodes(names[r], Span(seqs[r]), out_nodes[i]))
+            paths.append(graph.fuse_nodes(names[r] if len(names) > 0 else "", Span(seqs[r]), out_nodes[i]))
         pos = end
     return (graph^, paths^)
 
@@ -224,7 +224,7 @@ def _without_spanning(
         _add_anchored(graph, names, seqs, _longest_first(seqs, left), options, PREFIX, path_of, aligner)
         var order = _longest_first(seqs, right)
         if len(order) > 0:
-            path_of[order[0]] = graph.add(names[order[0]], Span(seqs[order[0]]))
+            path_of[order[0]] = graph.add(names[order[0]] if len(names) > 0 else "", Span(seqs[order[0]]))
             var right_side: List[Int] = [path_of[order[0]]]
             var tail = List[Int](capacity=len(order) - 1)
             for k in range(1, len(order)):

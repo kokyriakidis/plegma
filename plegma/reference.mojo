@@ -24,18 +24,46 @@ comptime REPLACEMENT = 50
 finds an alignment that replaced a stretch."""
 
 
+def _seq_hash(seq: List[UInt8]) -> UInt64:
+    var h = UInt64(14695981039346656037)
+    var p = seq.unsafe_ptr()
+    var n = len(seq)
+    for i in range(n):
+        h = (h ^ UInt64(p[unsafe_offset=i])) * UInt64(1099511628211)
+    return h ^ UInt64(n)
+
+
 def _dedup(seqs: List[List[UInt8]]) -> Tuple[List[Int], List[Int]]:
-    """Deduplicates `seqs` in O(N) time: returns `(distinct, index_of)` where `distinct` holds the first index of
-    each unique sequence in order and `index_of[k]` maps sequence `k` to its slot in `distinct`."""
+    """Deduplicates `seqs` in O(N) time with zero String copies: returns `(distinct, index_of)` where `distinct`
+    holds the first index of each unique sequence in order and `index_of[k]` maps sequence `k` to its slot in
+    `distinct`."""
     var distinct = List[Int]()
     var index_of = List[Int](capacity=len(seqs))
-    var seen = Dict[String, Int]()
+    var first = Dict[UInt64, Int]()
+    var overflow = Dict[UInt64, List[Int]]()
     for k in range(len(seqs)):
-        var key = String(unsafe_from_utf8=seqs[k])
-        var d = seen.get(key, -1)
+        var h = _seq_hash(seqs[k])
+        var d = first.get(h, -1)
+        if d >= 0 and seqs[distinct[d]] != seqs[k]:
+            var found = -1
+            var maybe = overflow.find(h)
+            if maybe:
+                for cand in maybe.value():
+                    if seqs[distinct[cand]] == seqs[k]:
+                        found = cand
+                        break
+            d = found
         if d < 0:
             d = len(distinct)
-            seen[key] = d
+            if h not in first:
+                first[h] = d
+            elif h in overflow:
+                try:
+                    overflow[h].append(d)
+                except:
+                    pass
+            else:
+                overflow[h] = [d]
             distinct.append(k)
         index_of.append(d)
     return (distinct^, index_of^)
@@ -149,12 +177,18 @@ def _pairings(
                     flags[unsafe_offset=d] = True
 
         spread(pair_pinned, workers, workers)
-        var aligner = Aligner(warm=False)
+        var any_failed = False
         for d in range(1, len(distinct)):
             if failed[d]:
-                partner[d] = pinned_pairing_with_index(
-                    aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs
-                )
+                any_failed = True
+                break
+        if any_failed:
+            var aligner = Aligner(warm=False)
+            for d in range(1, len(distinct)):
+                if failed[d]:
+                    partner[d] = pinned_pairing_with_index(
+                        aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs
+                    )
         return partner^
 
     var workers = thread_count(threads, len(order))
@@ -178,10 +212,16 @@ def _pairings(
                 flags[unsafe_offset=d] = True
 
     spread(pair_exact, workers, workers)
-    var aligner = Aligner(warm=False)
+    var any_failed = False
     for d in range(1, len(distinct)):
         if failed[d]:
-            partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs)
+            any_failed = True
+            break
+    if any_failed:
+        var aligner = Aligner(warm=False)
+        for d in range(1, len(distinct)):
+            if failed[d]:
+                partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs)
     return partner^
 
 
@@ -246,10 +286,16 @@ def _fall_back(
                 flags[unsafe_offset=d] = True
 
     spread(fallback_worker, run_workers, run_workers)
-    var aligner = Aligner(warm=False)
+    var any_failed = False
     for d in replaced:
         if failed[d]:
-            partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
+            any_failed = True
+            break
+    if any_failed:
+        var aligner = Aligner(warm=False)
+        for d in replaced:
+            if failed[d]:
+                partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
 
 
 def _replaces(p: List[Int], reference_length: Int) -> Bool:

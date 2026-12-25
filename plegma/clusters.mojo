@@ -15,6 +15,9 @@ from std.atomic import Atomic
 
 from karan.common import spread, thread_count
 
+from .graph import Graph
+from .kernel import LEFT, RIGHT
+
 
 comptime MAX_ROUNDS = 50
 """k-modes rounds at most (they stop when no row moves)."""
@@ -257,38 +260,18 @@ def _k_modes(letters: List[List[UInt8]], weights: List[Int], mut modes: List[Lis
     return label^
 
 
-def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threads: Int = 1) raises -> List[List[Int]]:
-    """The rows' clusters, at most `max_clusters`, each as row indices, in order of their first rows."""
-    var n = len(rows)
-    var everyone = List[Int]()
+def _cluster_letters(
+    letters: List[List[UInt8]],
+    weights: List[Int],
+    n: Int,
+    floor: Int,
+    max_clusters: Int,
+    threads: Int,
+) -> List[List[Int]]:
+    var everyone = List[Int](capacity=n)
     for i in range(n):
         everyone.append(i)
     var out = List[List[Int]]()
-    if n == 0 or max_clusters < 2:
-        out.append(everyone^)
-        return out^
-    var width = rows[0].byte_length()
-    for r in range(n):
-        if rows[r].byte_length() != width:
-            raise Error(t"cluster_rows: row {r} has {rows[r].byte_length()} columns, row 0 {width}: not one MSA")
-    var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
-    var weights = List[Int]()
-    var columns = _het_columns(rows, floor, weights)
-    if len(columns) == 0:
-        out.append(everyone^)
-        return out^
-    # k-modes over those columns, which a few reads' errors do not move: the first mode the row nearest every other
-    # (least summed Hamming distance), each next the row furthest from the modes so far times the rows sharing its
-    # letters; then every row joins its nearest mode and each mode becomes its rows' commonest letter per column,
-    # until no row moves. Unweighted, one read's third letter in the only differing column (chr18:25,307,645, 38
-    # reads A, 38 a gap, one G) seeded the second mode, every gap row tied between the two and joined the first, and
-    # the het was lost.
-    var letters = List[List[UInt8]](capacity=n)
-    for i in range(n):
-        var key = List[UInt8](capacity=len(columns))
-        for c in columns:
-            key.append(rows[i].as_bytes()[c])
-        letters.append(key^)
     var sharing = List[Int](length=n, fill=0)
     var whole = _whole(letters)
     var first = _first_mode(letters, weights, whole, threads, sharing)
@@ -334,3 +317,178 @@ def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threa
             out.swap_elements(at - 1, at)
             at -= 1
     return out^
+
+
+def cluster_rows(rows: List[String], max_clusters: Int, min_freq: Float64, threads: Int = 1) raises -> List[List[Int]]:
+    """The rows' clusters, at most `max_clusters`, each as row indices, in order of their first rows."""
+    var n = len(rows)
+    var everyone = List[Int](capacity=n)
+    for i in range(n):
+        everyone.append(i)
+    var out = List[List[Int]]()
+    if n == 0 or max_clusters < 2:
+        out.append(everyone^)
+        return out^
+    var width = rows[0].byte_length()
+    for r in range(n):
+        if rows[r].byte_length() != width:
+            raise Error(t"cluster_rows: row {r} has {rows[r].byte_length()} columns, row 0 {width}: not one MSA")
+    var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
+    var weights = List[Int]()
+    var columns = _het_columns(rows, floor, weights)
+    if len(columns) == 0:
+        out.append(everyone^)
+        return out^
+    var letters = List[List[UInt8]](capacity=n)
+    for i in range(n):
+        var key = List[UInt8](capacity=len(columns))
+        for c in columns:
+            key.append(rows[i].as_bytes()[c])
+        letters.append(key^)
+    return _cluster_letters(letters, weights, n, floor, max_clusters, threads)
+
+
+def cluster_graph(
+    graph: Graph,
+    shown: List[Int],
+    anchor: Int,
+    max_clusters: Int,
+    min_freq: Float64,
+    threads: Int = 1,
+) raises -> List[List[Int]]:
+    """Direct-from-graph equivalent of `Graph.msa()` (+ trailing/leading `MISSING` for `LEFT`/`RIGHT`) followed by
+    `cluster_rows`, avoiding allocating the dense `n * width` ASCII MSA matrix."""
+    var n = len(shown)
+    var everyone = List[Int](capacity=n)
+    for i in range(n):
+        everyone.append(i)
+    var out = List[List[Int]]()
+    if n == 0 or max_clusters < 2:
+        out.append(everyone^)
+        return out^
+    var width = graph.column_count()
+    if width == 0:
+        out.append(everyone^)
+        return out^
+    var place = graph.column_order()
+    var floor = max(1, Int(min_freq * Float64(n) + 0.999999))
+    var node_count = List[Int32](length=len(graph), fill=0)
+    var start_c = List[Int](length=n, fill=0)
+    var end_c = List[Int](length=n, fill=width - 1)
+    var diff = List[Int32](length=width + 1, fill=0)
+    for k in range(n):
+        ref path = graph.paths[shown[k]]
+        var min_pos = width
+        var max_pos = -1
+        for node_i in path:
+            var node = Int(node_i)
+            node_count[node] += 1
+            if anchor == LEFT or anchor == RIGHT:
+                var pos = place[Int(graph.columns[node])]
+                if pos < min_pos:
+                    min_pos = pos
+                if pos > max_pos:
+                    max_pos = pos
+        if anchor == LEFT:
+            if max_pos < 0:
+                start_c[k] = width
+                end_c[k] = -1
+            else:
+                start_c[k] = 0
+                end_c[k] = max_pos
+                diff[0] += 1
+                diff[max_pos + 1] -= 1
+        elif anchor == RIGHT:
+            if max_pos < 0:
+                start_c[k] = width
+                end_c[k] = -1
+            else:
+                start_c[k] = min_pos
+                end_c[k] = width - 1
+                diff[min_pos] += 1
+                diff[width] -= 1
+        else:
+            diff[0] += 1
+            diff[width] -= 1
+    var col_at_place = List[Int32](length=width, fill=-1)
+    for col in range(width):
+        col_at_place[place[col]] = Int32(col)
+    var counts = List[Int](length=256, fill=0)
+    var touched = List[Int](capacity=8)
+    var weights = List[Int]()
+    var het_pos = List[Int]()
+    var het_idx_of_col = List[Int32](length=width, fill=-1)
+    var non_missing = 0
+    for c in range(width):
+        non_missing += Int(diff[c])
+        if non_missing <= 0:
+            continue
+        touched.clear()
+        var total_letters = 0
+        var col = Int(col_at_place[c])
+        var m = Int(graph.column_first[col])
+        while m >= 0:
+            var cnt = Int(node_count[m])
+            if cnt > 0:
+                var b = Int(graph.bases[m])
+                if counts[b] == 0:
+                    touched.append(b)
+                counts[b] += cnt
+                total_letters += cnt
+            m = Int(graph.column_next[m])
+        var gap_count = non_missing - total_letters
+        if gap_count > 0:
+            var gb = Int(GAP)
+            if counts[gb] == 0:
+                touched.append(gb)
+            counts[gb] += gap_count
+        if len(touched) >= 2:
+            for a in range(1, len(touched)):
+                var key = touched[a]
+                var j = a
+                while j > 0 and touched[j - 1] > key:
+                    touched[j] = touched[j - 1]
+                    j -= 1
+                touched[j] = key
+            var first = 0
+            var second = 0
+            var first_letter = 0
+            var second_letter = 0
+            for b in touched:
+                if counts[b] > first:
+                    second = first
+                    second_letter = first_letter
+                    first = counts[b]
+                    first_letter = b
+                elif counts[b] > second:
+                    second = counts[b]
+                    second_letter = b
+            if second >= floor:
+                het_idx_of_col[col] = Int32(len(weights))
+                het_pos.append(c)
+                var substitution = UInt8(first_letter) != GAP and UInt8(second_letter) != GAP
+                weights.append(SUBSTITUTION_WEIGHT if substitution else 1)
+        for b in touched:
+            counts[b] = 0
+    var n_het = len(weights)
+    if n_het == 0:
+        out.append(everyone^)
+        return out^
+    var letters = List[List[UInt8]](capacity=n)
+    for k in range(n):
+        var key = List[UInt8](length=n_het, fill=GAP)
+        if anchor == LEFT or anchor == RIGHT:
+            var sc = start_c[k]
+            var ec = end_c[k]
+            for hi in range(n_het):
+                var pos = het_pos[hi]
+                if pos < sc or pos > ec:
+                    key[hi] = MISSING
+        ref path = graph.paths[shown[k]]
+        for node_i in path:
+            var node = Int(node_i)
+            var hi = Int(het_idx_of_col[Int(graph.columns[node])])
+            if hi >= 0:
+                key[hi] = graph.bases[node]
+        letters.append(key^)
+    return _cluster_letters(letters, weights, n, floor, max_clusters, threads)
