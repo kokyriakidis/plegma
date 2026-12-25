@@ -357,5 +357,28 @@ def test_b11_without_outliers_never_drops_spanning_majority() raises:
     assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "TCTCTGTGTGTG")
 
 
+def test_b12_without_outliers_filters_divergent_reads_on_long_windows() raises:
+    """B12. On long windows (`> MAX_KEEP_ALL_SPAN`), `_without_outliers` keeps filtering `> OUTLIER` divergent reads
+    even when half or more exceed `OUTLIER`, preventing noisy repeat-copy reads from corrupting the consensus."""
+    var unit = String("ACGTACGTAC")  # 10 bp
+    var true_str = String("")
+    for _ in range(30):
+        true_str += unit  # 300 bp
+    var div_str = String("")
+    for _ in range(30):
+        div_str += "TTTTGGGGAA"  # 300 bp, ~70% divergent from true_str
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(4):
+        seqs.append(List[UInt8](true_str.as_bytes()))
+        members.append(i)
+    for i in range(6):
+        seqs.append(List[UInt8](div_str.as_bytes()))
+        members.append(4 + i)
+    var start = List[UInt8](true_str.as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=0)
+    assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), true_str)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

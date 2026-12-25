@@ -31,6 +31,9 @@ comptime OUTLIER = 0.3
 polishing."""
 comptime MIN_OUTLIER_SPAN = 20
 """Minimum span floor for outlier filtering so 1-6 bp variants or empty reads on tiny windows are never dropped."""
+comptime MAX_KEEP_ALL_SPAN = 200
+"""Maximum initial consensus length for keeping a majority of BOTH-anchored reads that exceed `OUTLIER`; prevents
+disabling outlier filtering on multi-kb noisy repeat arrays."""
 comptime TIE_RUN = 4
 """Runs of one letter at least this long take the longer length of a tie (`_lengthen_ties`)."""
 comptime MAX_PERIOD = BAND

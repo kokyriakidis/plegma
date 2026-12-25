@@ -10,6 +10,7 @@ from karan.common import spread, thread_count
 from .bands import (
     APART,
     INF,
+    MAX_KEEP_ALL_SPAN,
     MAX_PERIOD,
     MIN_OUTLIER_SPAN,
     OUTLIER,
@@ -782,7 +783,7 @@ def _without_outliers(
             both_members += weight[k]
             if not out_k:
                 kept_both += weight[k]
-    var keep_all_both = both_members == len(members) and kept_both * 2 <= both_members
+    var keep_all_both = letters <= MAX_KEEP_ALL_SPAN and both_members == len(members) and kept_both * 2 <= both_members
     var kept = List[Int]()
     var kept_weight = List[Int]()
     var outlier = List[Bool](length=len(sequences), fill=False)

@@ -117,6 +117,19 @@ def fit_skew_params(raw, min_n_src, max_m_src):
             win = max(5.0, 0.35 * n)
             tw = 0.0
             s1 = 0.0
+            mode_m = n
+            mode_c = -1.0
+            for m, c in enumerate(arr):
+                d = m - n
+                if abs(d) <= win and c > 0.0:
+                    tw += c
+                    s1 += c * d
+                    if c > mode_c:
+                        mode_c = c
+                        mode_m = m
+            if tw < min_cnt * 0.7:
+                continue
+            mu = s1 / tw
             wl = 0.0
             wr = 0.0
             sl = 0.0
@@ -124,20 +137,16 @@ def fit_skew_params(raw, min_n_src, max_m_src):
             for m, c in enumerate(arr):
                 d = m - n
                 if abs(d) <= win and c > 0.0:
-                    tw += c
-                    s1 += c * d
-                    if d < 0:
-                        sl += c * d * d
+                    dm = m - mode_m
+                    if dm < 0.0:
+                        sl += c * dm * dm
                         wl += c
-                    elif d > 0:
-                        sr += c * d * d
+                    elif dm > 0.0:
+                        sr += c * dm * dm
                         wr += c
                     else:
                         wl += 0.5 * c
                         wr += 0.5 * c
-            if tw < min_cnt * 0.7:
-                continue
-            mu = s1 / tw
             sig_l = math.sqrt(max(sl / max(wl, 1.0), 0.02))
             sig_r = math.sqrt(max(sr / max(wr, 1.0), 0.02))
             ns.append(float(n))
@@ -159,45 +168,60 @@ def fit_skew_params(raw, min_n_src, max_m_src):
         sm_slope, sm_int = _wlinreg(lns, [math.log(max(s, 0.05)) for s in sm], ws)
         sp_slope, sp_int = _wlinreg(lns, [math.log(max(s, 0.05)) for s in sp], ws)
 
-        # Fit power-law negative drift log(|mu|) = log(a) + gamma * log(n) on points with mu < -0.02
-        dp_x, dp_y, dp_w = [], [], []
-        for x, mu, w in zip(ns, mus, ws):
-            if mu < -0.02:
-                dp_x.append(math.log(x))
-                dp_y.append(math.log(-mu))
-                dp_w.append(w)
-        if len(dp_x) >= 3:
-            gam, la = _wlinreg(dp_x, dp_y, dp_w)
-            gam_c = max(0.5, min(1.8, gam))
-            if gam_c != gam:
-                sw = sum(dp_w)
-                la = sum(w * (y - gam_c * x) for x, y, w in zip(dp_x, dp_y, dp_w)) / sw
-                gam = gam_c
-            a = math.exp(la)
-        else:
-            gam, a = 1.0, 0.0
+        # Fit thresholded power-law negative drift: drift(n) = a * max(0, n - n0)^gamma via weighted linear-space MSE.
+        best_sse = float("inf")
+        best_n0 = 0.0
+        best_gam = 1.0
+        best_a = 0.0
+        if len(ns) >= 3 and any(mu < -0.02 for mu in mus):
+            for n0 in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0):
+                for gi in range(5, 19):
+                    gam_cand = gi * 0.1
+                    num = 0.0
+                    den = 0.0
+                    for x, mu, w in zip(ns, mus, ws):
+                        g = max(0.0, x - n0) ** gam_cand
+                        if g > 0.0:
+                            num += w * (-mu) * g
+                            den += w * g * g
+                    a_cand = max(0.0, num / den) if den > 1e-12 else 0.0
+                    sse = 0.0
+                    for x, mu, w in zip(ns, mus, ws):
+                        pred = a_cand * (max(0.0, x - n0) ** gam_cand)
+                        err = (-mu) - pred
+                        sse += w * err * err
+                    if sse < best_sse:
+                        best_sse = sse
+                        best_n0 = n0
+                        best_gam = gam_cand
+                        best_a = a_cand
 
         params[cls] = {
             "sm_slope": sm_slope,
             "sm_int": sm_int,
             "sp_slope": sp_slope,
             "sp_int": sp_int,
-            "drift_a": a,
-            "drift_gamma": gam,
+            "drift_n0": best_n0,
+            "drift_a": best_a,
+            "drift_gamma": best_gam,
             "n_pts": len(ns),
         }
     return params
 
 
+def _predicted_drift(n, pr, mode_type="power", drift_scale=1.0):
+    if mode_type != "power":
+        return 0.0
+    n0 = pr.get("drift_n0", 0.0)
+    raw_d = drift_scale * pr["drift_a"] * (max(0.0, n - n0) ** pr["drift_gamma"])
+    return min(0.35 * n, max(0.0, raw_d))
+
+
 def split_student_t_pmf(n, m_len, pr, nu=2.5, sig_scale=1.0, eps=1e-4, mode_type="power", drift_scale=1.0):
-    """Discretized Two-Piece Asymmetric (Skew) Student-t with uniform outlier mixture."""
+    """Discretized Two-Piece Asymmetric (Skew) Student-t with uniform outlier mixture and mean-calibrated center."""
     ln = math.log(max(n, 2.0))
-    if mode_type == "power":
-        drift = drift_scale * pr["drift_a"] * (n ** pr["drift_gamma"])
-        drift = min(0.35 * n, max(0.0, drift))
-        center = n - drift
-    else:
-        center = float(n)
+    target_drift = _predicted_drift(n, pr, mode_type=mode_type, drift_scale=drift_scale)
+    target_mean = n - target_drift
     sig_m = max(0.18, math.exp(pr["sm_slope"] * ln + pr["sm_int"])) * sig_scale
     sig_p = max(0.18, math.exp(pr["sp_slope"] * ln + pr["sp_int"])) * sig_scale
     fac = math.sqrt((nu - 2.0) / nu) if nu > 2.0 else 0.6
@@ -205,24 +229,42 @@ def split_student_t_pmf(n, m_len, pr, nu=2.5, sig_scale=1.0, eps=1e-4, mode_type
     sc_p = sig_p * fac
     exp = -(nu + 1.0) / 2.0
     inv_nu = 1.0 / nu
-
-    vals = [0.0] * m_len
-    total = 0.0
-    for m in range(m_len):
-        d = m - center
-        sc = sc_m if d <= 0.0 else sc_p
-        z = d / sc
-        v = (1.0 + z * z * inv_nu) ** exp
-        vals[m] = v
-        total += v
-    if total <= 0.0:
-        vals[min(m_len - 1, max(0, n))] = 1.0
-        total = 1.0
-    inv_t = (1.0 - eps) / total
     floor = eps / m_len
-    out = [max(1e-12, v * inv_t + floor) for v in vals]
-    s = sum(out)
-    return [v / s for v in out]
+
+    def _eval_pmf(center):
+        vals = [0.0] * m_len
+        total = 0.0
+        for m in range(m_len):
+            d = m - center
+            sc = sc_m if d <= 0.0 else sc_p
+            z = d / sc
+            v = (1.0 + z * z * inv_nu) ** exp
+            vals[m] = v
+            total += v
+        if total <= 0.0:
+            vals[min(m_len - 1, max(0, n))] = 1.0
+            total = 1.0
+        inv_t = (1.0 - eps) / total
+        out = [max(1e-12, v * inv_t + floor) for v in vals]
+        s = sum(out)
+        return [v / s for v in out]
+
+    if mode_type == "power":
+        lo = max(0.0, target_mean - 0.5)
+        hi = float(n)
+        best_c = min(hi, max(lo, target_mean))
+        if hi > lo:
+            for _ in range(10):
+                mid = 0.5 * (lo + hi)
+                pmf = _eval_pmf(mid)
+                em = sum(m * p for m, p in enumerate(pmf))
+                best_c = mid
+                if em < target_mean:
+                    lo = mid
+                else:
+                    hi = mid
+        return _eval_pmf(best_c)
+    return _eval_pmf(float(n))
 
 
 def _shrink(counts, parent, alpha):
@@ -240,16 +282,21 @@ def _pad(arr, m_len):
     return arr + [0.0] * (m_len - len(arr))
 
 
-def _is_censored(n, max_m_src, max_m_out, pr, sig_scale, counts_opt, p0_from_n):
+def _is_censored(n, max_m_src, max_m_out, pr, sig_scale, counts_opt, p0_from_n, max_n_src=None, mode_type="power", drift_scale=1.0):
     if p0_from_n is not None and n >= p0_from_n:
         return True
     if max_m_out <= max_m_src:
         return False
+    if max_n_src is not None and n > max_n_src:
+        return True
+    if counts_opt is None or sum(counts_opt) <= 0.0:
+        return True
     ln = math.log(max(n, 2.0))
     sig_p = max(0.18, math.exp(pr["sp_slope"] * ln + pr["sp_int"])) * sig_scale
-    if n + 2.5 * sig_p >= max_m_src:
+    c = n - _predicted_drift(n, pr, mode_type=mode_type, drift_scale=drift_scale)
+    if c + 2.5 * sig_p >= max_m_src:
         return True
-    if counts_opt is not None and n >= max_m_src - 15:
+    if n >= max_m_src - 15:
         tot = sum(counts_opt)
         if tot > 0.0 and counts_opt[max_m_src] > 0.05 * tot:
             return True
@@ -277,10 +324,8 @@ def smooth_model(
     m_len = max_m_out + 1
     n_start = max(2, min_n_src)
 
-    # Auto p0_from_n rule when extending beyond source max_m to avoid right-censoring attenuation
+    # Keep explicit --p0-from-n override only; otherwise use data-driven right-censoring detection.
     effective_p0_from_n = p0_from_n
-    if effective_p0_from_n is None and max_m_out > max_m_src and max_m_src - 20 >= n_start:
-        effective_p0_from_n = max_m_src - 20
 
     params = fit_skew_params(raw, min_n_src, max_m_src)
 
@@ -316,7 +361,7 @@ def smooth_model(
                         else:
                             for m, v in enumerate(arr):
                                 pooled[m] += v
-            is_c = _is_censored(n, max_m_src, max_m_out, params[cls], sig_scale, pooled, effective_p0_from_n)
+            is_c = _is_censored(n, max_m_src, max_m_out, params[cls], sig_scale, pooled, effective_p0_from_n, max_n_src=max_n_src, mode_type=mode_type, drift_scale=drift_scale)
             censored[(cls, n)] = is_c
             if pooled is None or is_c:
                 p_rc[(cls, n)] = p0[(cls, n)]
@@ -397,10 +442,6 @@ def main():
 
     raw, min_n_src, max_n_src, max_m_src, stripped = load_raw_counts(args.input)
     effective_p0 = args.p0_from_n
-    max_n_eff = max(max_n_src, 80) if args.max_n is None else args.max_n
-    max_m_eff = max(max_m_src, max_n_eff + 5) if args.max_m is None else args.max_m
-    if effective_p0 is None and max_m_eff > max_m_src and max_m_src - 20 >= max(2, min_n_src):
-        effective_p0 = max_m_src - 20
     print(
         f"Loaded {len(raw)} rows from {args.input} (n={min_n_src}..{max_n_src}, max_m={max_m_src}, "
         f"stripped +1 pseudocount from {stripped} rows, mode={args.mode_type}, p0_from_n={effective_p0})",
@@ -423,7 +464,7 @@ def main():
     )
     for cls, pr in sorted(params.items()):
         print(
-            f"  {cls}: drift={pr['drift_a']:.5f}*n^{pr['drift_gamma']:.3f} | "
+            f"  {cls}: drift={pr['drift_a']:.5f}*max(0,n-{pr['drift_n0']:.0f})^{pr['drift_gamma']:.3f} | "
             f"sm={pr['sm_slope']:+.3f}ln+{pr['sm_int']:+.3f} | "
             f"sp={pr['sp_slope']:+.3f}ln+{pr['sp_int']:+.3f} ({pr['n_pts']} pts)",
             file=sys.stderr,

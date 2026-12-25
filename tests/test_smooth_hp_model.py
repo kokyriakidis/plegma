@@ -202,5 +202,55 @@ class TestSmoothHpModel(unittest.TestCase):
                     lib.plegma_model_free(hp)
 
 
+    def test_preserves_uncensored_empirical_bins_past_max_m_minus_20(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src.csv")
+            _write_synthetic_csv(src, max_n=40, max_m=50, flat_plus_one=False)
+            raw, min_n, max_n_src, max_m_src, _ = shm.load_raw_counts(src)
+            table, _, _, params = shm.smooth_model(raw, min_n, max_n_src, max_m_src, max_n=60, max_m=65)
+            pr = params["AT_0"]
+            arr = raw[("A", 0, "*", "*", 35)]
+            self.assertFalse(shm._is_censored(35, max_m_src, 65, pr, 1.0, arr, None, max_n_src=max_n_src))
+            p35, cnt35 = table[("A", 0, "*", "*", 35)]
+            self.assertGreater(sum(cnt35), 0.0)
+            p0_35 = shm.split_student_t_pmf(35, 66, pr)
+            self.assertNotAlmostEqual(p35[35], p0_35[35], places=4)
+
+    def test_mean_calibration_avoids_double_counted_skew(self):
+        pr = {
+            "sm_slope": 0.86,
+            "sm_int": -2.80,
+            "sp_slope": 1.01,
+            "sp_int": -3.56,
+            "drift_n0": 0.0,
+            "drift_a": 0.0041,
+            "drift_gamma": 1.27,
+        }
+        target_d = shm._predicted_drift(30, pr)
+        pmf = shm.split_student_t_pmf(30, 86, pr)
+        emp_d = 30.0 - sum(m * p for m, p in enumerate(pmf))
+        self.assertAlmostEqual(emp_d, target_d, delta=0.05)
+
+    def test_thresholded_drift_fits_flat_then_linear_curve(self):
+        raw = {}
+        max_m = 60
+        for b in ("A", "C", "G", "T"):
+            for st in (0, 1):
+                for n in range(2, 46):
+                    arr = [0.0] * (max_m + 1)
+                    d = 0.0 if n <= 15 else 0.18 * (n - 15)
+                    c = int(round(n - d))
+                    arr[max(0, c - 1)] += 150.0
+                    arr[max(0, min(max_m, c))] += 500.0
+                    arr[min(max_m, c + 1)] += 150.0
+                    raw[(b, st, "*", "*", n)] = arr
+        params = shm.fit_skew_params(raw, 2, max_m)
+        pr = params["AT_0"]
+        d10 = shm._predicted_drift(10, pr)
+        d40 = shm._predicted_drift(40, pr)
+        self.assertLess(abs(d10), 0.15)
+        self.assertAlmostEqual(d40, 0.18 * (40 - 15), delta=0.6)
+
+
 if __name__ == "__main__":
     unittest.main()
