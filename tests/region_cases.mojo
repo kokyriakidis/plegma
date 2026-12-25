@@ -26,6 +26,7 @@ from sporos.fasta import read_file
 from plegma.consensus import ConsensusOptions, ConsensusScratch
 from plegma.homopolymer import HomopolymerModel
 from plegma.kernel import BOTH, INSIDE, LEFT, RIGHT
+from plegma.parallel import giant_tier_params, length_spread_proxy
 from plegma.region import RegionReads, clustered_region, phased_region
 
 
@@ -43,12 +44,20 @@ struct _CaseSpan(Copyable, Movable):
     var first_line: Int
     var line_count: Int
     var total_bytes: Int
+    var sum_len: Int
+    var min_len: Int
+    var max_len: Int
+    var expect_seq: Bool
 
     def __init__(out self, file_idx: Int, first_line: Int, line_count: Int, total_bytes: Int):
         self.file_idx = file_idx
         self.first_line = first_line
         self.line_count = line_count
         self.total_bytes = total_bytes
+        self.sum_len = 0
+        self.min_len = Int.max
+        self.max_len = 0
+        self.expect_seq = False
 
 
 def _starts_with_ref(bytes: List[UInt8], start: Int, end: Int) -> Bool:
@@ -100,6 +109,7 @@ def _run_case(
     cs: _CaseSpan,
     model: HomopolymerModel,
     consensus: Bool,
+    poa_threads: Int = 1,
 ) raises -> String:
     """One case (its line refs in `bytes`) run and scored, as its result line."""
     var head = _line_str(bytes, all_lines[cs.first_line]).split()
@@ -108,6 +118,7 @@ def _run_case(
         words.append(String(w))
     var options = ConsensusOptions()
     options.poa.seeded = False
+    options.poa.threads = poa_threads
     options.poa.scoring.match_score = Int32(Int(_word(words, "match")))
     options.poa.scoring.mismatch = Int32(Int(_word(words, "mismatch")))
     options.poa.scoring.open1 = Int32(Int(_word(words, "open1")))
@@ -207,8 +218,24 @@ def _index_cases(
                 raise Error(t"{p}: a case starts with >ref")
             all_lines.append(_LineRef(start, i))
             var last = len(cases) - 1
+            var line_len = i - start
             cases[last].line_count += 1
-            cases[last].total_bytes += i - start
+            cases[last].total_bytes += line_len
+            if cases[last].expect_seq:
+                cases[last].sum_len += line_len
+                if line_len < cases[last].min_len:
+                    cases[last].min_len = line_len
+                if line_len > cases[last].max_len:
+                    cases[last].max_len = line_len
+                cases[last].expect_seq = False
+            elif line_len > 0 and buf[start] == UInt8(ord(">")) and not _starts_with_ref(buf, start, i):
+                var is_truth = (
+                    line_len >= 6
+                    and buf[start + 1] == UInt8(ord("t"))
+                    and buf[start + 2] == UInt8(ord("r"))
+                    and buf[start + 3] == UInt8(ord("u"))
+                )
+                cases[last].expect_seq = not is_truth
             start = i + 1
         buffers.append(buf^)
 
@@ -250,17 +277,33 @@ def main() raises:
     var results_p = results.unsafe_ptr()
     var failed_p = failed.unsafe_ptr()
     var order = List[UInt64](capacity=n_cases)
+    var n_giant = 0
     for idx in range(n_cases):
-        order.append((UInt64(cases[idx].total_bytes) << 32) | UInt64(idx))
+        ref cs = cases[idx]
+        var min_l = cs.min_len if cs.min_len < Int.max else 0
+        var proxy = length_spread_proxy(cs.sum_len, min_l, cs.max_len)
+        var hi = UInt64(min(proxy >> 12, 0xFFFFFFFF))
+        if proxy >= 500_000_000:
+            n_giant += 1
+        order.append((hi << 32) | UInt64(idx))
     sort(order)
     order.reverse()
-    var taken = Atomic[Int64](0)
+    var workers = thread_count(threads, n_cases)
+    var giant_cap = min(n_giant, 24) if workers > 2 else 0
+    var giant_slots = max(2, workers // 2) if giant_cap > 0 else 0
+    var giant_taken = Atomic[Int64](0)
+    var active_giants = Atomic[Int64](0)
+    var normal_taken = Atomic[Int64](Int64(giant_cap))
 
     def run(
         slot: Int,
     ) {
-        mut taken,
+        mut giant_taken,
+        mut active_giants,
+        mut normal_taken,
         imm n_cases,
+        imm giant_cap,
+        imm giant_slots,
         imm order,
         imm buffers,
         imm all_lines,
@@ -272,17 +315,46 @@ def main() raises:
     }:
         var scratch = ConsensusScratch()
         while True:
-            var pos = Int(taken.fetch_add(1))
-            if pos >= n_cases:
-                return
+            var pos = -1
+            var is_giant = False
+            if giant_cap > 0 and Int(giant_taken.load()) < giant_cap:
+                if Int(active_giants.fetch_add(1)) < giant_slots:
+                    var g = Int(giant_taken.fetch_add(1))
+                    if g < giant_cap:
+                        pos = g
+                        is_giant = True
+                    else:
+                        _ = active_giants.fetch_sub(1)
+                else:
+                    _ = active_giants.fetch_sub(1)
+            if pos < 0:
+                pos = Int(normal_taken.fetch_add(1))
+                if pos >= n_cases:
+                    if giant_cap > 0 and Int(giant_taken.load()) < giant_cap:
+                        if Int(active_giants.fetch_add(1)) < giant_slots:
+                            var g = Int(giant_taken.fetch_add(1))
+                            if g < giant_cap:
+                                pos = g
+                                is_giant = True
+                            else:
+                                _ = active_giants.fetch_sub(1)
+                                return
+                        else:
+                            _ = active_giants.fetch_sub(1)
+                            return
+                    else:
+                        return
             var idx = Int(order[pos] & 0xFFFFFFFF)
             ref cs = cases[idx]
             try:
-                results_p[unsafe_offset=idx] = _run_case(scratch, buffers[cs.file_idx], all_lines, cs, model, consensus)
+                results_p[unsafe_offset=idx] = _run_case(
+                    scratch, buffers[cs.file_idx], all_lines, cs, model, consensus, 1
+                )
             except e:
                 failed_p[unsafe_offset=idx] = String(e)
+            if is_giant:
+                _ = active_giants.fetch_sub(1)
 
-    var workers = thread_count(threads, n_cases)
     spread(run, workers, workers)
     var bad = 0
     for idx in range(n_cases):

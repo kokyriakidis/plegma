@@ -6,7 +6,8 @@ from std.testing import assert_equal, assert_true, TestSuite
 from plegma.consensus import ConsensusOptions, ConsensusScratch
 from plegma.homopolymer import HomopolymerModel
 from plegma.kernel import BOTH, LEFT, RIGHT
-from karan import Costs, Mode
+from karan import Aligner, Costs, Mode
+from plegma.placement import _affine_crossover, _costs_gap, _distance_bounded, _distance_fast, _max_gap_for_cost
 
 from plegma.region import (
     RegionConsensus,
@@ -236,6 +237,39 @@ def test_pick_consensus_length_order_symmetry() raises:
         c_tie[10] = UInt8(ord("A")) if c_tie[10] != UInt8(ord("A")) else UInt8(ord("C"))
         assert_equal(_pick_consensus(scratch, c_short, c_tie, q_tie, costs, mode, options), -1)
         assert_equal(_pick_consensus(scratch, c_tie, c_short, q_tie, costs, mode, options), -1)
+
+
+def test_affine_crossover_matches_two_piece_karan() raises:
+    var aligner = Aligner(warm=False)
+    var costs = Costs.two_piece(6, 6, 2, 24, 1)
+    var affine, limit = _affine_crossover(costs)
+    assert_true(limit > 0)
+    # Check exact gap and inverse gap consistency across k = 0..60.
+    for k in range(61):
+        var g = _costs_gap(costs, k)
+        var inv = _max_gap_for_cost(costs, g)
+        assert_true(inv >= k)
+        if g > 0:
+            assert_true(_max_gap_for_cost(costs, g - 1) < k)
+    var base = _bases(100, 91)
+    var mut_q = base.copy()
+    mut_q[15] = UInt8(ord("A")) if mut_q[15] != UInt8(ord("A")) else UInt8(ord("G"))
+    # Include a long deletion case that exceeds the crossover limit.
+    var del_q = List[UInt8](Span(base)[0:30])
+    del_q.extend(Span(base)[70:100])
+    for q in [base.copy(), mut_q.copy(), del_q.copy()]:
+        for mode in [Mode.GLOBAL, Mode.PREFIX, Mode.SUFFIX]:
+            var want = aligner.distance(Span(base), Span(q), costs, mode)
+            var got = _distance_fast(aligner, Span(base), Span(q), costs, affine, limit, mode)
+            assert_equal(got, want)
+            for cap in [0, want - 1, want, want + 5, limit - 1, limit + 10]:
+                if cap < 0:
+                    continue
+                var wb = aligner.distance(Span(base), Span(q), costs, mode, max_cost=cap)
+                var gb = _distance_bounded(aligner, Span(base), Span(q), costs, affine, limit, mode, cap)
+                assert_equal(Bool(gb), Bool(wb))
+                if wb:
+                    assert_equal(gb.value(), wb.value())
 
 
 def main() raises:

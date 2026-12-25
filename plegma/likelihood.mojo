@@ -14,7 +14,6 @@ from .alphabet import encode_into
 from .bands import (
     _Bands,
     _LikelyWorker,
-    MAX_PERIOD,
     _Paths,
     PolishScratch,
     REPEAT_DISTANCE,
@@ -266,7 +265,8 @@ def _fill_likely_backward(
         for j in reversed(range(lo, hi + 1)):
             b = leave * bwd_p[unsafe_offset=at + j - lo] + stay * b
             bwd_p[unsafe_offset=at + j - lo] = b
-            most = max(most, b)
+            if b > most:
+                most = b
         if most <= 0:
             most = 1e-300
         var inv_bmost = 1.0 / most
@@ -456,27 +456,63 @@ def _accumulate_likely_block_gains(
             for j in range(lo, wide + 1):
                 copied[j - lo] = slotted[at + j - lo] if j <= hi else 0.0
             scale = forward_scale[c]
+            comptime WL = simd_width_of[DType.float64]()
+            var v_pd = SIMD[DType.float64, WL](pd)
+            var v_kept = SIMD[DType.float64, WL](kept)
+            var v_right = SIMD[DType.float64, WL](right)
+            var v_wrong = SIMD[DType.float64, WL](wrong)
+            var seq_p = seq.unsafe_ptr()
+            var cp = copied.unsafe_ptr()
+            var ap = ahead.unsafe_ptr()
+            var width_n = wide - lo + 1
             for t in range(p):
                 if t > 0:
                     var h = 0.0
-                    for j in range(lo, wide + 1):
-                        h = copied[j - lo] + stay * h
-                        copied[j - lo] = leave * h
+                    for idx in range(width_n):
+                        h = cp[unsafe_offset=idx] + stay * h
+                        cp[unsafe_offset=idx] = leave * h
                 var letter = current[s + c - p + t]
-                var most = 0.0
-                for j in range(lo, wide + 1):
-                    var v = copied[j - lo] * pd
-                    if j > lo:
-                        v += copied[j - 1 - lo] * kept * (right if seq[j - 1] == letter else wrong)
-                    ahead[j - lo] = v
-                    most = max(most, v)
+                var v0 = cp[unsafe_offset=0] * pd
+                ap[unsafe_offset=0] = v0
+                var most = v0 if v0 > 0.0 else 0.0
+                var most_v = SIMD[DType.float64, WL](0.0)
+                var j = lo + 1
+                while j + WL - 1 <= wide:
+                    var off = j - lo
+                    var match_v = seq_p.unsafe_load[width=WL](j - 1).eq(letter).select(v_right, v_wrong)
+                    var v = (
+                        cp.unsafe_load[width=WL](off) * v_pd + (cp.unsafe_load[width=WL](off - 1) * v_kept) * match_v
+                    )
+                    ap.unsafe_store(off, v)
+                    most_v = max(most_v, v)
+                    j += WL
+                while j <= wide:
+                    var off = j - lo
+                    var v = cp[unsafe_offset=off] * pd + cp[unsafe_offset=off - 1] * kept * (
+                        right if seq_p[unsafe_offset=j - 1] == letter else wrong
+                    )
+                    ap[unsafe_offset=off] = v
+                    if v > most:
+                        most = v
+                    j += 1
+                var mv = most_v.reduce_max()
+                if mv > most:
+                    most = mv
                 if most <= 0:
                     most = 1e-300
                 var inv_most = 1.0 / most
-                for j in range(lo, wide + 1):
-                    ahead[j - lo] *= inv_most
+                var v_inv = SIMD[DType.float64, WL](inv_most)
+                var idx = 0
+                while idx + WL <= width_n:
+                    ap.unsafe_store(idx, ap.unsafe_load[width=WL](idx) * v_inv)
+                    idx += WL
+                while idx < width_n:
+                    ap[unsafe_offset=idx] *= inv_most
+                    idx += 1
                 scale += log(most)
                 swap(copied, ahead)
+                cp = copied.unsafe_ptr()
+                ap = ahead.unsafe_ptr()
             for j in range(lo, hi + 1):
                 total += copied[j - lo] * backward[at + j - lo]
             scale += backward_scale[c]

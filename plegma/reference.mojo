@@ -9,6 +9,7 @@ from karan import Aligner, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .cigar import GAP, pairing_from_cigar
+from .dedup import SeqDedup, seq_hash
 from .pins import ReferenceIndex, _concat3, pinned_pairing_with_index
 from .seeds import POSITION_BITS
 from .trace import REFERENCE, Trace
@@ -24,48 +25,14 @@ comptime REPLACEMENT = 50
 finds an alignment that replaced a stretch."""
 
 
-def _seq_hash(seq: List[UInt8]) -> UInt64:
-    var h = UInt64(14695981039346656037)
-    var p = seq.unsafe_ptr()
-    var n = len(seq)
-    for i in range(n):
-        h = (h ^ UInt64(p[unsafe_offset=i])) * UInt64(1099511628211)
-    return h ^ UInt64(n)
-
-
 def _dedup(seqs: List[List[UInt8]]) -> Tuple[List[Int], List[Int]]:
-    """Deduplicates `seqs` in O(N) time with zero String copies: returns `(distinct, index_of)` where `distinct`
-    holds the first index of each unique sequence in order and `index_of[k]` maps sequence `k` to its slot in
-    `distinct`."""
-    var distinct = List[Int]()
+    """Deduplicates `seqs` in O(N) time with zero String copies: returns `(distinct, index_of)`."""
+    var table = SeqDedup()
     var index_of = List[Int](capacity=len(seqs))
-    var first = Dict[UInt64, Int]()
-    var overflow = Dict[UInt64, List[Int]]()
     for k in range(len(seqs)):
-        var h = _seq_hash(seqs[k])
-        var d = first.get(h, -1)
-        if d >= 0 and seqs[distinct[d]] != seqs[k]:
-            var found = -1
-            var maybe = overflow.find(h)
-            if maybe:
-                for cand in maybe.value():
-                    if seqs[distinct[cand]] == seqs[k]:
-                        found = cand
-                        break
-            d = found
-        if d < 0:
-            d = len(distinct)
-            if h not in first:
-                first[h] = d
-            elif h in overflow:
-                try:
-                    overflow[h].append(d)
-                except:
-                    pass
-            else:
-                overflow[h] = [d]
-            distinct.append(k)
-        index_of.append(d)
+        index_of.append(table.get_or_add_slot(seq_hash(Span(seqs[k])), k, seqs))
+    var distinct = List[Int]()
+    swap(distinct, table.rep_id)
     return (distinct^, index_of^)
 
 
@@ -361,18 +328,23 @@ def _collect_slot_jobs(
     partner: List[List[Int]],
     slot: List[List[Int]],
     slot_width: List[Int],
-    start_of: List[Dict[Int, Int]],
+    active_row: List[Int32],
+    starts: List[Int32],
     width: Int,
 ) -> List[_SlotJob]:
     """Collects independent insertion slots where differing runs must be sub-aligned."""
     var jobs = List[_SlotJob]()
+    var n_distinct = len(distinct)
     for place in range(width + 1):
-        if slot_width[place] < 2:
+        var row = Int(active_row[place])
+        if row < 0:
             continue
+        var base = row * n_distinct
         var members = List[Int]()
         var pieces = List[List[UInt8]]()
-        for d in range(len(distinct)):
-            guard case .some(var j) = start_of[d].get(place) else:
+        for d in range(n_distinct):
+            var j = Int(starts[base + d])
+            if j < 0:
                 continue
             var piece = List[UInt8]()
             while j < len(partner[d]) and partner[d][j] < 0 and slot[d][j] + 1 == place:
@@ -406,14 +378,17 @@ def _collect_slot_jobs(
 def _apply_slot_sub(
     job: _SlotJob,
     sub: List[List[UInt8]],
-    start_of: List[Dict[Int, Int]],
+    active_row: List[Int32],
+    starts: List[Int32],
+    n_distinct: Int,
     mut slot_width: List[Int],
     mut place_in: List[List[Int]],
 ) raises:
     slot_width[job.place] = len(sub[0])
+    var base = Int(active_row[job.place]) * n_distinct
     for t in range(len(job.at)):
         var d = job.members[job.at[t]]
-        var j = start_of[d][job.place]
+        var j = Int(starts[base + d])
         for col_i in range(len(sub[t])):
             if sub[t][col_i] != GAP:
                 place_in[d][j] = col_i
@@ -453,15 +428,23 @@ def _on_reference_columns(
                 slot_width[last + 1] = max(slot_width[last + 1], run)
         slot.append(slots^)
         place_in.append(places^)
-    var start_of = List[Dict[Int, Int]](capacity=len(distinct))
-    for d in range(len(distinct)):
-        var starts = Dict[Int, Int]()
-        for j in range(len(partner[d])):
-            if partner[d][j] < 0 and (j == 0 or partner[d][j - 1] >= 0 or slot[d][j - 1] != slot[d][j]):
-                starts[slot[d][j] + 1] = j
-        start_of.append(starts^)
+    var n_distinct = len(distinct)
+    var active_row = List[Int32](length=width + 1, fill=-1)
+    var n_active = 0
+    for place in range(width + 1):
+        if slot_width[place] >= 2:
+            active_row[place] = Int32(n_active)
+            n_active += 1
+    var starts = List[Int32](length=n_active * n_distinct, fill=-1)
+    if n_active > 0:
+        for d in range(n_distinct):
+            for j in range(len(partner[d])):
+                if partner[d][j] < 0 and (j == 0 or partner[d][j - 1] >= 0 or slot[d][j - 1] != slot[d][j]):
+                    var row = Int(active_row[slot[d][j] + 1])
+                    if row >= 0:
+                        starts[row * n_distinct + d] = Int32(j)
 
-    var jobs = _collect_slot_jobs(seqs, distinct, partner, slot, slot_width, start_of, width)
+    var jobs = _collect_slot_jobs(seqs, distinct, partner, slot, slot_width, active_row, starts, width)
     var n_jobs = len(jobs)
     var slot_workers = thread_count(threads, n_jobs)
     if slot_workers > 1 and n_jobs >= 2:
@@ -488,11 +471,11 @@ def _on_reference_columns(
         for idx in range(n_jobs):
             if failed[idx]:
                 subs[idx] = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
-            _apply_slot_sub(jobs[idx], subs[idx], start_of, slot_width, place_in)
+            _apply_slot_sub(jobs[idx], subs[idx], active_row, starts, n_distinct, slot_width, place_in)
     else:
         for idx in range(n_jobs):
             var sub = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
-            _apply_slot_sub(jobs[idx], sub, start_of, slot_width, place_in)
+            _apply_slot_sub(jobs[idx], sub, active_row, starts, n_distinct, slot_width, place_in)
 
     var column_of_letter = List[Int](length=width, fill=0)
     var slot_start = List[Int](length=width + 1, fill=0)

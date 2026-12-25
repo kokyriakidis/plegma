@@ -675,6 +675,7 @@ def phased_consensus(
     options: ConsensusOptions = ConsensusOptions(),
     homopolymers: HomopolymerModel = HomopolymerModel(),
     place_reads: Bool = True,
+    place_unlabelled: Bool = True,
 ) raises -> Clustered:
     """As `phased_consensus`, reusing `scratch` across calls."""
     options.check()
@@ -760,6 +761,10 @@ def phased_consensus(
         threads,
     )
     var outlier = _is_outlier(seqs)
+    if not place_unlabelled:
+        for r in range(len(cluster_of)):
+            if cluster_of[r] < 0:
+                cluster_of[r] = 0
     var result = _placed(
         scratch.aligner,
         scratch.worker_aligners,

@@ -66,6 +66,84 @@ def alignment_costs(scoring: Scoring) raises -> Costs:
     return Costs.affine(mismatch, 2 * Int(scoring.open1), 2 * Int(scoring.extend1) + per_match)
 
 
+def _affine_crossover(costs: Costs) raises -> Tuple[Costs, Int]:
+    """For symmetric two-piece affine costs, returns `(1-piece affine costs, crossover limit)` where any alignment
+    with total cost `< limit` cannot benefit from the second gap piece; else `(costs, 0)`."""
+    if (
+        costs.opening2 >= 0
+        and costs.deletion_opening == costs.opening
+        and costs.deletion_extension == costs.extension
+        and costs.deletion_opening2 == costs.opening2
+        and costs.deletion_extension2 == costs.extension2
+        and costs.extension > costs.extension2
+        and costs.opening2 > costs.opening
+    ):
+        var k_cross = (costs.opening2 - costs.opening) // (costs.extension - costs.extension2) + 1
+        var limit = costs.opening2 + k_cross * costs.extension2
+        return (Costs.affine(costs.mismatch, costs.opening, costs.extension), limit)
+    return (costs, 0)
+
+
+@inline(.always)
+def _costs_gap(costs: Costs, k: Int) -> Int:
+    """Exact cost of a symmetric gap of length `k` under `costs`."""
+    if k <= 0:
+        return 0
+    var g1 = costs.opening + k * costs.extension
+    if costs.opening2 >= 0:
+        var g2 = costs.opening2 + k * costs.extension2
+        return min(g1, g2)
+    return g1
+
+
+@inline(.always)
+def _max_gap_for_cost(costs: Costs, cap: Int) -> Int:
+    """Exact largest single-gap length achievable with cost `<= cap` under symmetric `costs`."""
+    var best = 0
+    if cap >= costs.opening and costs.extension > 0:
+        best = (cap - costs.opening) // costs.extension
+    if costs.opening2 >= 0 and cap >= costs.opening2 and costs.extension2 > 0:
+        var k2 = (cap - costs.opening2) // costs.extension2
+        if k2 > best:
+            best = k2
+    return best
+
+
+@inline(.always)
+def _distance_fast(
+    mut aligner: Aligner,
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    affine: Costs,
+    limit: Int,
+    mode: Mode,
+) raises -> Int:
+    """Exact `aligner.distance`, trying 3-layer 1-piece affine WFA first when below the 2-piece crossover limit."""
+    if limit > 0:
+        guard case .some(d) = aligner.distance(reference, query, affine, mode, max_cost=limit - 1) else:
+            return aligner.distance(reference, query, costs, mode)
+        return d
+    return aligner.distance(reference, query, costs, mode)
+
+
+@inline(.always)
+def _distance_bounded(
+    mut aligner: Aligner,
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    affine: Costs,
+    limit: Int,
+    mode: Mode,
+    max_cost: Int,
+) raises -> Optional[Int]:
+    """Exact bounded `aligner.distance`, using 3-layer 1-piece affine WFA when `max_cost < limit`."""
+    if limit > 0 and max_cost < limit:
+        return aligner.distance(reference, query, affine, mode, max_cost=max_cost)
+    return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
+
+
 def _mode(anchor: Int) -> Mode:
     """How a read anchored so aligns to a consensus: whole (`BOTH`), from its start (`LEFT`, the consensus's end
     free), to its end (`RIGHT`), or anywhere inside it (`INSIDE`)."""
@@ -147,6 +225,8 @@ def _place_one(
     anchor: Int,
     costs: Costs,
     compute_cigars: Bool = True,
+    affine: Costs = Costs.edit(),
+    limit: Int = 0,
 ) raises -> Placement:
     """Places a single read against its assigned cluster or the cheapest cluster, computing its margin."""
     var mode = _mode(anchor)
@@ -154,10 +234,10 @@ def _place_one(
         if given_cluster >= 0:
             return Placement(given_cluster, String(), 0, 0, 0, 0, 0, 0, False)
         var best = 0
-        var best_cost = aligner.distance(Span(made[0]), Span(seq), costs, mode)
+        var best_cost = _distance_fast(aligner, Span(made[0]), Span(seq), costs, affine, limit, mode)
         for k in range(1, len(made)):
-            guard case .some(cost) = aligner.distance(
-                Span(made[k]), Span(seq), costs, mode, max_cost=best_cost - 1
+            guard case .some(cost) = _distance_bounded(
+                aligner, Span(made[k]), Span(seq), costs, affine, limit, mode, best_cost - 1
             ) else:
                 continue
             if cost < best_cost:
@@ -170,10 +250,10 @@ def _place_one(
     if best < 0:
         best = 0
         if len(made) >= 2:
-            var best_cost = aligner.distance(Span(made[0]), Span(seq), costs, mode)
+            var best_cost = _distance_fast(aligner, Span(made[0]), Span(seq), costs, affine, limit, mode)
             var second = -1
             for k in range(1, len(made)):
-                var cost = aligner.distance(Span(made[k]), Span(seq), costs, mode)
+                var cost = _distance_fast(aligner, Span(made[k]), Span(seq), costs, affine, limit, mode)
                 if cost < best_cost:
                     second = best_cost
                     best = k
@@ -244,6 +324,7 @@ def _placed(
                 out.placements.append(Placement(c, String(), 0, 0, 0, 0, 0, 0, False))
             return out^
 
+    var affine, limit = _affine_crossover(costs)
     var workers = thread_count(threads, n)
     if workers > 1 and n >= 2:
         while len(worker_aligners) < workers:
@@ -274,6 +355,8 @@ def _placed(
             imm anchors,
             imm costs,
             imm compute_cigars,
+            imm affine,
+            imm limit,
             imm pool_p,
             imm placements_p,
             imm failed_p,
@@ -286,7 +369,15 @@ def _placed(
                 var r = Int(order[idx] & 0xFFFFFFFF)
                 try:
                     placements_p[unsafe_offset=r] = _place_one(
-                        local_aligner, consensus_list, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars
+                        local_aligner,
+                        consensus_list,
+                        seqs[r],
+                        cluster_of[r],
+                        anchors[r],
+                        costs,
+                        compute_cigars,
+                        affine,
+                        limit,
                     )
                 except:
                     failed_p[unsafe_offset=r] = True
@@ -295,14 +386,16 @@ def _placed(
         for r in range(n):
             if failed[r]:
                 placements[r] = _place_one(
-                    aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars
+                    aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars, affine, limit
                 )
             out.members[placements[r].cluster].append(r)
         out.placements = placements^
         return out^
 
     for r in range(n):
-        var p = _place_one(aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars)
+        var p = _place_one(
+            aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars, affine, limit
+        )
         out.members[p.cluster].append(r)
         out.placements.append(p^)
     return out^

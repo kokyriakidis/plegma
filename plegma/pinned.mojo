@@ -107,7 +107,7 @@ struct WindowScratch(Movable):
         self.cached_index = ReferenceIndex()
         self.workers = List[_PinnedWorker]()
 
-    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 12 * 1024 * 1024):
         """Cheaply releases only oversized worker/window buffers without dropping normal-sized caches."""
         if len(self.precomp_anchors) > 0 and self.precomp_anchors.capacity() * 64 > max_bytes:
             self.clear_precomp()

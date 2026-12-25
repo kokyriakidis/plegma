@@ -2,6 +2,8 @@
 
 from std.math import isfinite
 
+from karan import Aligner
+
 from .graph import Graph
 from .kernel import (
     EXTENSION,
@@ -134,6 +136,7 @@ struct PoaScratch(Movable):
     var topo_full: List[Int]
     var allowed: List[Bool]
     var bfs_work: List[Int]
+    var worker_aligners: List[Aligner]
 
     def __init__(out self):
         self.row_of = List[Int]()
@@ -145,13 +148,15 @@ struct PoaScratch(Movable):
         self.topo_full = List[Int]()
         self.allowed = List[Bool]()
         self.bfs_work = List[Int]()
+        self.worker_aligners = List[Aligner]()
 
     def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
         """Releases oversized POA workspace and worker buffers after outlier loci."""
         self.workspace.trim(max_bytes)
         self.scratch.trim(max_bytes)
+        self.worker_aligners = List[Aligner]()
 
-    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 12 * 1024 * 1024):
         """Cheaply releases only oversized POA workspace and worker buffers."""
         self.workspace.trim(max_bytes)
         self.scratch.trim_buffers(max_bytes)

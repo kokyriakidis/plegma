@@ -500,9 +500,17 @@ def _unpack_one_alignment(
     ss_p[unsafe_offset=k] = i
     se_p[unsafe_offset=k] = found.reference_end
     s_spanned += w * (found.reference_end - found.reference_start)
-    for b in range(i + 1):
-        enter_p[unsafe_offset=base + b] = Int32(j)
-        leave_p[unsafe_offset=base + b] = Int32(j)
+    var j_i32 = Int32(j)
+    var j_v = SIMD[DType.int32, LANES](j_i32)
+    var b = 0
+    while b + LANES <= i + 1:
+        enter_p.unsafe_store(base + b, j_v)
+        leave_p.unsafe_store(base + b, j_v)
+        b += LANES
+    while b <= i:
+        enter_p[unsafe_offset=base + b] = j_i32
+        leave_p[unsafe_offset=base + b] = j_i32
+        b += 1
     var cigar_bytes = found.cigar.as_bytes()
     var run_n = 0
     for ci in range(len(cigar_bytes)):
@@ -532,7 +540,16 @@ def _unpack_one_alignment(
                 enter_p[unsafe_offset=base + i] = Int32(j)
         elif ch == 61 or ch == 77:  # '=' or 'M'
             s_matched += w * n
-            for _ in range(n):
+            var lane_u = iota[DType.int32, LANES]()
+            var rem = n
+            while rem >= LANES:
+                var lv = SIMD[DType.int32, LANES](Int32(j)) + lane_u
+                leave_p.unsafe_store(base + i, lv)
+                enter_p.unsafe_store(base + i + 1, lv + 1)
+                i += LANES
+                j += LANES
+                rem -= LANES
+            for _ in range(rem):
                 leave_p[unsafe_offset=base + i] = Int32(j)
                 j += 1
                 i += 1
@@ -545,12 +562,27 @@ def _unpack_one_alignment(
                 j += 1
                 i += 1
                 enter_p[unsafe_offset=base + i] = Int32(j)
-    leave_p[unsafe_offset=base + i] = Int32(j)
-    for b in range(i + 1, stride):
-        enter_p[unsafe_offset=base + b] = Int32(j)
-        leave_p[unsafe_offset=base + b] = Int32(j)
-    for b in range(found.reference_start, i + 1):
-        wc_p[unsafe_offset=dbase + b] += Int32(w)
+    var je_i32 = Int32(j)
+    var je_v = SIMD[DType.int32, LANES](je_i32)
+    leave_p[unsafe_offset=base + i] = je_i32
+    var sb = i + 1
+    while sb + LANES <= stride:
+        enter_p.unsafe_store(base + sb, je_v)
+        leave_p.unsafe_store(base + sb, je_v)
+        sb += LANES
+    while sb < stride:
+        enter_p[unsafe_offset=base + sb] = je_i32
+        leave_p[unsafe_offset=base + sb] = je_i32
+        sb += 1
+    var w_i32 = Int32(w)
+    var w_v = SIMD[DType.int32, LANES](w_i32)
+    var cb = found.reference_start
+    while cb + LANES <= i + 1:
+        wc_p.unsafe_store(dbase + cb, wc_p.unsafe_load[width=LANES](dbase + cb) + w_v)
+        cb += LANES
+    while cb <= i:
+        wc_p[unsafe_offset=dbase + cb] += w_i32
+        cb += 1
 
 
 struct _SegmentEdits(Copyable, Movable):
@@ -723,7 +755,6 @@ struct PolishScratch(Movable):
     var hl_cnt: List[Int]
     var edit_workers: List[_EditWorker]
     var likely_workers: List[_LikelyWorker]
-    var repeat_mask: RepeatMask
     var rm_keys: List[UInt64]
     var rm_pos: List[Int32]
     var rm_stamp: List[Int32]
@@ -745,43 +776,97 @@ struct PolishScratch(Movable):
         self.hl_cnt = List[Int]()
         self.edit_workers = List[_EditWorker]()
         self.likely_workers = List[_LikelyWorker]()
-        self.repeat_mask = RepeatMask()
         self.rm_keys = List[UInt64]()
         self.rm_pos = List[Int32]()
         self.rm_stamp = List[Int32]()
         self.rm_gen = 0
         self.rm_marked = List[UInt8]()
 
-    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
-        """Cheaply releases only oversized polishing DP and path-cache buffers."""
-        if (self.paths.enter.capacity() + self.paths.leave.capacity()) * 4 > max_bytes:
+    def trim_buffers(mut self, max_bytes: Int = 16 * 1024 * 1024):
+        """Releases oversized polishing DP, repeat-mask, and path-cache buffers when aggregate capacity exceeds
+        `max_bytes`."""
+        var path_bytes = (
+            self.paths.enter.capacity()
+            + self.paths.leave.capacity()
+            + self.paths.discord.capacity()
+            + self.paths.cover.capacity()
+            + self.paths.w_discord.capacity()
+            + self.paths.w_cover.capacity()
+        ) * 4
+        var edit_bytes = 0
+        for i in range(len(self.edit_workers)):
+            edit_bytes += (
+                self.edit_workers[i].forward.capacity()
+                + self.edit_workers[i].backward.capacity()
+                + self.edit_workers[i].copied.capacity()
+                + self.edit_workers[i].ahead.capacity()
+                + self.edit_workers[i].gains.capacity()
+                + self.edit_workers[i].block_gain.capacity()
+            ) * 4
+        var likely_bytes = 0
+        for i in range(len(self.likely_workers)):
+            likely_bytes += (
+                self.likely_workers[i].forward.capacity()
+                + self.likely_workers[i].slotted.capacity()
+                + self.likely_workers[i].backward.capacity()
+                + self.likely_workers[i].copied.capacity()
+                + self.likely_workers[i].ahead.capacity()
+                + self.likely_workers[i].gains.capacity()
+                + self.likely_workers[i].u_gains.capacity()
+            ) * 8
+        var gain_bytes = self.gains.capacity() * 4 + self.likely_gains.capacity() * 8
+        var rm_bytes = (
+            self.rm_keys.capacity() * 8
+            + (self.rm_pos.capacity() + self.rm_stamp.capacity()) * 4
+            + self.rm_marked.capacity()
+        )
+        var total = path_bytes + edit_bytes + likely_bytes + gain_bytes + rm_bytes
+        if total <= max_bytes:
+            return
+        var per_buf = max_bytes // 4
+        if path_bytes > per_buf:
             self.paths.enter = List[Int32]()
             self.paths.leave = List[Int32]()
             self.paths.discord = List[Int32]()
             self.paths.cover = List[Int32]()
+            self.paths.w_discord = List[Int32]()
+            self.paths.w_cover = List[Int32]()
             self.paths.align_results = List[Optional[Alignment]]()
         for i in range(len(self.edit_workers)):
-            if (
-                self.edit_workers[i].forward.capacity() + self.edit_workers[i].backward.capacity()
-            ) * 4 > max_bytes // 2:
+            var wb = (
+                self.edit_workers[i].forward.capacity()
+                + self.edit_workers[i].backward.capacity()
+                + self.edit_workers[i].copied.capacity()
+                + self.edit_workers[i].ahead.capacity()
+                + self.edit_workers[i].gains.capacity()
+                + self.edit_workers[i].block_gain.capacity()
+            ) * 4
+            if wb > per_buf:
                 self.edit_workers[i] = _EditWorker()
         for i in range(len(self.likely_workers)):
-            if (
-                self.likely_workers[i].forward.capacity() + self.likely_workers[i].backward.capacity()
-            ) * 8 > max_bytes // 2:
+            var wb = (
+                self.likely_workers[i].forward.capacity()
+                + self.likely_workers[i].slotted.capacity()
+                + self.likely_workers[i].backward.capacity()
+                + self.likely_workers[i].copied.capacity()
+                + self.likely_workers[i].ahead.capacity()
+                + self.likely_workers[i].gains.capacity()
+                + self.likely_workers[i].u_gains.capacity()
+            ) * 8
+            if wb > per_buf:
                 self.likely_workers[i] = _LikelyWorker()
-        if self.gains.capacity() * 4 > max_bytes // 2:
+        if self.gains.capacity() * 4 > per_buf:
             self.gains = List[Int32]()
-        if self.likely_gains.capacity() * 8 > max_bytes // 2:
+        if self.likely_gains.capacity() * 8 > per_buf:
             self.likely_gains = List[Float64]()
-        if self.rm_keys.capacity() * 8 > max_bytes // 2:
+        if rm_bytes > per_buf:
             self.rm_keys = List[UInt64]()
             self.rm_pos = List[Int32]()
             self.rm_stamp = List[Int32]()
             self.rm_gen = 0
             self.rm_marked = List[UInt8]()
 
-    def trim(mut self, max_bytes: Int = 24 * 1024 * 1024):
+    def trim(mut self, max_bytes: Int = 16 * 1024 * 1024):
         """Releases oversized polishing DP and path-cache buffers after outlier loci."""
         self.trim_buffers(max_bytes)
         self.paths.worker_aligners = List[Aligner]()

@@ -3,6 +3,7 @@ summed edit distance to it, followed by pair-HMM likelihood polishing (`likeliho
 run-length repair (`run_lengths.mojo`)."""
 
 from std.atomic import Atomic
+from std.math import iota
 from std.sys import simd_width_of
 
 from karan import Aligner
@@ -11,14 +12,14 @@ from karan.common import spread, thread_count
 from .alphabet import encode_into
 from .bands import (
     APART,
+    FAR,
+    LANES,
     INF,
     MAX_KEEP_ALL_SPAN,
-    MAX_PERIOD,
     MIN_OUTLIER_SPAN,
     OUTLIER,
     REPEAT_DISTANCE,
     REPEAT_K,
-    SEGMENT,
     SLOTS,
     PolishScratch,
     RepeatMask,
@@ -37,6 +38,7 @@ from .bands import (
     _longest_first_indices,
     _mark_dirty,
     _segments,
+    _up,
     _segment_blocks,
     _use_flat_tasks,
     past_the_end,
@@ -318,36 +320,112 @@ def _accumulate_edit_block_gains(
     block_base: Int,
 ):
     """Accumulates whole-repeat-unit delete and copy edit-distance gains into `block_gain`."""
+    var lane = iota[DType.int32, LANES]()
+    var seq_p = seq.unsafe_ptr()
+    var bwd_p = backward.unsafe_ptr()
+    var fwd_p = forward.unsafe_ptr()
     for b in range(len(block_at)):
         var c = block_at[b] - s
         var p = block_period[b]
         var lo = bands.low[c]
         var hi = bands.high[c]
+        var at = bands.start[c]
         var best = INF
         if not block_copy[b]:
-            for j in range(lo, hi + 1):
-                best = min(best, bands.at(forward, c - p, j) + backward[bands.start[c] + j - lo])
+            var plo = bands.low[c - p]
+            var phi = bands.high[c - p]
+            var pat = bands.start[c - p]
+            var core_lo = max(lo, plo)
+            var core_hi = min(hi, phi)
+            var best_v = SIMD[DType.int32, LANES](INF)
+            var j = lo
+            while j <= hi:
+                if j >= core_lo and j + LANES - 1 <= core_hi:
+                    best_v = min(
+                        best_v,
+                        fwd_p.unsafe_load[width=LANES](pat + j - plo) + bwd_p.unsafe_load[width=LANES](at + j - lo),
+                    )
+                    j += LANES
+                    continue
+                best = min(best, bands.at(forward, c - p, j) + bwd_p[unsafe_offset=at + j - lo])
+                j += 1
+            best = min(best, best_v.reduce_min())
         else:
             var wide = min(last, hi + p)
-            copied.resize(wide - lo + 1, INF)
-            ahead.resize(wide - lo + 1, INF)
-            for j in range(lo, wide + 1):
-                copied[j - lo] = bands.at(forward, c, j)
+            var width_n = wide - lo + 1
+            copied.resize(unsafe_uninit_length=width_n)
+            ahead.resize(unsafe_uninit_length=width_n)
+            var cp = copied.unsafe_ptr()
+            var ap = ahead.unsafe_ptr()
+            var fill_hi = min(hi, wide)
+            var fj = lo
+            while fj + LANES - 1 <= fill_hi:
+                cp.unsafe_store(fj - lo, fwd_p.unsafe_load[width=LANES](at + fj - lo))
+                fj += LANES
+            while fj <= fill_hi:
+                cp[unsafe_offset=fj - lo] = fwd_p[unsafe_offset=at + fj - lo]
+                fj += 1
+            while fj <= wide:
+                cp[unsafe_offset=fj - lo] = INF
+                fj += 1
             for t in range(p):
                 var letter = current[s + c - p + t]
-                for j in range(lo, wide + 1):
-                    var v = copied[j - lo] + 1
-                    if free_start and j == first:
-                        v = 0
-                    elif free_end and j == last:
-                        v = copied[j - lo]
-                    if j > lo:
-                        v = min(v, copied[j - 1 - lo] + Int32(1 if seq[j - 1] != letter else 0))
-                        v = min(v, ahead[j - 1 - lo] + 1)
-                    ahead[j - lo] = v
+                ap[unsafe_offset=0] = cp[unsafe_offset=0] + 1
+                var j = lo + 1
+                while j + LANES - 1 <= wide:
+                    var off = j - lo
+                    var beside = cp.unsafe_load[width=LANES](off) + 1
+                    var diag = (
+                        cp.unsafe_load[width=LANES](off - 1)
+                        + seq_p.unsafe_load[width=LANES](j - 1).ne(letter).cast[DType.int32]()
+                    )
+                    ap.unsafe_store(off, min(beside, diag))
+                    j += LANES
+                while j <= wide:
+                    var off = j - lo
+                    var v = cp[unsafe_offset=off] + 1
+                    v = min(v, cp[unsafe_offset=off - 1] + Int32(1 if seq_p[unsafe_offset=j - 1] != letter else 0))
+                    ap[unsafe_offset=off] = v
+                    j += 1
+                if free_start and first >= lo and first <= wide:
+                    ap[unsafe_offset=first - lo] = 0
+                if free_end and last >= lo and last <= wide and not (free_start and last == first):
+                    var off_last = last - lo
+                    var stay_v = cp[unsafe_offset=off_last]
+                    if last > lo:
+                        var diag_v = cp[unsafe_offset=off_last - 1] + Int32(
+                            1 if seq_p[unsafe_offset=last - 1] != letter else 0
+                        )
+                        stay_v = min(stay_v, diag_v)
+                    ap[unsafe_offset=off_last] = stay_v
+                var above = FAR
+                j = 0
+                while j + LANES <= width_n:
+                    var x = ap.unsafe_load[width=LANES](j)
+                    x = min(x, _up[1](x) + 1)
+                    x = min(x, _up[2](x) + 2)
+                    x = min(x, _up[4](x) + 4)
+                    x = min(x, SIMD[DType.int32, LANES](above) + lane)
+                    ap.unsafe_store(j, x)
+                    above = x[LANES - 1] + 1
+                    j += LANES
+                while j < width_n:
+                    var v = min(ap[unsafe_offset=j], above)
+                    ap[unsafe_offset=j] = v
+                    above = v + 1
+                    j += 1
                 swap(copied, ahead)
-            for j in range(lo, hi + 1):
-                best = min(best, copied[j - lo] + backward[bands.start[c] + j - lo])
+                cp = copied.unsafe_ptr()
+                ap = ahead.unsafe_ptr()
+            var best_v = SIMD[DType.int32, LANES](INF)
+            var j = lo
+            while j + LANES - 1 <= hi:
+                best_v = min(best_v, cp.unsafe_load[width=LANES](j - lo) + bwd_p.unsafe_load[width=LANES](at + j - lo))
+                j += LANES
+            while j <= hi:
+                best = min(best, cp[unsafe_offset=j - lo] + bwd_p[unsafe_offset=at + j - lo])
+                j += 1
+            best = min(best, best_v.reduce_min())
         block_gain[block_base + b] += wk * (base - min(best, base + Int32(p)))
 
 
@@ -1045,7 +1123,45 @@ def polish_with_scratch(
     threads: Int = 1,
 ) raises -> List[UInt8]:
     """As `polish`, reusing `aligner` and `scratch` across calls."""
+    var unused_voters = List[Int]()
+    return _polish_inner(
+        aligner,
+        scratch,
+        consensus,
+        sequences,
+        members,
+        rounds,
+        support,
+        share,
+        likely_rounds,
+        anchors,
+        homopolymers,
+        strands,
+        threads,
+        True,
+        unused_voters,
+    )
+
+
+def _polish_inner(
+    mut aligner: Aligner,
+    mut scratch: PolishScratch,
+    consensus: List[UInt8],
+    sequences: List[List[UInt8]],
+    members: List[Int],
+    rounds: Int,
+    support: Int,
+    share: Float64,
+    likely_rounds: Int,
+    anchors: List[Int],
+    homopolymers: HomopolymerModel,
+    strands: List[Int],
+    threads: Int,
+    run_hp: Bool,
+    mut out_voters: List[Int],
+) raises -> List[UInt8]:
     _check(sequences, members, anchors, strands)
+    out_voters.clear()
     var current = consensus.copy()
     if len(members) == 0 or (rounds == 0 and likely_rounds == 0 and not homopolymers.loaded()):
         return current^
@@ -1092,9 +1208,11 @@ def polish_with_scratch(
         threads=threads,
     )
     trace.line(POLISH, t"likelihood stage: {len(out)} letters")
-    if homopolymers.loaded():
+    if run_hp and homopolymers.loaded():
         out = _runs(
             aligner, out^, sequences, voters, anchors, homopolymers, strands, realigned, scratch, threads=threads
         )
         trace.line(POLISH, t"homopolymer stage: {len(out)} letters")
+    elif not run_hp:
+        out_voters = voters^
     return out^

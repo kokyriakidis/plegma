@@ -121,38 +121,42 @@ def _two_sides(
             var local_aligner = PoaScratch()
             try:
                 if which == 0:
-                    var built = _side_consensus(names, seqs, left, left_options, PREFIX, local_aligner)
-                    sp_p[unsafe_offset=0] = built[0].copy()
-                    sr_p[unsafe_offset=0] = built[1].copy()
+                    var lp, lr = _side_consensus(names, seqs, left, left_options, PREFIX, local_aligner)
+                    sp_p[unsafe_offset=0] = lp^
+                    sr_p[unsafe_offset=0] = lr^
                 else:
-                    var built = _side_consensus(names, seqs, right, right_options, SUFFIX, local_aligner)
-                    sp_p[unsafe_offset=1] = built[0].copy()
-                    sr_p[unsafe_offset=1] = built[1].copy()
+                    var rp, rr = _side_consensus(names, seqs, right, right_options, SUFFIX, local_aligner)
+                    sp_p[unsafe_offset=1] = rp^
+                    sr_p[unsafe_offset=1] = rr^
             except:
                 sf_p[unsafe_offset=which] = True
 
         spread(build_side, 2, 2)
         if side_failed[0]:
-            var built = _side_consensus(names, seqs, left, options, PREFIX, aligner)
-            side_parts[0] = built[0].copy()
-            side_reaches[0] = built[1].copy()
+            var lp, lr = _side_consensus(names, seqs, left, options, PREFIX, aligner)
+            side_parts[0] = lp^
+            side_reaches[0] = lr^
         if side_failed[1]:
-            var built = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
-            side_parts[1] = built[0].copy()
-            side_reaches[1] = built[1].copy()
-        parts.append(side_parts[0].copy())
-        parts.append(side_parts[1].copy())
-        left_reach = side_reaches[0].copy()
-        right_reach = side_reaches[1].copy()
+            var rp, rr = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
+            side_parts[1] = rp^
+            side_reaches[1] = rr^
+        var p0 = List[UInt8]()
+        var p1 = List[UInt8]()
+        swap(p0, side_parts[0])
+        swap(p1, side_parts[1])
+        parts.append(p0^)
+        parts.append(p1^)
+        swap(left_reach, side_reaches[0])
+        swap(right_reach, side_reaches[1])
     else:
         if len(left) > 0:
-            var built = _side_consensus(names, seqs, left, options, PREFIX, aligner)
-            parts.append(built[0].copy())
-            left_reach = built[1].copy()
+            var lp, lr = _side_consensus(names, seqs, left, options, PREFIX, aligner)
+            parts.append(lp^)
+            left_reach = lr^
         if len(right) > 0:
-            var built = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
-            parts.append(built[0].copy())
-            right_reach = built[1].copy()
+            var rp, rr = _side_consensus(names, seqs, right, options, SUFFIX, aligner)
+            parts.append(rp^)
+            right_reach = rr^
 
 
 def _without_spanning(

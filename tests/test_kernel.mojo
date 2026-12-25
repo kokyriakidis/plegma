@@ -342,5 +342,110 @@ def test_traceback_spells_its_score() raises:
                 assert_equal(rescored(graph, query.as_bytes(), found.nodes, s), found.score)
 
 
+def test_checkpointed_traceback_matches_full_trace() raises:
+    """Checkpointed traceback (`trace_limit = 4096`) produces bit-exact score and node path across multi-branch
+    DAGs with long skip edges, convex/affine/linear scorings, all alignment modes, and both 16-bit and 32-bit
+    lanes."""
+    var scorings = [Scoring(), Scoring(2, 4, 4, 2, 0, 0), Scoring(2, 4, 0, 2, 0, 0)]
+    var base = _random(120, 4242)
+    var graph = Graph()
+    _ = graph.add("s0", base.as_bytes())
+    for k in range(1, 5):
+        var alt = _mutated(base, 14, 4300 + k)
+        var topo = Topology(graph)
+        var found = align_to_graph(graph, topo, alt.as_bytes(), Scoring(), GLOBAL, -1)
+        _ = graph.fuse_nodes(String(t"s{k}"), alt.as_bytes(), found.nodes)
+    # Add a long skip edge across the middle of the DAG so traceback jumps over multiple blocks.
+    var bridge = base.as_bytes()[:15]
+    var bridge_nodes = List[Int]()
+    for _ in range(len(bridge)):
+        bridge_nodes.append(-1)
+    bridge_nodes[0] = 0
+    bridge_nodes[len(bridge) - 1] = len(graph) - 1
+    _ = graph.fuse_nodes("skip", bridge, bridge_nodes)
+    var topology = Topology(graph)
+    var row_of = List[Int](length=len(graph), fill=-1)
+    var query = _mutated(base, 10, 4444)
+    for s in scorings:
+        for mode in [GLOBAL, LOCAL, EXTENSION, PREFIX, SUFFIX]:
+            var full_ws = Workspace()
+            var cp_ws = Workspace()
+            var want = full_ws.align(
+                graph,
+                topology,
+                topology.order,
+                SOURCE,
+                SINK,
+                query.as_bytes(),
+                s,
+                row_of,
+                mode,
+                -1,
+                0.01,
+                -1,
+                True,
+                16 * 1024 * 1024,
+            )
+            var got = cp_ws.align(
+                graph,
+                topology,
+                topology.order,
+                SOURCE,
+                SINK,
+                query.as_bytes(),
+                s,
+                row_of,
+                mode,
+                -1,
+                0.01,
+                -1,
+                True,
+                4096,
+            )
+            assert_equal(got.score, want.score)
+            assert_equal(len(got.nodes), len(want.nodes))
+            for i in range(len(want.nodes)):
+                assert_equal(got.nodes[i], want.nodes[i])
+            # Also force 32-bit lanes directly.
+            var full32 = Workspace()
+            var cp32 = Workspace()
+            var want32 = full32._align[DType.int32](
+                graph,
+                topology,
+                topology.order,
+                SOURCE,
+                SINK,
+                query.as_bytes(),
+                s,
+                row_of,
+                mode,
+                -1,
+                0.01,
+                -1,
+                False,
+                16 * 1024 * 1024,
+            )
+            var got32 = cp32._align[DType.int32](
+                graph,
+                topology,
+                topology.order,
+                SOURCE,
+                SINK,
+                query.as_bytes(),
+                s,
+                row_of,
+                mode,
+                -1,
+                0.01,
+                -1,
+                False,
+                4096,
+            )
+            assert_equal(got32.score, want32.score)
+            assert_equal(len(got32.nodes), len(want32.nodes))
+            for i in range(len(want32.nodes)):
+                assert_equal(got32.nodes[i], want32.nodes[i])
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

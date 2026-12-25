@@ -11,8 +11,8 @@ from .anchored import (
     FOREIGN_SPANNING,
     _STRAY,
     as_built,
-    ends_checked,
-    find_foreign,
+    _ends_checked_pooled,
+    _find_foreign_pooled,
     without_reads,
 )
 from .graph import Graph
@@ -22,8 +22,8 @@ from .poa_sides import _without_spanning
 from .poa_types import (
     ANCHOR_SPREAD,
     BAND_MAX,
-    GUIDE_ORDER,
     INPUT_ORDER,
+    GUIDE_ORDER,
     LONGEST_FIRST,
     Poa,
     PoaOptions,
@@ -68,7 +68,9 @@ def _with_spanning(
     var foreign = List[Int]()
     if len(spanning) >= FOREIGN_SPANNING and len(left) + len(right) > 0:
         var core = _letters(graph, graph.heaviest_path_spanning(aligner.order_of(graph), members))
-        foreign = find_foreign(karan_aligner, core, seqs, spanning, left, right, options.threads)
+        foreign = _find_foreign_pooled(
+            karan_aligner, aligner.worker_aligners, core, seqs, spanning, left, right, options.threads
+        )
         if trace.on(POA) and len(foreign) > 0:
             trace.line(POA, t"another copy's (no vote): reads {_listed(foreign)}")
     var kept_left = without_reads(left, foreign)
@@ -170,7 +172,7 @@ def _poa_with_scratch(
         raise Error(t"poa: the starting MSA's {len(start.paths)} rows hold no letter")
     if len(seqs) == 0 and len(start.paths) == 0:
         return Poa(start^, List[Int](), List[Int]())
-    var anchor_of = ends_checked(karan_aligner, seqs, anchors, options.threads)
+    var anchor_of = _ends_checked_pooled(karan_aligner, aligner.worker_aligners, seqs, anchors, options.threads)
     var spanning = List[Int]()
     var left = List[Int]()
     var right = List[Int]()

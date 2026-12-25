@@ -7,12 +7,15 @@ from karan import Aligner, Alignment, Costs, Mode
 from karan.common import spread, thread_count
 
 from .clusters import cluster_graph
-from .consensus import ConsensusOptions, ConsensusScratch, _check, _is_outlier
+from .consensus import ConsensusOptions, ConsensusScratch, _DeferredHp, _check, _consensus_defer_hp, _is_outlier
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
 from .placement import Clustered, _aligned, _consensus_of, _mode, _oriented, _placed, alignment_costs
 from .poa import _poa_with_scratch
+from .bands import _Realigned
+from .polish import _groups
+from .run_lengths import _runs
 from .runs import (
     _align_group_reads,
     _apart_by_runs_alone,
@@ -34,8 +37,9 @@ share of the reads."""
 
 def _one_unit_apart(a: List[UInt8], b: List[UInt8]) -> Bool:
     """Whether `a` and `b` differ only by one unit, 2 to 6 letters not all one, of a tandem repeat."""
-    var longer = a.copy() if len(a) > len(b) else b.copy()
-    var shorter = b.copy() if len(a) > len(b) else a.copy()
+    var a_longer = len(a) > len(b)
+    var longer = Span(a) if a_longer else Span(b)
+    var shorter = Span(b) if a_longer else Span(a)
     var p = len(longer) - len(shorter)
     if p < 2 or p > 6:
         return False
@@ -101,7 +105,9 @@ def _assign_builder_read(
     for k in range(len(against)):
         if k == start:
             continue
-        var cost = aligner.distance(Span(against[k]), Span(seq), moving, mode)
+        guard case .some(cost) = aligner.distance(Span(against[k]), Span(seq), moving, mode, max_cost=best_cost) else:
+            is_telling = True
+            continue
         if cost != best_cost:
             is_telling = True
         elif not is_telling:
@@ -608,7 +614,37 @@ def _initial_groups(
     return groups^
 
 
-def _refine_clusters(
+def _made_deferred(
+    mut scratch: ConsensusScratch,
+    seqs: List[List[UInt8]],
+    groups: List[List[Int]],
+    build_anchor: List[Int],
+    strand_of: List[Int],
+    options: ConsensusOptions,
+    mut joined: List[Bool],
+    mut deferred: List[_DeferredHp],
+) raises -> List[List[UInt8]]:
+    var k_count = len(groups)
+    var out = List[List[UInt8]](length=k_count, fill=List[UInt8]())
+    joined = List[Bool](length=k_count, fill=True)
+    deferred = List[_DeferredHp](length=k_count, fill=_DeferredHp())
+    for k in range(k_count):
+        var mine = List[List[UInt8]](capacity=len(groups[k]))
+        var mine_anchors = List[Int](capacity=len(groups[k]))
+        var mine_strands = List[Int](capacity=len(groups[k]))
+        for r in groups[k]:
+            mine.append(seqs[r].copy())
+            mine_anchors.append(build_anchor[r])
+            mine_strands.append(strand_of[r])
+        var whole = True
+        var def_hp = _DeferredHp()
+        out[k] = _consensus_defer_hp(scratch, mine^, mine_anchors, mine_strands, options, whole, def_hp)
+        joined[k] = whole
+        deferred[k] = def_hp^
+    return out^
+
+
+def _refine_clusters_deferred(
     mut scratch: ConsensusScratch,
     seqs: List[List[UInt8]],
     builders: List[Int],
@@ -623,6 +659,9 @@ def _refine_clusters(
     mut made: List[List[UInt8]],
     mut joined: List[Bool],
     mut telling: List[Bool],
+    defer_hp: Bool,
+    mut deferred: List[_DeferredHp],
+    mut dropped_any: Bool,
 ) raises:
     """Runs up to `MAX_REFINEMENTS` rounds moving builders to their nearest consensus and dropping undersized
     clusters, then places any reads from a dropped cluster."""
@@ -678,12 +717,19 @@ def _refine_clusters(
             for k in range(len(groups)):
                 for r in groups[k]:
                     label[r] = k
-            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
+            dropped_any = True
+            if defer_hp:
+                made = _made_deferred(scratch, seqs, groups, build_anchor, strand_of, options, joined, deferred)
+            else:
+                made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
             continue
         if not moved:
             break
         groups = next^
-        made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
+        if defer_hp:
+            made = _made_deferred(scratch, seqs, groups, build_anchor, strand_of, options, joined, deferred)
+        else:
+            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
     # A read of a cluster dropped in the last round joins the consensus it differs from least.
     if len(groups) >= 2:
         _place_dropped(
@@ -748,21 +794,18 @@ def clustered_consensus(
     var costs = alignment_costs(options.poa.scoring)
     var threads = options.poa.threads
     var joined = List[Bool]()
-    var no_hp = HomopolymerModel()
-    var made = _made(
-        scratch,
-        seqs,
-        groups,
-        build_anchor,
-        strand_of,
-        options,
-        no_hp if (len(groups) >= 2 and homopolymers.loaded()) else homopolymers,
-        joined,
-    )
+    var defer_hp = len(groups) >= 2 and homopolymers.loaded() and options.poa.mode == 0
+    var deferred = List[_DeferredHp]()
+    var made: List[List[UInt8]]
+    if defer_hp:
+        made = _made_deferred(scratch, seqs, groups, build_anchor, strand_of, options, joined, deferred)
+    else:
+        made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
     if len(groups) >= 2:
         var telling = List[Bool](length=n, fill=True)
         var side = _one_side(builders, build_anchor)
-        _refine_clusters(
+        var dropped_any = False
+        _refine_clusters_deferred(
             scratch,
             seqs,
             builders,
@@ -777,9 +820,36 @@ def clustered_consensus(
             made,
             joined,
             telling,
+            defer_hp,
+            deferred,
+            dropped_any,
         )
         if homopolymers.loaded() and len(groups) >= 2:
-            made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
+            if defer_hp and not dropped_any and len(deferred) == len(groups):
+                for k in range(len(groups)):
+                    if joined[k] and deferred[k].ready:
+                        var mine = List[List[UInt8]](capacity=len(groups[k]))
+                        for r in groups[k]:
+                            mine.append(seqs[r].copy())
+                        var unique = List[Int]()
+                        var weight = List[Int]()
+                        var same_as = List[Int]()
+                        _groups(mine, deferred[k].voters, deferred[k].anchors, unique, weight, same_as)
+                        var realigned = _Realigned(same_as^)
+                        made[k] = _runs(
+                            scratch.aligner,
+                            made[k].copy(),
+                            mine,
+                            deferred[k].voters,
+                            deferred[k].anchors,
+                            homopolymers,
+                            deferred[k].strands,
+                            realigned,
+                            scratch.polish,
+                            threads=threads,
+                        )
+            else:
+                made = _made(scratch, seqs, groups, build_anchor, strand_of, options, homopolymers, joined)
         var root = List[Int]()
         for k in range(len(groups)):
             root.append(k)

@@ -5,6 +5,7 @@ between run lengths taken longer (`_lengthen_ties`)."""
 from karan import Aligner
 
 from .bands import PolishScratch, TIE_RUN, _Paths, _Realigned, _code
+from .dedup import SeqDedup, seq_hash
 from .homopolymer import FLANK_UNKNOWN, STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 
 
@@ -25,32 +26,41 @@ def _run_lengths(
     var length = paths.stride - 1
     var need_start = s - 1 if s > 0 else 0
     var need_end = e + 1 if e < length else length
+    var lower_base = UInt8(0x61)
+    if base == 1:
+        lower_base = UInt8(0x63)
+    elif base == 2:
+        lower_base = UInt8(0x67)
+    elif base == 3:
+        lower_base = UInt8(0x74)
     lengths.clear()
     on.clear()
     which.clear()
     for k in range(len(members)):
         if paths.span_start[k] > need_start or paths.span_end[k] < need_end:
             continue
-        ref seq = sequences[members[k]]
+        var seq_p = sequences[members[k]].unsafe_ptr()
         var kb = k * paths.stride
         var a = Int(paths.enter[kb + s])
         var b = Int(paths.leave[kb + e])
-        while a < b and _code(seq[a]) != base:
+        while a < b and (seq_p[unsafe_offset=a] | 0x20) != lower_base:
             a += 1
-        while b > a and _code(seq[b - 1]) != base:
+        while b > a and (seq_p[unsafe_offset=b - 1] | 0x20) != lower_base:
             b -= 1
         var pure = True
         for j in range(a, b):
-            pure = pure and _code(seq[j]) == base
+            if (seq_p[unsafe_offset=j] | 0x20) != lower_base:
+                pure = False
+                break
         if not pure:
             continue
         if s > 0:
             var at = Int(paths.leave[kb + s - 1])
-            if at >= Int(paths.enter[kb + s]) or _code(seq[at]) == base:
+            if at >= Int(paths.enter[kb + s]) or (seq_p[unsafe_offset=at] | 0x20) == lower_base:
                 continue
         if e < length:
             var at = Int(paths.leave[kb + e])
-            if at >= Int(paths.enter[kb + e + 1]) or _code(seq[at]) == base:
+            if at >= Int(paths.enter[kb + e + 1]) or (seq_p[unsafe_offset=at] | 0x20) == lower_base:
                 continue
         lengths.append(b - a)
         which.append(k)
@@ -179,16 +189,6 @@ def _median(values: List[Int]) -> Int:
     return sorted_values[(len(sorted_values) - 1) // 2]
 
 
-def _hash_member_seq(anchor: Int, seq: List[UInt8]) -> UInt64:
-    """FNV-1a 64-bit hash over `(anchor, seq)` for allocation-free deduplication in `_groups`."""
-    var h = UInt64(14695981039346656037) ^ UInt64(anchor)
-    h *= 1099511628211
-    for b in seq:
-        h ^= UInt64(b)
-        h *= 1099511628211
-    return h
-
-
 def _groups(
     sequences: List[List[UInt8]],
     members: List[Int],
@@ -199,31 +199,20 @@ def _groups(
 ) raises:
     """`members` grouped by letters and anchor: the first of each group in `unique` (in the order they come), how
     many it stands for in `weight`, and per sequence the first of its group in `same_as` (itself if not a member)."""
+    var table = SeqDedup()
     unique.clear()
     weight.clear()
-    var buckets = Dict[UInt64, Int]()
-    var next_in_bucket = List[Int]()
-    var unique_anchors = List[Int]()
     same_as = List[Int](capacity=len(sequences))
     for r in range(len(sequences)):
         same_as.append(r)
     for r in members:
         var anchor = anchors[r] if len(anchors) > 0 else 0
-        var h = _hash_member_seq(anchor, sequences[r])
-        var k = buckets.get(h, -1)
-        var found = -1
-        while k >= 0:
-            if unique_anchors[k] == anchor and sequences[unique[k]] == sequences[r]:
-                found = k
-                break
-            k = next_in_bucket[k]
-        if found < 0:
-            var new_idx = len(unique)
-            next_in_bucket.append(buckets.get(h, -1))
-            buckets[h] = new_idx
+        var h = seq_hash(Span(sequences[r]), anchor)
+        var prev_count = len(table.rep_id)
+        var slot = table.get_or_add_slot(h, r, sequences, anchor)
+        if slot == prev_count:
             unique.append(r)
-            unique_anchors.append(anchor)
             weight.append(1)
         else:
-            weight[found] += 1
-            same_as[r] = unique[found]
+            weight[slot] += 1
+            same_as[r] = unique[slot]

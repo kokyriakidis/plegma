@@ -21,7 +21,7 @@ from .consensus import ConsensusOptions, ConsensusScratch
 from .homopolymer import HomopolymerModel
 from .kernel import BOTH, INSIDE, LEFT
 from .phased import phased_consensus
-from .placement import Clustered
+from .placement import Clustered, _affine_crossover, _costs_gap, _distance_bounded, _distance_fast, _max_gap_for_cost
 
 comptime MIN_HAP_READS = 2
 """The reads a haplotype's cluster needs, alone or borne out by reads over an end."""
@@ -215,6 +215,7 @@ def phased_region(
         _with_db(options, PHASED_TWO_LENGTHS_DB),
         homopolymers,
         place_reads=False,
+        place_unlabelled=True,
     )
     out.reads = taken^
     out.labelled = n_labelled
@@ -431,27 +432,33 @@ def _pick_consensus(
     min_ext: Int = 0,
 ) raises -> Int:
     """The consensus a read over one end fits better: `0` if `d0 + AMBIGUITY_MARGIN <= d1`, `1` if `d1 +
-    AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact LCP/LCS prefix/suffix equivalence and overflow pruning to skip
-    redundant `karan` calls."""
-    ref s = options.poa.scoring
+    AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact LCP/LCS prefix/suffix equivalence, gap bounds, and 1-piece affine
+    crossover to skip or simplify `karan` calls."""
     var slen = len(seq)
     var is_prefix = mode == Mode.PREFIX
-    if min_ext > 0 and slen + (AMBIGUITY_MARGIN - 1) // min_ext <= shared and _exact_end_match(c0, seq, is_prefix):
+    if (
+        min_ext > 0
+        and slen + _max_gap_for_cost(costs, AMBIGUITY_MARGIN - 1) <= shared
+        and _exact_end_match(c0, seq, is_prefix)
+    ):
         return -1
+    var affine, limit = _affine_crossover(costs)
     var ov0 = max(0, slen - len(c0))
     var ov1 = max(0, slen - len(c1))
     var swap_order = ov1 < ov0
     var first_idx = 1 if swap_order else 0
     var second_idx = 1 - first_idx
-    var s_first = scratch.aligner.distance(Span(c1) if swap_order else Span(c0), Span(seq), costs, mode)
+    var s_first = _distance_fast(
+        scratch.aligner, Span(c1) if swap_order else Span(c0), Span(seq), costs, affine, limit, mode
+    )
     var cap = s_first + AMBIGUITY_MARGIN - 1
-    if min_ext > 0 and slen + cap // min_ext <= shared:
+    if min_ext > 0 and slen + _max_gap_for_cost(costs, cap) <= shared:
         return -1
     var ov_second = ov0 if swap_order else ov1
-    if ov_second > 0 and Int(s.gap(ov_second)) > cap:
+    if ov_second > 0 and _costs_gap(costs, ov_second) > cap:
         return first_idx
-    guard case .some(s_second) = scratch.aligner.distance(
-        Span(c0) if swap_order else Span(c1), Span(seq), costs, mode, max_cost=cap
+    guard case .some(s_second) = _distance_bounded(
+        scratch.aligner, Span(c0) if swap_order else Span(c1), Span(seq), costs, affine, limit, mode, cap
     ) else:
         return first_idx  # past the cap: the second is clearly worse
     if abs(s_first - s_second) < AMBIGUITY_MARGIN:

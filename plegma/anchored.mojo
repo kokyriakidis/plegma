@@ -33,7 +33,9 @@ def _ends_agree(mut aligner: Aligner, a: List[UInt8], b: List[UInt8], at_start: 
     """Whether `a`'s and `b`'s first (`at_start`) or last `END_LETTERS` letters are within `END_EDITS` edits."""
     var x = Span(a)[0:END_LETTERS] if at_start else Span(a)[len(a) - END_LETTERS :]
     var y = Span(b)[0:END_LETTERS] if at_start else Span(b)[len(b) - END_LETTERS :]
-    return aligner.distance(x, y, Costs.edit(), Mode.GLOBAL) <= END_EDITS
+    guard case .some(_) = aligner.distance(x, y, Costs.edit(), Mode.GLOBAL, max_cost=END_EDITS) else:
+        return False
+    return True
 
 
 def _check_one_spanning(
@@ -83,6 +85,17 @@ def _check_one_spanning(
 def ends_checked(
     mut aligner: Aligner, seqs: List[List[UInt8]], anchors: List[Int], threads: Int = 1
 ) raises -> List[Int]:
+    var pool = List[Aligner]()
+    return _ends_checked_pooled(aligner, pool, seqs, anchors, threads)
+
+
+def _ends_checked_pooled(
+    mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
+    seqs: List[List[UInt8]],
+    anchors: List[Int],
+    threads: Int = 1,
+) raises -> List[Int]:
     """`anchors`, each spanning read's ends checked against the reads anchored at that end."""
     var out = anchors.copy()
     var left = List[Int]()
@@ -105,10 +118,14 @@ def ends_checked(
         var failed_p = failed.unsafe_ptr()
         var taken = Atomic[Int64](0)
 
+        while len(worker_aligners) < workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
         def check_worker(
             slot: Int,
-        ) {mut taken, imm spanning, imm seqs, imm left, imm right, imm results_p, imm failed_p}:
-            var local_aligner = Aligner(warm=False)
+        ) {mut taken, imm spanning, imm seqs, imm left, imm right, imm pool_p, imm results_p, imm failed_p}:
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= len(spanning):
@@ -170,6 +187,20 @@ def find_foreign(
     right: List[Int],
     threads: Int = 1,
 ) raises -> List[Int]:
+    var pool = List[Aligner]()
+    return _find_foreign_pooled(aligner, pool, core, seqs, spanning, left, right, threads)
+
+
+def _find_foreign_pooled(
+    mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
+    core: List[UInt8],
+    seqs: List[List[UInt8]],
+    spanning: List[Int],
+    left: List[Int],
+    right: List[Int],
+    threads: Int = 1,
+) raises -> List[Int]:
     """The reads of `left` and `right` another copy's: further from `core`, the spanning reads' consensus, than
     `FOREIGN_RATIO` times the worst spanning read's rate over the letters each covers, plus `FOREIGN_SLACK`."""
     var worst = 0.0
@@ -182,8 +213,14 @@ def find_foreign(
         var taken = Atomic[Int64](0)
         var denom = Float64(max(1, len(core)))
 
-        def span_worker(slot: Int) {mut taken, imm spanning, imm core, imm seqs, imm denom, imm rates_p, imm failed_p}:
-            var local_aligner = Aligner(warm=False)
+        while len(worker_aligners) < span_workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
+        def span_worker(
+            slot: Int,
+        ) {mut taken, imm spanning, imm core, imm seqs, imm denom, imm pool_p, imm rates_p, imm failed_p}:
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= len(spanning):
@@ -226,6 +263,10 @@ def find_foreign(
         var taken = Atomic[Int64](0)
         var n_left = len(left)
 
+        while len(worker_aligners) < one_workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
         def ones_worker(
             slot: Int,
         ) {
@@ -237,10 +278,11 @@ def find_foreign(
             imm core,
             imm seqs,
             imm worst,
+            imm pool_p,
             imm far_p,
             imm failed_p,
         }:
-            var local_aligner = Aligner(warm=False)
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= total_ones:

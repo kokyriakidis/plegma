@@ -107,7 +107,6 @@ struct Graph(Movable, Sized):
         self.last_in.append(-1)
         self.out_degree.append(0)
         self.in_degree.append(0)
-        self.topology_version += 1
         return node
 
     def edge(self, before: Int, after: Int) -> Int:
@@ -139,28 +138,53 @@ struct Graph(Movable, Sized):
         self.last_in[after] = e
         self.out_degree[before] += 1
         self.in_degree[after] += 1
-        self.topology_version += 1
-        self.weight_version += 1
 
     @inline(.always)
-    def _link(mut self, before: Int, after: Int):
+    def _link(mut self, before: Int, after: Int) -> Bool:
         var e = Int(self.first_out[before])
         while e >= 0:
             if Int(self.edge_to[e]) == after:
                 self.edge_weight[e] += 1
-                self.weight_version += 1
-                return
+                return False
             e = Int(self.next_out[e])
         self._append_edge(before, after)
+        return True
 
-    def _on_path(mut self, mut path: List[Int32], node: Int):
+    def _on_path(mut self, mut path: List[Int32], node: Int, mut new_edge: Bool):
         if len(path) > 0:
-            self._link(Int(path[len(path) - 1]), node)
+            if self._link(Int(path[len(path) - 1]), node):
+                new_edge = True
         path.append(Int32(node))
+
+    def _reserve_nodes(mut self, extra: Int):
+        var target = len(self.bases) + extra
+        self.bases.reserve(target)
+        self.columns.reserve(target)
+        self.column_first.reserve(len(self.column_first) + extra)
+        self.column_next.reserve(target)
+        self.first_out.reserve(target)
+        self.last_out.reserve(target)
+        self.first_in.reserve(target)
+        self.last_in.reserve(target)
+        self.out_degree.reserve(target)
+        self.in_degree.reserve(target)
+
+    def _reserve_edges(mut self, extra: Int):
+        var target = len(self.edge_to) + extra
+        self.edge_from.reserve(target)
+        self.edge_to.reserve(target)
+        self.edge_weight.reserve(target)
+        self.next_out.reserve(target)
+        self.next_in.reserve(target)
 
     def add(mut self, name: String, sequence: Span[UInt8, _]) -> Int:
         """Adds `sequence` as a path of new nodes, each its own column; returns the path's index."""
-        var path = List[Int32](capacity=len(sequence))
+        var n = len(sequence)
+        if n > 0:
+            self._reserve_nodes(n)
+            if n > 1:
+                self._reserve_edges(n - 1)
+        var path = List[Int32](capacity=n)
         var prev = -1
         for c in sequence:
             var node = self._node(c, -1)
@@ -168,6 +192,10 @@ struct Graph(Movable, Sized):
                 self._append_edge(prev, node)
             path.append(Int32(node))
             prev = node
+        if n > 0:
+            self.topology_version += 1
+            if n > 1:
+                self.weight_version += 1
         self.paths.append(path^)
         self.names.append(name)
         return len(self.paths) - 1
@@ -188,10 +216,18 @@ struct Graph(Movable, Sized):
     def fuse_nodes(mut self, name: String, sequence: Span[UInt8, _], aligned: List[Int]) -> Int:
         """Adds `sequence`, its letter `j` aligned to node `aligned[j]` (-1: inserted); returns the new path's
         index."""
+        var before_nodes = len(self.bases)
+        var topo_changed = False
         var path = List[Int32](capacity=len(sequence))
         for j in range(len(sequence)):
             var node = aligned[j]
-            self._on_path(path, self._lands(node, sequence[j]) if node >= 0 else self._node(sequence[j], -1))
+            self._on_path(
+                path, self._lands(node, sequence[j]) if node >= 0 else self._node(sequence[j], -1), topo_changed
+            )
+        if topo_changed or len(self.bases) != before_nodes:
+            self.topology_version += 1
+        if len(sequence) > 1:
+            self.weight_version += 1
         self.paths.append(path^)
         self.names.append(name)
         return len(self.paths) - 1
@@ -199,12 +235,17 @@ struct Graph(Movable, Sized):
     def add_twin_path(mut self, name: String, twin_path: Int) -> Int:
         """Adds a sequence identical to an existing path `twin_path`: increments its edges and appends its node list."""
         var n = len(self.paths[twin_path])
+        var topo_changed = False
         var path = List[Int32](capacity=n)
         for j in range(n):
             var node = Int(self.paths[twin_path][j])
-            if j > 0:
-                self._link(Int(path[j - 1]), node)
+            if j > 0 and self._link(Int(path[j - 1]), node):
+                topo_changed = True
             path.append(Int32(node))
+        if topo_changed:
+            self.topology_version += 1
+        if n > 1:
+            self.weight_version += 1
         self.paths.append(path^)
         self.names.append(name)
         return len(self.paths) - 1
@@ -285,9 +326,14 @@ struct Graph(Movable, Sized):
                 var landed = Int(graph.column_first[c])
                 while landed >= 0 and graph.bases[landed] != bytes[c]:
                     landed = Int(graph.column_next[landed])
-                graph._on_path(path, landed)
+                var dummy = False
+                graph._on_path(path, landed, dummy)
             graph.paths.append(path^)
             graph.names.append(names[r])
+        if len(graph.bases) > 0:
+            graph.topology_version += 1
+        if len(graph.edge_to) > 0:
+            graph.weight_version += 1
         return graph^
 
     def heaviest_path(self, order: List[Int]) -> List[Int]:

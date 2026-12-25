@@ -1,6 +1,8 @@
 """SIMD lane primitives and predecessor/band helpers for `plegma/kernel.mojo`."""
 
+from std.bit import count_leading_zeros, count_trailing_zeros
 from std.math import clamp, iota
+from std.memory import pack_bits
 from std.memory import bitcast
 from std.sys import simd_width_of, size_of
 
@@ -12,7 +14,7 @@ def _neg[dt: DType]() -> Scalar[dt]:
     """The score of a cell nothing reaches: far below every real score, far enough above the type's floor that
     a few gap costs taken from it cannot wrap (the kernel also clamps at it)."""
     comptime if dt == .int16:
-        return Scalar[dt](-16000)
+        return Scalar[dt](-28000)
     else:
         return Scalar[dt](-(1 << 29))
 
@@ -129,10 +131,11 @@ struct _End(ImplicitlyCopyable):
         self.col = 0
 
     @inline(.always)
-    def offer(mut self, score: Int, base: Int, row: Int, col: Int, neg: Int):
+    def offer(mut self, score: Int, base: Int, row: Int, col: Int, neg: Int, floor: Int = 0):
         """The cell (`row`, `col`), storing `score` in a row on `base`, taken if it beats the end held: a reached
-        cell (above half the sentinel, `neg`) beats an unreached one, then the higher absolute score."""
-        var reached = score >= neg // 2
+        cell beats an unreached one, then the higher absolute score."""
+        var limit = floor if floor != 0 else neg // 2
+        var reached = score >= limit
         if reached if reached != self.reached else score + base > self.score:
             self.score = score + base
             self.reached = reached
@@ -148,24 +151,25 @@ def _moved[dt: DType](source: ImmPointer[Scalar[dt], _], into: MutPointer[Scalar
     scores came in far too high."""
     comptime V = simd_width_of[dt]()
     comptime Vec = SIMD[dt, V]
-    if delta < Int(_neg[dt]()) or delta > -Int(_neg[dt]()):
+    if delta < Int(_neg[dt]()) or delta > 0:
         var floor = Int(_neg[dt]())
+        var ceil = 32000 if dt == .int16 else -2 * floor
         for c in range(count):
             var v = source[unsafe_offset=c]
-            into[unsafe_offset=c] = _neg[dt]() if v <= _neg[dt]() else Scalar[dt](
-                clamp(Int(v) + delta, floor, -2 * floor)
-            )
+            into[unsafe_offset=c] = _neg[dt]() if v <= _neg[dt]() else Scalar[dt](clamp(Int(v) + delta, floor, ceil))
         return
     var shift = Scalar[dt](delta)
     var neg = Vec(_neg[dt]())
+    var floor_in = neg - Vec(shift)
+    var floor_in_s = _neg[dt]() - shift
     var i = 0
     while i + V <= count:
         var v = source.unsafe_load[width=V](i)
-        into.unsafe_store(i, v.le(neg).select(neg, _floor(v + Vec(shift))))
+        into.unsafe_store(i, v.le(neg).select(neg, max(v, floor_in) + Vec(shift)))
         i += V
     while i < count:
         var v = source[unsafe_offset=i]
-        into[unsafe_offset=i] = _neg[dt]() if v <= _neg[dt]() else _floor(v + shift)
+        into[unsafe_offset=i] = _neg[dt]() if v <= _neg[dt]() else max(v, floor_in_s) + shift
         i += 1
 
 
@@ -177,14 +181,26 @@ def _rebased[dt: DType](row: MutPointer[Scalar[dt], _], span: Int, shift: Scalar
     comptime Vec = SIMD[dt, V]
     var neg = Vec(_neg[dt]())
     var i = 0
-    while i + V <= span:
-        var v = row.unsafe_load[width=V](i)
-        row.unsafe_store(i, v.le(neg).select(neg, _floor(v - Vec(shift))))
-        i += V
-    while i < span:
-        var v = row[unsafe_offset=i]
-        row[unsafe_offset=i] = _neg[dt]() if v <= _neg[dt]() else _floor(v - shift)
-        i += 1
+    if Int(shift) > 0:
+        var floor_in = neg + Vec(shift)
+        var floor_in_s = _neg[dt]() + shift
+        while i + V <= span:
+            var v = row.unsafe_load[width=V](i)
+            row.unsafe_store(i, v.le(neg).select(neg, max(v, floor_in) - Vec(shift)))
+            i += V
+        while i < span:
+            var v = row[unsafe_offset=i]
+            row[unsafe_offset=i] = _neg[dt]() if v <= _neg[dt]() else max(v, floor_in_s) - shift
+            i += 1
+    else:
+        while i + V <= span:
+            var v = row.unsafe_load[width=V](i)
+            row.unsafe_store(i, v.le(neg).select(neg, _floor(v - Vec(shift))))
+            i += V
+        while i < span:
+            var v = row[unsafe_offset=i]
+            row[unsafe_offset=i] = _neg[dt]() if v <= _neg[dt]() else _floor(v - shift)
+            i += 1
 
 
 @inline(.always)
@@ -221,32 +237,55 @@ def _last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scala
 
 
 @inline(.always)
-def _first_last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Tuple[Int, Int]:
-    """The first and last cells in `0 ..< span` of `h` holding `value` in a single SIMD pass."""
+def _mask_u32[V: Int](hit: SIMD[DType.bool, V]) -> UInt32:
+    comptime if V == 32 or V == 16 or V == 8:
+        return pack_bits(hit).cast[.uint32]()
+    else:
+        var m = UInt32(0)
+        for i in range(V):
+            if hit[i]:
+                m |= UInt32(1) << UInt32(i)
+        return m
+
+
+@inline(.always)
+def _first_last_equal_vec[
+    dt: DType
+](vec: SIMD[dt, simd_width_of[dt]()], span: Int, value: Scalar[dt]) -> Tuple[Int, Int]:
+    """First and last lane `< span` in register `vec` holding `value` via bitmask tzcnt/lzcnt."""
     comptime V = simd_width_of[dt]()
-    var lane = iota[dt, V]()
+    var tail_mask = (UInt32(1) << UInt32(span)) - 1 if span < 32 else UInt32(0xFFFFFFFF)
+    var m = _mask_u32[V](vec.eq(SIMD[dt, V](value))) & tail_mask
+    if m == 0:
+        return (max(span - 1, 0), 0)
+    return (Int(count_trailing_zeros(m)), 31 - Int(count_leading_zeros(m)))
+
+
+@inline(.always)
+def _first_last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Tuple[Int, Int]:
+    """The first and last cells in `0 ..< span` of `h` holding `value` via SIMD bitmask tzcnt/lzcnt."""
+    comptime V = simd_width_of[dt]()
+    var vv = SIMD[dt, V](value)
     var first = span
     var last = -1
-    var vv = SIMD[dt, V](value)
-    var v_hi = SIMD[dt, V](Scalar[dt](V))
-    var v_lo = SIMD[dt, V](Scalar[dt](-1))
     var at = 0
     while at + V <= span:
-        var hit = h.unsafe_load[width=V](at).eq(vv)
-        if hit.reduce_or():
+        var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv))
+        if m != 0:
             if first == span:
-                first = at + Int(hit.select(lane, v_hi).reduce_min())
-            last = at + Int(hit.select(lane, v_lo).reduce_max())
+                first = at + Int(count_trailing_zeros(m))
+            last = at + (31 - Int(count_leading_zeros(m)))
         at += V
-    while at < span:
-        if h[unsafe_offset=at] == value:
+    var rem = span - at
+    if rem > 0:
+        var tail_mask = (UInt32(1) << UInt32(rem)) - 1
+        var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv)) & tail_mask
+        if m != 0:
             if first == span:
-                first = at
-            last = at
-        at += 1
+                first = at + Int(count_trailing_zeros(m))
+            last = at + (31 - Int(count_leading_zeros(m)))
     if first == span:
-        var fallback = max(span - 1, 0)
-        return (fallback, 0)
+        return (max(span - 1, 0), 0)
     return (first, last)
 
 

@@ -340,17 +340,7 @@ comptime _TOO_MANY = 1 << 40
 uninitialised one), refused before anything is allocated for it."""
 
 
-def _reads(
-    count: Int,
-    sequences: Sequences,
-    lengths: Lengths,
-    anchors: Values,
-    strands: Values,
-    mut seqs: List[List[UInt8]],
-    mut anchor_of: List[Int],
-    mut strand_of: List[Int],
-) raises:
-    """The caller's reads, anchors and strands (unset ones at their defaults); `consensus` checks the values."""
+def _load_reads[upper: Bool](count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]]) raises:
     if count < 0 or count >= _TOO_MANY:
         raise Error(t"count {count}: must be 0 or more, and fewer than {_TOO_MANY}")
     if count > 0 and (not sequences or not lengths):
@@ -363,9 +353,29 @@ def _reads(
         if n > 0 and not source:
             raise Error(t"read {r}: no letters for length {n}")
         var seq = List[UInt8](capacity=n)
-        for i in range(n):
-            seq.append(_letter(source.value()[unsafe_offset=i]))
+        if n > 0:
+            var src = source.value()
+            for i in range(n):
+                comptime if upper:
+                    seq.append(_upper_letter(src[unsafe_offset=i]))
+                else:
+                    seq.append(_letter(src[unsafe_offset=i]))
         seqs.append(seq^)
+
+
+def _reads(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    anchors: Values,
+    strands: Values,
+    mut seqs: List[List[UInt8]],
+    mut anchor_of: List[Int],
+    mut strand_of: List[Int],
+) raises:
+    """The caller's reads, anchors and strands (unset ones at their defaults); `consensus` checks the values."""
+    _load_reads[False](count, sequences, lengths, seqs)
+    for r in range(count):
         anchor_of.append(Int(anchors.value()[unsafe_offset=r]) if anchors else BOTH)
         strand_of.append(Int(strands.value()[unsafe_offset=r]) if strands else STRAND_UNKNOWN)
 
@@ -894,21 +904,7 @@ def _upper_letter(c: UInt8) -> UInt8:
 
 
 def _raw_reads(count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]]) raises:
-    if count < 0 or count >= _TOO_MANY:
-        raise Error(t"count {count}: must be 0 or more, and fewer than {_TOO_MANY}")
-    if count > 0 and (not sequences or not lengths):
-        raise Error("sequences and lengths must be given for count > 0")
-    for r in range(count):
-        var n = lengths.value()[unsafe_offset=r]
-        var source = sequences.value()[unsafe_offset=r]
-        if n < 0 or n >= _TOO_MANY:
-            raise Error(t"read {r}: length {n}: must be 0 or more, and fewer than {_TOO_MANY}")
-        if n > 0 and not source:
-            raise Error(t"read {r}: no letters for length {n}")
-        var seq = List[UInt8](capacity=n)
-        for i in range(n):
-            seq.append(_upper_letter(source.value()[unsafe_offset=i]))
-        seqs.append(seq^)
+    _load_reads[True](count, sequences, lengths, seqs)
 
 
 def _flank(ptr: Optional[Pointer[UInt8, MutUntrackedOrigin]], length: Int, side: String) raises -> List[UInt8]:

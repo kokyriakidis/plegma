@@ -18,7 +18,7 @@ from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .kernel import BOTH, GLOBAL, INSIDE, LEFT, RIGHT
 from .poa import Poa, PoaOptions, PoaScratch, _poa_with_scratch
-from .polish import polish_with_scratch
+from .polish import _polish_inner, polish_with_scratch
 
 
 def _check(count: Int, anchors: List[Int], strands: List[Int]) raises:
@@ -82,7 +82,7 @@ struct ConsensusScratch(Movable):
         self.worker_aligners = List[Aligner]()
         self.polish = PolishScratch()
 
-    def trim_buffers(mut self, max_bytes: Int = 24 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 12 * 1024 * 1024):
         """Cheaply releases only oversized POA and polishing buffers (zero cost on normal loci)."""
         self.poa.trim_buffers(max_bytes)
         self.polish.trim_buffers(max_bytes)
@@ -151,12 +151,14 @@ def _consensus_inner(
         var all_spanning = List[Int](length=len(seqs), fill=BOTH)
         return _consensus_inner(scratch, seqs^, all_spanning, strands, options, homopolymers, trim_after)
     if INSIDE in anchors:
-        var kept = List[List[UInt8]]()
-        var kept_anchors = List[Int]()
-        var kept_strands = List[Int]()
+        var kept = List[List[UInt8]](capacity=len(seqs))
+        var kept_anchors = List[Int](capacity=len(anchors))
+        var kept_strands = List[Int](capacity=len(strands))
         for r in range(len(seqs)):
             if anchors[r] != INSIDE:
-                kept.append(seqs[r].copy())
+                var item = List[UInt8]()
+                swap(item, seqs[r])
+                kept.append(item^)
                 kept_anchors.append(anchors[r])
                 if len(strands) > 0:
                     kept_strands.append(strands[r])
@@ -249,6 +251,113 @@ def polished(
         threads=options.poa.threads,
     )
     return [out^]
+
+
+struct _DeferredHp(Copyable, Movable):
+    var voters: List[Int]
+    var anchors: List[Int]
+    var strands: List[Int]
+    var ready: Bool
+
+    def __init__(out self):
+        self.voters = List[Int]()
+        self.anchors = List[Int]()
+        self.strands = List[Int]()
+        self.ready = False
+
+
+def _consensus_defer_hp(
+    mut scratch: ConsensusScratch,
+    var seqs: List[List[UInt8]],
+    anchors: List[Int],
+    strands: List[Int],
+    options: ConsensusOptions,
+    mut joined: Bool,
+    mut deferred: _DeferredHp,
+) raises -> List[UInt8]:
+    """Runs consensus+edit+likelihood without homopolymer `_runs`, capturing exact post-outlier `voters`,
+    `anchors`, and `strands` so callers can apply `_runs` once after clustering converges."""
+    deferred = _DeferredHp()
+    options.check()
+    _check(len(seqs), anchors, strands)
+    if len(seqs) == 0:
+        joined = True
+        return List[UInt8]()
+    var names = List[String]()
+    var made = _poa_with_scratch(names, seqs, anchors, options.poa, Graph(), scratch.poa, scratch.aligner)
+    var strand_of = strands.copy()
+    for r in made.reversed:
+        if r < len(strand_of) and strand_of[r] != STRAND_UNKNOWN:
+            strand_of[r] = 1 - strand_of[r]
+    var polishing = options.poa.mode == GLOBAL
+    if len(made.consensus) > 0:
+        if len(made.consensus) > 1 or not polishing:
+            joined = len(made.consensus) == 1
+            var best = 1 if len(made.consensus) > 1 and len(made.consensus[1]) > len(made.consensus[0]) else 0
+            return made.consensus[best].copy()
+        var members = List[Int]()
+        var f = 0
+        for r in range(len(seqs)):
+            if f < len(made.foreign) and made.foreign[f] == r:
+                f += 1
+                continue
+            members.append(r)
+        var used_anchors = made.anchors.copy() if len(made.anchors) == len(seqs) else anchors.copy()
+        var voters = List[Int]()
+        var out = _polish_inner(
+            scratch.aligner,
+            scratch.polish,
+            made.consensus[0],
+            seqs,
+            members,
+            options.polish_rounds,
+            2,
+            0.5,
+            options.likely_rounds,
+            used_anchors,
+            HomopolymerModel(),
+            strand_of,
+            options.poa.threads,
+            False,
+            voters,
+        )
+        joined = True
+        deferred.voters = voters^
+        deferred.anchors = used_anchors^
+        deferred.strands = strand_of^
+        deferred.ready = len(deferred.voters) > 0
+        return out^
+    var letters = List[UInt8]()
+    for node in made.graph.heaviest_path(scratch.poa.order_of(made.graph), made.shown):
+        letters.append(made.graph.bases[node])
+    joined = True
+    if not polishing:
+        return letters^
+    var members = List[Int](capacity=len(seqs))
+    for r in range(len(seqs)):
+        members.append(r)
+    var voters = List[Int]()
+    var out = _polish_inner(
+        scratch.aligner,
+        scratch.polish,
+        letters,
+        seqs,
+        members,
+        options.polish_rounds,
+        2,
+        0.5,
+        options.likely_rounds,
+        List[Int](),
+        HomopolymerModel(),
+        strand_of,
+        options.poa.threads,
+        False,
+        voters,
+    )
+    deferred.voters = voters^
+    deferred.strands = strand_of^
+    deferred.ready = len(deferred.voters) > 0
+    return out^
 
 
 def _run_locus(

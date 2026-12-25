@@ -5,6 +5,7 @@ from std.atomic import Atomic
 from karan.common import spread, thread_count
 
 from .alphabet import reverse_complement
+from .dedup import SeqDedup, seq_hash
 from .graph import Graph
 from .kernel import GLOBAL, PREFIX, SINK, SOURCE, SUFFIX, GraphAlignment, Topology
 from .pinned import _PinnedWorker, align_pinned_snapshot, prefetch_pin_anchors
@@ -267,52 +268,12 @@ def _maybe_prefetch(
     prev_consensus = aligner.scratch.hp_letters.copy()
 
 
+comptime _ReadSet = SeqDedup
+
+
+@inline(.always)
 def _seq_hash(seq: List[UInt8]) -> UInt64:
-    var h = UInt64(14695981039346656037)
-    var p = seq.unsafe_ptr()
-    var n = len(seq)
-    for i in range(n):
-        h = (h ^ UInt64(p[unsafe_offset=i])) * UInt64(1099511628211)
-    return h ^ UInt64(n)
-
-
-struct _ReadSet(Movable):
-    """Zero-copy exact-sequence deduplication table using 64-bit FNV-1a hash and collision buckets."""
-
-    var first: Dict[UInt64, Int]
-    var overflow: Dict[UInt64, List[Int]]
-
-    def __init__(out self):
-        self.first = Dict[UInt64, Int]()
-        self.overflow = Dict[UInt64, List[Int]]()
-
-    def find(self, h: UInt64, seq: List[UInt8], seqs: List[List[UInt8]]) -> Int:
-        var cand = self.first.get(h, -1)
-        if cand < 0:
-            return -1
-        if seqs[cand] == seq:
-            return cand
-        var maybe = self.overflow.find(h)
-        if maybe:
-            for c in maybe.value():
-                if seqs[c] == seq:
-                    return c
-        return -1
-
-    def add(mut self, h: UInt64, r: Int, seqs: List[List[UInt8]]):
-        var cand = self.first.get(h, -1)
-        if cand < 0:
-            self.first[h] = r
-            return
-        if seqs[cand] == seqs[r]:
-            return
-        if h in self.overflow:
-            try:
-                self.overflow[h].append(r)
-            except:
-                pass
-        else:
-            self.overflow[h] = [r]
+    return seq_hash(Span(seq))
 
 
 def _twin(
@@ -420,7 +381,7 @@ def _add_spanning(
                 _ = _twin(graph, names, seqs, r, seen, path_of)
                 continue
             if out_flipped[u]:
-                seqs[r] = out_seqs[u].copy()
+                swap(seqs[r], out_seqs[u])
                 if len(names) > 0:
                     names[r] += "_reverse_complement"
                 reversed.append(r)

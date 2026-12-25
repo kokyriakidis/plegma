@@ -4,6 +4,7 @@ from std.testing import TestSuite, assert_equal, assert_true
 
 from plegma.bands import REPEAT_DISTANCE, REPEAT_K, RepeatMask, _periods, _segments
 from plegma.clusters import GAP, MISSING, cluster_graph, cluster_rows
+from plegma.dedup import SeqDedup, seq_hash
 from plegma.graph import Graph
 from plegma.kernel import BOTH, LEFT, RIGHT
 from plegma.order import _before, _ranks, guide_order
@@ -175,3 +176,34 @@ def test_cluster_graph_matches_msa_and_cluster_rows() raises:
         assert_equal(len(got), len(want))
         for c in range(len(want)):
             assert_equal(got[c], want[c])
+
+
+def test_seq_dedup_handles_salts_and_collisions() raises:
+    var seqs = List[List[UInt8]]()
+    for i in range(40):
+        seqs.append(_rng_seq(UInt64(1000 + i), 50 + (i % 7)))
+    # Add exact duplicates.
+    for i in range(20):
+        seqs.append(seqs[i].copy())
+    var table = SeqDedup()
+    var slots = List[Int]()
+    for i in range(len(seqs)):
+        var salt = i % 3
+        var h = seq_hash(Span(seqs[i]), salt)
+        slots.append(table.get_or_add_slot(h, i, seqs, salt))
+    # Every sequence with same content and salt shares the same slot.
+    for i in range(20):
+        if (i % 3) == ((i + 40) % 3):
+            assert_equal(slots[i], slots[i + 40])
+    # Force an artificial hash collision across distinct sequences (always hash=7).
+    var ctable = SeqDedup()
+    var s0 = ctable.get_or_add_slot(7, 0, seqs, 0)
+    var s1 = ctable.get_or_add_slot(7, 1, seqs, 0)
+    var s0_dup = ctable.get_or_add_slot(7, 40, seqs, 0)
+    var s1_diff_salt = ctable.get_or_add_slot(7, 1, seqs, 1)
+    assert_equal(s0, 0)
+    assert_equal(s1, 1)
+    assert_equal(s0_dup, 0)
+    assert_true(s1_diff_salt != s1)
+    assert_equal(ctable.find(7, seqs[1], seqs, 0), 1)
+    assert_equal(ctable.find(7, seqs[2], seqs, 0), -1)

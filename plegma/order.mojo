@@ -12,6 +12,8 @@ from sporos.alphabet import CodeBuffer
 from sporos.minimizers import minimizer_positions_from_codes
 from sporos.window import PADDING
 
+from .dedup import SeqDedup, seq_hash
+
 
 def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     """The 2-bit forward k-mers at the sequence's minimizer positions, sorted (a multiset)."""
@@ -20,23 +22,43 @@ def _minimizer_keys(seq: Span[UInt8, _], k: Int, w: Int) raises -> List[UInt64]:
     var keys = List[UInt64]()
     if len(seq) < k + w - 1:  # one full window: w k-mers
         return keys^
+    var sp = seq.unsafe_ptr()
+    var n = len(seq)
+    var has_u = False
+    for i in range(n):
+        if (sp[unsafe_offset=i] | 0x20) == 0x75:
+            has_u = True
+            break
     var codes = CodeBuffer.encode(seq, PADDING)
     var cp = codes.unsafe_ptr()
-    var sp = seq.unsafe_ptr()
-    var positions = minimizer_positions_from_codes(cp, len(seq), k=k, w=w)
+    var positions = minimizer_positions_from_codes(cp, n, k=k, w=w)
     keys.reserve(len(positions))
-    for p in positions:
-        var start = Int(p)
-        var key = UInt64(0)
-        var ok = True
-        for i in range(k):
-            var code = cp[unsafe_offset=start + i]
-            if code > 3 or (code == 3 and (sp[unsafe_offset=start + i] | 0x20) == 0x75):
-                ok = False
-                break
-            key = (key << 2) | UInt64(code)
-        if ok:
-            keys.append(key)
+    if not has_u:
+        for p in positions:
+            var start = Int(p)
+            var key = UInt64(0)
+            var ok = True
+            for i in range(k):
+                var code = cp[unsafe_offset=start + i]
+                if code > 3:
+                    ok = False
+                    break
+                key = (key << 2) | UInt64(code)
+            if ok:
+                keys.append(key)
+    else:
+        for p in positions:
+            var start = Int(p)
+            var key = UInt64(0)
+            var ok = True
+            for i in range(k):
+                var code = cp[unsafe_offset=start + i]
+                if code > 3 or (code == 3 and (sp[unsafe_offset=start + i] | 0x20) == 0x75):
+                    ok = False
+                    break
+                key = (key << 2) | UInt64(code)
+            if ok:
+                keys.append(key)
     sort(keys)
     return keys^
 
@@ -128,62 +150,86 @@ def guide_order_subset(
     if w < 1:
         raise Error(t"guide order: a window of {w} k-mers holds no minimizer")
     var n = len(reads)
-    var order = List[Int]()
     if n <= 2:
+        var out = List[Int](capacity=n)
         for i in range(n):
-            order.append(reads[i])
+            out.append(reads[i])
         if n == 2 and _before(seqs[reads[1]], seqs[reads[0]]):
-            order.reverse()
-        return order^
-    var keys = List[List[UInt64]](length=n, fill=List[UInt64]())
-    var workers = thread_count(threads, n)
-    var extract_workers = workers if workers > 1 and n >= 8 else 1
+            out.reverse()
+        return out^
+    var dedup = SeqDedup()
+    var group_members = List[List[Int]]()
+    for r in reads:
+        var h = seq_hash(Span(seqs[r]))
+        var prev_u = len(dedup.rep_id)
+        var slot = dedup.get_or_add_slot(h, r, seqs)
+        if slot == prev_u:
+            group_members.append([r])
+        else:
+            group_members[slot].append(r)
+    var u = len(dedup.rep_id)
+    if u == 1:
+        return group_members[0].copy()
+    ref uniq_reads = dedup.rep_id
+    var keys = List[List[UInt64]](length=u, fill=List[UInt64]())
+    var workers = thread_count(threads, u)
+    var extract_workers = workers if workers > 1 and u >= 8 else 1
     var keys_p = keys.unsafe_ptr()
-    var failed = List[Bool](length=n, fill=False)
+    var failed = List[Bool](length=u, fill=False)
     var failed_p = failed.unsafe_ptr()
     var taken = Atomic[Int64](0)
 
-    def extract(slot: Int) {mut taken, imm n, imm seqs, imm reads, imm k, imm w, imm keys_p, imm failed_p}:
+    def extract(slot: Int) {mut taken, imm u, imm seqs, imm uniq_reads, imm k, imm w, imm keys_p, imm failed_p}:
         while True:
             var i = Int(taken.fetch_add(1))
-            if i >= n:
+            if i >= u:
                 return
             try:
-                keys_p[unsafe_offset=i] = _minimizer_keys(Span(seqs[reads[i]]), k, w)
+                keys_p[unsafe_offset=i] = _minimizer_keys(Span(seqs[uniq_reads[i]]), k, w)
             except:
                 failed_p[unsafe_offset=i] = True
 
     spread(extract, extract_workers, extract_workers)
-    for i in range(n):
+    for i in range(u):
         if failed[i]:
-            keys[i] = _minimizer_keys(Span(seqs[reads[i]]), k, w)
-    var similar = List[Float64](length=n * n, fill=0.0)
-    var pair_workers = workers if workers > 1 and n >= 16 else 1
+            keys[i] = _minimizer_keys(Span(seqs[uniq_reads[i]]), k, w)
+    var similar = List[Float64](length=u * u, fill=0.0)
+    var pair_workers = workers if workers > 1 and u >= 16 else 1
     var sim_p = similar.unsafe_ptr()
     var pair_taken = Atomic[Int64](0)
 
-    def pairwise(slot: Int) {mut pair_taken, imm n, imm keys, imm sim_p}:
+    def pairwise(slot: Int) {mut pair_taken, imm u, imm keys, imm sim_p}:
         while True:
             var i = Int(pair_taken.fetch_add(1))
-            if i >= n:
+            if i >= u:
                 return
-            for j in range(i + 1, n):
+            for j in range(i + 1, u):
                 var both = _shared(keys[i], keys[j])
                 var either = len(keys[i]) + len(keys[j]) - both
                 var value = Float64(both) / Float64(either) if either > 0 else 0.0
-                sim_p[unsafe_offset=i * n + j] = value
+                sim_p[unsafe_offset=i * u + j] = value
 
     spread(pairwise, pair_workers, pair_workers)
-    for i in range(n):
-        for j in range(i + 1, n):
-            similar[j * n + i] = similar[i * n + j]
-    var ranks = _ranks_subset(seqs, reads)
+    for i in range(u):
+        similar[i * u + i] = 1.0 if len(keys[i]) > 0 else 0.0
+        for j in range(i + 1, u):
+            similar[j * u + i] = similar[i * u + j]
+    var ranks = _ranks_subset(seqs, uniq_reads)
     var best = -1.0
     var first = 0
-    var second = 1
-    for i in range(n):
-        for j in range(i + 1, n):
-            var value = similar[i * n + j]
+    var second = 0 if len(group_members[0]) >= 2 else 1
+    for i in range(u):
+        if len(group_members[i]) >= 2:
+            var self_val = similar[i * u + i]
+            if self_val > best or (
+                self_val == best
+                and (ranks[i] < ranks[first] or (ranks[i] == ranks[first] and ranks[i] < ranks[second]))
+            ):
+                best = self_val
+                first = i
+                second = i
+        for j in range(i + 1, u):
+            var value = similar[i * u + j]
             var a = i if ranks[i] < ranks[j] else j
             var b = j if a == i else i
             if value > best or (
@@ -192,27 +238,25 @@ def guide_order_subset(
                 best = value
                 first = a
                 second = b
-    var placed = List[Bool](length=n, fill=False)
-    var total = List[Float64](length=n, fill=0.0)
+    var out = List[Int](capacity=n)
+    var used = List[Int](length=u, fill=0)
+    var total = List[Float64](length=u, fill=0.0)
     for x in [first, second]:
-        order.append(x)
-        placed[x] = True
-        for i in range(n):
-            total[i] += similar[x * n + i]
-    while len(order) < n:
+        out.append(group_members[x][used[x]])
+        used[x] += 1
+        for i in range(u):
+            total[i] += similar[x * u + i]
+    while len(out) < n:
         var pick = -1
-        for i in range(n):
-            if placed[i]:
+        for i in range(u):
+            if used[i] >= len(group_members[i]):
                 continue
             if pick < 0 or total[i] > total[pick] or (total[i] == total[pick] and ranks[i] < ranks[pick]):
                 pick = i
-        order.append(pick)
-        placed[pick] = True
-        for i in range(n):
-            total[i] += similar[pick * n + i]
-    var out = List[Int](capacity=n)
-    for idx in order:
-        out.append(reads[idx])
+        out.append(group_members[pick][used[pick]])
+        used[pick] += 1
+        for i in range(u):
+            total[i] += similar[pick * u + i]
     return out^
 
 
