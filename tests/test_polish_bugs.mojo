@@ -380,5 +380,28 @@ def test_b12_without_outliers_filters_divergent_reads_on_long_windows() raises:
     assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), true_str)
 
 
+def test_b13_without_outliers_never_collapses_long_window_to_singleton() raises:
+    """B13. On long windows (`> MAX_KEEP_ALL_SPAN`), `_without_outliers` must not drop the spanning majority when
+    fewer than 2 reads agree with the initial POA backbone (`kept_both < 2`); otherwise a single read hijacks
+    polishing (HG002 chr12:111305294-111307161.0: 3-read cluster [19, 3] kept a false 337 bp deletion)."""
+    var unit = String("ACGTACGTAC")  # 10 bp
+    var true_str = String("")
+    for _ in range(30):
+        true_str += unit  # 300 bp
+    var maj_str = String("")
+    for _ in range(16):
+        maj_str += unit  # 160 bp (~47% shorter than 300 bp -> exceeds OUTLIER=0.3)
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    seqs.append(List[UInt8](true_str.as_bytes()))
+    members.append(0)
+    for i in range(2):
+        seqs.append(List[UInt8](maj_str.as_bytes()))
+        members.append(1 + i)
+    var start = List[UInt8](true_str.as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=0)
+    assert_true(len(out) < true_str.byte_length(), String(t"expected majority to pull consensus shorter, got {len(out)}"))
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

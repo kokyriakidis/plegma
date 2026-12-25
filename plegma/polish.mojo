@@ -783,7 +783,11 @@ def _without_outliers(
             both_members += weight[k]
             if not out_k:
                 kept_both += weight[k]
-    var keep_all_both = letters <= MAX_KEEP_ALL_SPAN and both_members == len(members) and kept_both * 2 <= both_members
+    var keep_all_both = (
+        both_members == len(members)
+        and kept_both * 2 <= both_members
+        and (letters <= MAX_KEEP_ALL_SPAN or kept_both < 2)
+    )
     var kept = List[Int]()
     var kept_weight = List[Int]()
     var outlier = List[Bool](length=len(sequences), fill=False)
