@@ -16,7 +16,7 @@ from .kernel import (
     Topology,
     Workspace,
 )
-from .order import _before, guide_order
+from .order import _before, guide_order_subset
 from .pinned import WindowScratch, align_pinned
 
 comptime INPUT_ORDER = 0
@@ -145,6 +145,11 @@ struct PoaScratch(Movable):
         self.topo_full = List[Int]()
         self.allowed = List[Bool]()
         self.bfs_work = List[Int]()
+
+    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
+        """Releases oversized POA workspace and worker buffers after outlier loci."""
+        self.workspace.trim(max_bytes)
+        self.scratch.trim(max_bytes)
 
     def order_of(mut self, graph: Graph) raises -> ref[self.topology.order] List[Int]:
         self.topology.compute_order(graph, self.topo_in, self.topo_ready)
@@ -297,13 +302,7 @@ def _past_anchor(mut found: GraphAlignment, allowed: List[Bool]):
 def _ordered(seqs: List[List[UInt8]], reads: List[Int], order: Int, threads: Int = 1) raises -> List[Int]:
     """`reads` in input order, abPOA's guide order or longest first."""
     if order == GUIDE_ORDER and len(reads) > 1:
-        var subset = List[List[UInt8]]()
-        for r in reads:
-            subset.append(seqs[r].copy())
-        var out = List[Int]()
-        for k in guide_order(subset, threads=threads):
-            out.append(reads[k])
-        return out^
+        return guide_order_subset(seqs, reads, threads=threads)
     if order == LONGEST_FIRST:
         return _longest_first(seqs, reads)
     return reads.copy()

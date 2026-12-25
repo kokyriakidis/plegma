@@ -73,12 +73,29 @@ struct ConsensusScratch(Movable):
 
     var poa: PoaScratch
     var aligner: Aligner
+    var worker_aligners: List[Aligner]
     var polish: PolishScratch
 
     def __init__(out self):
         self.poa = PoaScratch()
         self.aligner = Aligner(warm=False)
+        self.worker_aligners = List[Aligner]()
         self.polish = PolishScratch()
+
+    def trim(mut self, max_bytes: Int = 16 * 1024 * 1024):
+        """Releases oversized buffers after extreme outlier loci so workers do not pin hundreds of MB."""
+        self.poa.trim(max_bytes)
+        self.polish.trim(max_bytes)
+        self.aligner = Aligner(warm=False)
+        self.worker_aligners = List[Aligner]()
+
+
+def _is_outlier(seqs: List[List[UInt8]]) -> Bool:
+    """Whether a locus is an extreme outlier worth trimming scratch buffers afterward."""
+    var total_bases = 0
+    for s in seqs:
+        total_bases += len(s)
+    return total_bases > 600000
 
 
 def consensus(
@@ -124,8 +141,12 @@ def consensus(
     var names = List[String](capacity=len(seqs))
     for k in range(len(seqs)):
         names.append(String(t"r{k}"))
+    var outlier = _is_outlier(seqs)
     var made = poa_with_scratch(names, seqs, anchors, options.poa, Graph(), scratch.poa, scratch.aligner)
-    return polished(scratch, made, seqs, anchors, strands, options, homopolymers)
+    var out = polished(scratch, made, seqs, anchors, strands, options, homopolymers)
+    if outlier:
+        scratch.trim()
+    return out^
 
 
 def polished(

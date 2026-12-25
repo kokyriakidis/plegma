@@ -7,11 +7,11 @@ from karan import Aligner, Alignment, Costs, Mode
 from karan.common import spread, thread_count
 
 from .clusters import GAP, MISSING, cluster_rows
-from .consensus import ConsensusOptions, ConsensusScratch, _check
+from .consensus import ConsensusOptions, ConsensusScratch, _check, _is_outlier
 from .graph import Graph
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
-from .placement import Clustered, _aligned, _consensus_of, _oriented, _placed, alignment_costs
+from .placement import Clustered, _aligned, _consensus_of, _mode, _oriented, _placed, alignment_costs
 from .poa import poa_with_scratch
 from .runs import (
     _align_group_reads,
@@ -111,15 +111,19 @@ def _assign_builder_read(
     """Assigns one builder read to its cheapest cluster in `against`, returning `(best_cluster, is_telling)`."""
     var start = current_label if current_label >= 0 else 0
     var best = start
-    var best_cost = _aligned(aligner, against[best], seq, anchor, moving).cost
+    var mode = _mode(anchor)
+    var best_cost = aligner.distance(Span(against[best]), Span(seq), moving, mode)
     var is_telling = False
     for k in range(len(against)):
         if k == start:
             continue
-        var found = _aligned(aligner, against[k], seq, anchor, moving)
-        var cost = found.cost
-        if cost != best_cost or not _short_of(found, against[k], against[best]):
+        var cost = aligner.distance(Span(against[k]), Span(seq), moving, mode)
+        if cost != best_cost:
             is_telling = True
+        elif not is_telling:
+            var found = _aligned(aligner, against[k], seq, anchor, moving)
+            if not _short_of(found, against[k], against[best]):
+                is_telling = True
         if cost < best_cost:
             best = k
             best_cost = cost
@@ -128,6 +132,7 @@ def _assign_builder_read(
 
 def _assign_builders(
     mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
     against: List[List[UInt8]],
     seqs: List[List[UInt8]],
     builders: List[Int],
@@ -147,6 +152,9 @@ def _assign_builders(
     # Not spread: every read is weighed in the loop below, as one a worker failed on is.
     var failed = List[Bool](length=n_builders, fill=not spread_them)
     if spread_them:
+        while len(worker_aligners) < assign_workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var bests_p = bests.unsafe_ptr()
         var tells_p = tells.unsafe_ptr()
         var failed_p = failed.unsafe_ptr()
@@ -163,11 +171,12 @@ def _assign_builders(
             imm seqs,
             imm build_anchor,
             imm moving,
+            imm pool_p,
             imm bests_p,
             imm tells_p,
             imm failed_p,
         }:
-            var local_aligner = Aligner(warm=False)
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= n_builders:
@@ -199,10 +208,14 @@ def _nearest_cluster_for_read(
     moving: Costs,
 ) raises -> Int:
     """Returns the cluster in `against` that aligns cheapest to `seq`."""
+    var mode = _mode(anchor)
     var best = 0
-    var best_cost = _aligned(aligner, against[0], seq, anchor, moving).cost
+    var best_cost = aligner.distance(Span(against[0]), Span(seq), moving, mode)
     for k in range(1, len(against)):
-        var cost = _aligned(aligner, against[k], seq, anchor, moving).cost
+        guard case .some(cost) = aligner.distance(
+            Span(against[k]), Span(seq), moving, mode, max_cost=best_cost - 1
+        ) else:
+            continue
         if cost < best_cost:
             best = k
             best_cost = cost
@@ -211,6 +224,7 @@ def _nearest_cluster_for_read(
 
 def _place_dropped(
     mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
     made: List[List[UInt8]],
     seqs: List[List[UInt8]],
     builders: List[Int],
@@ -235,6 +249,9 @@ def _place_dropped(
     var against = _cut(aligner, made, side)
     var drop_workers = thread_count(threads, len(unplaced))
     if drop_workers > 1 and len(unplaced) >= 2:
+        while len(worker_aligners) < drop_workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var bests = List[Int](length=len(unplaced), fill=0)
         var failed = List[Bool](length=len(unplaced), fill=False)
         var bests_p = bests.unsafe_ptr()
@@ -252,10 +269,11 @@ def _place_dropped(
             imm seqs,
             imm build_anchor,
             imm moving,
+            imm pool_p,
             imm bests_p,
             imm failed_p,
         }:
-            var local_aligner = Aligner(warm=False)
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= n_unplaced:
@@ -309,8 +327,12 @@ def _reconcile_pair_runs(
     pair_groups.append(groups[a].copy())
     pair_groups.append(groups[b].copy())
     # Align each cluster's reads once against its consensus and reuse across all differing runs.
-    var aligned_a = _align_group_reads(scratch.aligner, pair[0], seqs, pair_groups[0], build_anchor, threads)
-    var aligned_b = _align_group_reads(scratch.aligner, pair[1], seqs, pair_groups[1], build_anchor, threads)
+    var aligned_a = _align_group_reads(
+        scratch.aligner, scratch.worker_aligners, pair[0], seqs, pair_groups[0], build_anchor, threads
+    )
+    var aligned_b = _align_group_reads(
+        scratch.aligner, scratch.worker_aligners, pair[1], seqs, pair_groups[1], build_anchor, threads
+    )
     for k in range(len(runs_a)):
         var len_a = _run_at(cut[0], runs_a[k])
         var len_b = _run_at(cut[1], runs_b[k])
@@ -633,7 +655,18 @@ def _refine_clusters(
         var against = _cut(scratch.aligner, made, side)
         var bests = List[Int](length=len(builders), fill=0)
         var tells = List[Bool](length=len(builders), fill=False)
-        _assign_builders(scratch.aligner, against, seqs, builders, build_anchor, label, threads, bests, tells)
+        _assign_builders(
+            scratch.aligner,
+            scratch.worker_aligners,
+            against,
+            seqs,
+            builders,
+            build_anchor,
+            label,
+            threads,
+            bests,
+            tells,
+        )
         for idx in range(len(builders)):
             var r = builders[idx]
             telling[r] = tells[idx]
@@ -669,7 +702,18 @@ def _refine_clusters(
         made = _made(scratch, seqs, groups, build_anchor, strand_of, options, HomopolymerModel(), joined)
     # A read of a cluster dropped in the last round joins the consensus it differs from least.
     if len(groups) >= 2:
-        _place_dropped(scratch.aligner, made, seqs, builders, build_anchor, side, MOVING_COSTS, threads, groups)
+        _place_dropped(
+            scratch.aligner,
+            scratch.worker_aligners,
+            made,
+            seqs,
+            builders,
+            build_anchor,
+            side,
+            MOVING_COSTS,
+            threads,
+            groups,
+        )
 
 
 def clustered_consensus(
@@ -681,6 +725,7 @@ def clustered_consensus(
     min_freq: Float64 = 0.25,
     options: ConsensusOptions = ConsensusOptions(),
     homopolymers: HomopolymerModel = HomopolymerModel(),
+    place_reads: Bool = True,
 ) raises -> Clustered:
     """As `clustered_consensus`, reusing `scratch` across calls."""
     options.check()
@@ -697,7 +742,7 @@ def clustered_consensus(
         var forward = options.copy()
         forward.poa.strand = False
         var out = clustered_consensus(
-            scratch, seqs^, anchors, given_strands, max_clusters, min_freq, forward, homopolymers
+            scratch, seqs^, anchors, given_strands, max_clusters, min_freq, forward, homopolymers, place_reads
         )
         for r in range(len(turned)):
             out.placements[r].reversed = turned[r]
@@ -782,7 +827,22 @@ def clustered_consensus(
         for k in range(len(made)):
             lengths.write(", " if k > 0 else "", len(made[k]))
         trace.line(CLUSTERED, t"{len(groups)} clusters of {_sizes(groups)} reads, {lengths} letters")
-    return _placed(scratch.aligner, made^, joined^, seqs, cluster_of, anchor_of, costs, threads)
+    var outlier = _is_outlier(seqs)
+    var result = _placed(
+        scratch.aligner,
+        scratch.worker_aligners,
+        made^,
+        joined^,
+        seqs,
+        cluster_of,
+        anchor_of,
+        costs,
+        threads,
+        place_reads,
+    )
+    if outlier:
+        scratch.trim()
+    return result^
 
 
 def _one_side(builders: List[Int], anchor_of: List[Int]) -> Int:

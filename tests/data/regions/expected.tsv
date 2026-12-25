@@ -577,7 +577,7 @@ chr12:42102481-42102605.0	phased	2	0	topup=0
 chr12:42124724-42124759.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
 chr12:42165606-42165849.0	phased	2	0	topup=0
 chr12:42216494-42216597.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
-chr12:42222211-42222282.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
+chr12:42222211-42222282.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr12:42602705-42602802.0	phased	2	1	topup=0
 chr12:42669548-42669673.0	phased	2	1	topup=0
 chr12:42716685-42716706.0	phased	2	0	topup=0
@@ -1091,7 +1091,7 @@ chr12:97347628-97347996.0	clustered	2	4	thin=-2,polish=0,homopolymer=0
 chr12:97351062-97351176.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr12:97611867-97612207.0	phased	2	0	topup=0
 chr12:97945355-97946060.0	phased	2	0	topup=0
-chr12:97961394-97963212.0	clustered	2	130	thin=-2,polish=0,homopolymer=0
+chr12:97961394-97963212.0	clustered	2	134	thin=-2,polish=0,homopolymer=0
 chr12:97966275-97966458.0	phased	2	0	topup=0
 chr12:98209287-98209486.0	phased	2	1	topup=0
 chr12:98465736-98465952.0	phased	2	1	topup=0
@@ -2106,7 +2106,7 @@ chr19:16289674-16289714.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
 chr19:16318064-16318227.0	phased	2	0	topup=0
 chr19:16347560-16347595.0	phased	2	0	topup=1
 chr19:16348099-16348150.0	clustered	2	1	thin=-2,polish=0,homopolymer=1
-chr19:16349187-16349323.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
+chr19:16349187-16349323.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
 chr19:16356148-16356309.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr19:1636055-1636109.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
 chr19:16364308-16364328.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
@@ -2135,7 +2135,7 @@ chr19:17230807-17230871.0	phased	2	0	topup=0
 chr19:17282534-17282586.0	phased	2	1	topup=0
 chr19:1740049-1740643.0	phased	2	0	topup=0
 chr19:17585441-17585640.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
-chr19:17587846-17587931.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
+chr19:17587846-17587931.0	clustered	2	2	thin=-2,polish=0,homopolymer=0
 chr19:17600421-17600562.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr19:1761450-1762012.0	phased	2	0	topup=0
 chr19:17636894-17637070.0	phased	2	1	topup=0
@@ -2192,7 +2192,7 @@ chr19:20482156-20482191.0	clustered	2	0	thin=-2,polish=0,homopolymer=1
 chr19:20534684-20534843.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr19:20599493-20599562.0	phased	2	0	topup=0
 chr19:20806699-20806996.0	phased	2	1	topup=0
-chr19:20815762-20816066.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
+chr19:20815762-20816066.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr19:20834924-20835135.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr19:20881318-20881501.0	phased	2	1	topup=0
 chr19:20945373-20945409.0	phased	2	0	topup=0
@@ -3071,7 +3071,7 @@ chr19:716688-716742.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
 chr19:7175368-7175501.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr19:7229977-7230060.0	phased	2	0	topup=0
 chr19:725399-725449.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
-chr19:7287796-7287871.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
+chr19:7287796-7287871.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
 chr19:7320424-7320460.0	phased	2	0	topup=0
 chr19:7339863-7339932.0	phased	2	1	topup=0
 chr19:7354393-7354676.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
@@ -3448,7 +3448,7 @@ chr20:3633841-3633894.0	phased	2	0	topup=0
 chr20:36363617-36363691.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr20:36365690-36365913.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr20:36368315-36368364.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
-chr20:36373729-36373897.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
+chr20:36373729-36373897.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
 chr20:36531749-36531960.0	phased	2	2	topup=0
 chr20:36614175-36614222.0	clustered	1	1	thin=-2,polish=0,homopolymer=1
 chr20:3661789-3661904.0	phased	2	0	topup=0
@@ -3642,7 +3642,7 @@ chr20:45866813-45867003.0	clustered	2	2	thin=-2,polish=0,homopolymer=0
 chr20:45868535-45869802.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr20:45883696-45883776.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr20:45886143-45886185.0	phased	2	0	topup=0
-chr20:46102784-46102940.0	phased	2	1	topup=0
+chr20:46102784-46102940.0	phased	2	0	topup=0
 chr20:46122353-46122526.0	phased	2	1	topup=0
 chr20:4613488-4613525.0	phased	2	0	topup=0
 chr20:46139610-46140993.0	phased	2	0	topup=0
@@ -4205,7 +4205,7 @@ chr21:23853951-23853985.0	clustered	2	0	thin=-2,polish=0,homopolymer=1
 chr21:23872347-23872417.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr21:23893069-23893108.0	phased	2	0	topup=0
 chr21:24013007-24013044.0	phased	2	0	topup=0
-chr21:24018285-24018358.0	clustered	2	1	thin=-2,polish=0,homopolymer=0
+chr21:24018285-24018358.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr21:24045771-24045860.0	clustered	1	0	thin=-2,polish=0,homopolymer=0
 chr21:24055438-24055534.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr21:24079496-24079532.0	phased	2	0	topup=0
@@ -4817,7 +4817,7 @@ chr6:123741704-123741819.0	phased	2	0	topup=0
 chr6:123815359-123815402.0	phased	2	0	topup=0
 chr6:124036831-124037296.0	phased	2	129	topup=0
 chr6:124093997-124094244.0	phased	2	1	topup=0
-chr6:124687387-124687604.0	phased	2	1	topup=0
+chr6:124687387-124687604.0	phased	2	2	topup=0
 chr6:124738854-124739160.0	phased	2	2	topup=0
 chr6:124772736-124772930.0	phased	2	0	topup=0
 chr6:124936178-124936262.0	phased	2	0	topup=0
@@ -5559,7 +5559,7 @@ chr6:56988824-56988852.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
 chr6:57002341-57002530.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
 chr6:5704768-5705750.0	phased	2	0	topup=0
 chr6:57209722-57209762.0	clustered	1	0	thin=-2,polish=0,homopolymer=1
-chr6:57213302-57213360.0	phased	2	1	topup=0
+chr6:57213302-57213360.0	phased	2	0	topup=0
 chr6:57311544-57311594.0	clustered	2	1	thin=-2,polish=0,homopolymer=1
 chr6:57313326-57313376.0	clustered	2	1	thin=-2,polish=0,homopolymer=1
 chr6:57378782-57378851.0	clustered	2	0	thin=-2,polish=0,homopolymer=0
@@ -5830,7 +5830,7 @@ chr6:93380460-93380504.0	clustered	2	1	thin=-2,polish=0,homopolymer=1
 chr6:93417890-93418125.0	phased	2	1	topup=0
 chr6:93531270-93531445.0	phased	2	2	topup=0
 chr6:93542506-93542614.0	phased	2	0	topup=0
-chr6:93892058-93892305.0	phased	2	1	topup=0
+chr6:93892058-93892305.0	phased	2	2	topup=0
 chr6:93908467-93908696.0	phased	2	0	topup=0
 chr6:94077120-94081950.0	phased	2	0	topup=0
 chr6:9437542-9438140.0	clustered	1	0	thin=-2,polish=0,homopolymer=0

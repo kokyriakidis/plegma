@@ -199,7 +199,14 @@ def phased_region(
             haps.append(-1)
             taken.append(i)
     out.clustered = phased_consensus(
-        scratch, seqs^, haps, anchors, strands, _with_db(options, PHASED_TWO_LENGTHS_DB), homopolymers
+        scratch,
+        seqs^,
+        haps,
+        anchors,
+        strands,
+        _with_db(options, PHASED_TWO_LENGTHS_DB),
+        homopolymers,
+        place_reads=False,
     )
     out.reads = taken^
     out.labelled = n_labelled
@@ -253,7 +260,9 @@ def clustered_region(
         seqs.copy() if max_clusters > 1
         and Float64(MIN_HAP_READS) / Float64(len(seqs)) > min_freq else List[List[UInt8]]()
     )
-    var got = clustered_consensus(scratch, seqs^, anchors, strands, max_clusters, min_freq, with_db, homopolymers)
+    var got = clustered_consensus(
+        scratch, seqs^, anchors, strands, max_clusters, min_freq, with_db, homopolymers, place_reads=False
+    )
     var n_cons = len(got.consensus)  # the thin rules below are two clusters' (max_clusters 3 keeps a third)
     var members = _members(got, taken)
     var cached_pick = List[Int]()
@@ -264,7 +273,9 @@ def clustered_region(
         if out.thin.thin >= 0:
             cached_pick.clear()
             var floor = Float64(MIN_HAP_READS) / Float64(len(again))
-            got = clustered_consensus(scratch, again^, anchors, strands, max_clusters, floor, with_db, homopolymers)
+            got = clustered_consensus(
+                scratch, again^, anchors, strands, max_clusters, floor, with_db, homopolymers, place_reads=False
+            )
             n_cons = len(got.consensus)
             members = _members(got, taken)
     out.reads = taken^
@@ -308,6 +319,11 @@ def _polish_thin(
     var costs = _pick_costs(options)
     var c0 = _codes(out.clustered.consensus[0])
     var c1 = _codes(out.clustered.consensus[1])
+    if c0 == c1:
+        return
+    var lcp = _lcp(c0, c1)
+    var lcs = _lcs(c0, c1)
+    var min_ext = _min_extend(options)
     var has_cache = len(cached_pick) == len(reads)
     var added = 0
     var to_second = 0
@@ -321,7 +337,8 @@ def _polish_thin(
             ci = cached_pick[i]
         else:
             var mode = Mode.PREFIX if anchor == LEFT else Mode.SUFFIX
-            ci = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options)
+            var shared = lcp if anchor == LEFT else lcs
+            ci = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options, shared, min_ext)
         if ci < 0:
             continue
         seqs.append(reads.seqs[i].copy())
@@ -335,7 +352,14 @@ def _polish_thin(
     if to_second == 0 or to_second == added or longest >= MAX_READ_SEGMENT:
         return
     var made = phased_consensus(
-        scratch, seqs^, haps, anchors, strands, _with_db(options, CLUSTERED_TWO_LENGTHS_DB), homopolymers
+        scratch,
+        seqs^,
+        haps,
+        anchors,
+        strands,
+        _with_db(options, CLUSTERED_TWO_LENGTHS_DB),
+        homopolymers,
+        place_reads=False,
     )
     if len(made.consensus) != 2 or len(made.members[0]) == 0 or len(made.members[1]) == 0:
         return
@@ -351,6 +375,40 @@ def _pick_costs(options: ConsensusOptions) raises -> Costs:
     return Costs.affine(Int(s.mismatch), Int(s.open1), Int(s.extend1))  # open2 0: affine; open1 0 too: linear
 
 
+def _lcp(a: List[UInt8], b: List[UInt8]) -> Int:
+    var n = min(len(a), len(b))
+    var i = 0
+    while i < n and a[i] == b[i]:
+        i += 1
+    return i
+
+
+def _lcs(a: List[UInt8], b: List[UInt8]) -> Int:
+    var na = len(a)
+    var nb = len(b)
+    var n = min(na, nb)
+    var i = 0
+    while i < n and a[na - 1 - i] == b[nb - 1 - i]:
+        i += 1
+    return i
+
+
+def _min_extend(options: ConsensusOptions) -> Int:
+    ref s = options.poa.scoring
+    return min(Int(s.extend1), Int(s.extend2)) if s.convex() else Int(s.extend1)
+
+
+def _exact_end_match(cons: List[UInt8], seq: List[UInt8], is_prefix: Bool) -> Bool:
+    var slen = len(seq)
+    if slen > len(cons):
+        return False
+    var off = 0 if is_prefix else len(cons) - slen
+    for i in range(slen):
+        if cons[off + i] != seq[i]:
+            return False
+    return True
+
+
 def _pick_consensus(
     mut scratch: ConsensusScratch,
     c0: List[UInt8],
@@ -359,12 +417,17 @@ def _pick_consensus(
     costs: Costs,
     mode: Mode,
     options: ConsensusOptions,
+    shared: Int,
+    min_ext: Int,
 ) raises -> Int:
     """The consensus a read over one end fits better: `0` if `d0 + AMBIGUITY_MARGIN <= d1`, `1` if `d1 +
-    AMBIGUITY_MARGIN <= d0`, else `-1`. The consensus the read overflows less is aligned first; the second is pruned
-    when its forced overflow gap alone passes `s_first + AMBIGUITY_MARGIN - 1`, else its distance capped there."""
+    AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact LCP/LCS prefix/suffix equivalence and overflow pruning to skip
+    redundant `karan` calls."""
     ref s = options.poa.scoring
     var slen = len(seq)
+    var is_prefix = mode == Mode.PREFIX
+    if min_ext > 0 and slen + (AMBIGUITY_MARGIN - 1) // min_ext <= shared and _exact_end_match(c0, seq, is_prefix):
+        return -1
     var ov0 = max(0, slen - len(c0))
     var ov1 = max(0, slen - len(c1))
     var swap_order = ov1 < ov0
@@ -372,6 +435,8 @@ def _pick_consensus(
     var second_idx = 1 - first_idx
     var s_first = scratch.aligner.distance(Span(c1) if swap_order else Span(c0), Span(seq), costs, mode)
     var cap = s_first + AMBIGUITY_MARGIN - 1
+    if min_ext > 0 and slen + cap // min_ext <= shared:
+        return -1
     var ov_second = ov0 if swap_order else ov1
     if ov_second > 0 and Int(s.gap(ov_second)) > cap:
         return first_idx
@@ -434,6 +499,10 @@ def _thin_unheld(
     var costs = _pick_costs(options)
     var c0 = _codes(got.consensus[0])
     var c1 = _codes(got.consensus[1])
+    var same_cons = c0 == c1
+    var lcp = 0 if same_cons else _lcp(c0, c1)
+    var lcs = 0 if same_cons else _lcs(c0, c1)
+    var min_ext = _min_extend(options)
     # The labelled votes (the phasing's haplotype), by phase set: cluster, haplotype, phase set.
     var lab_cluster = List[Int]()
     var lab_hap = List[Int]()
@@ -449,8 +518,12 @@ def _thin_unheld(
             or not reads.mapped[i]
         ):
             continue
+        if same_cons:
+            cached_pick[i] = -1
+            continue
         var mode = Mode.PREFIX if anchor == LEFT else Mode.SUFFIX
-        var c = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options)
+        var shared = lcp if anchor == LEFT else lcs
+        var c = _pick_consensus(scratch, c0, c1, _codes(reads.seqs[i]), costs, mode, options, shared, min_ext)
         cached_pick[i] = c
         if c < 0:
             continue

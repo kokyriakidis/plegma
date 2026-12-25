@@ -10,7 +10,7 @@ from karan.common import spread, thread_count
 
 from .alphabet import encode_base
 from .cigar import ALIGN_MATCH, INSERTION, MATCH, haplotype_at, query_at
-from .consensus import ConsensusOptions, ConsensusScratch, _check
+from .consensus import ConsensusOptions, ConsensusScratch, _check, _is_outlier
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE
 from .placement import Clustered, _consensus_of, _oriented, _placed, alignment_costs
@@ -152,6 +152,7 @@ def _spell_one_builder(
 
 def _spell_all_builders(
     mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
     made: List[List[UInt8]],
     seqs: List[List[UInt8]],
     builders: List[Int],
@@ -167,6 +168,9 @@ def _spell_all_builders(
     var spelt = List[List[Int]](length=n_builders, fill=List[Int]())
     var workers = thread_count(threads, n_builders)
     if workers > 1 and n_builders >= 2:
+        while len(worker_aligners) < workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var order = List[UInt64](capacity=n_builders)
         for b in range(n_builders):
             order.append((UInt64(len(seqs[builders[b]])) << 32) | UInt64(b))
@@ -190,10 +194,11 @@ def _spell_all_builders(
             imm short_index,
             imm sites,
             imm costs,
+            imm pool_p,
             imm spelt_p,
             imm failed_p,
         }:
-            var local_aligner = Aligner(warm=False)
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= len(order):
@@ -284,6 +289,21 @@ def _sides(
     labels: List[Int] = List[Int](),
     threads: Int = 1,
 ) raises -> List[Int]:
+    var pool = List[Aligner]()
+    return _sides(aligner, pool, made, seqs, builders, reads, costs, labels, threads)
+
+
+def _sides(
+    mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
+    made: List[List[UInt8]],
+    seqs: List[List[UInt8]],
+    builders: List[Int],
+    reads: List[Int],
+    costs: Costs,
+    labels: List[Int] = List[Int](),
+    threads: Int = 1,
+) raises -> List[Int]:
     """For each of `reads`, the haplotype of `made` whose letters it carries where the two differ."""
     var long_index = (
         0 if len(made[0]) > len(made[1]) or (len(made[0]) == len(made[1]) and _first(made[0], made[1])) else 1
@@ -294,7 +314,7 @@ def _sides(
     if len(sites) == 0:
         return List[Int](length=len(reads), fill=TO_BOTH)
     var spelt = _spell_all_builders(
-        aligner, made, seqs, builders, long_index, short_index, sites, costs, labels, threads
+        aligner, worker_aligners, made, seqs, builders, long_index, short_index, sites, costs, labels, threads
     )
     var row_of = List[Int](length=len(seqs), fill=-1)
     for b in range(len(builders)):
@@ -506,6 +526,7 @@ def _decide_phased_run(
 
 def _reconcile_phased_runs(
     mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
     mut made: List[List[UInt8]],
     seqs: List[List[UInt8]],
     groups: List[List[Int]],
@@ -523,8 +544,8 @@ def _reconcile_phased_runs(
     _ = _run_pairs(aligner, made[0], made[1], max(options.noise_run, 2), runs0, runs1)
     if len(runs0) == 0:
         return
-    var aligned0 = _align_group_reads(aligner, made[0], seqs, groups[0], anchor_of, threads)
-    var aligned1 = _align_group_reads(aligner, made[1], seqs, groups[1], anchor_of, threads)
+    var aligned0 = _align_group_reads(aligner, worker_aligners, made[0], seqs, groups[0], anchor_of, threads)
+    var aligned1 = _align_group_reads(aligner, worker_aligners, made[1], seqs, groups[1], anchor_of, threads)
     var first = List[Int]()
     var second = List[Int]()
     var lengths0 = List[Int]()
@@ -618,7 +639,9 @@ def _incorporate_unlabelled(
     var builders = groups[0].copy()
     builders.extend(groups[1].copy())
     builders.extend(unlabelled.copy())
-    var sides = _sides(scratch.aligner, made, seqs, builders, unlabelled, costs, haplotypes, threads)
+    var sides = _sides(
+        scratch.aligner, scratch.worker_aligners, made, seqs, builders, unlabelled, costs, haplotypes, threads
+    )
     var trace = Trace()
     if trace.on(PHASED):
         var count = [0, 0, 0, 0]
@@ -651,6 +674,7 @@ def phased_consensus(
     strands: List[Int] = List[Int](),
     options: ConsensusOptions = ConsensusOptions(),
     homopolymers: HomopolymerModel = HomopolymerModel(),
+    place_reads: Bool = True,
 ) raises -> Clustered:
     """As `phased_consensus`, reusing `scratch` across calls."""
     options.check()
@@ -664,7 +688,9 @@ def phased_consensus(
         var turned = _oriented(scratch.aligner, seqs, given_anchors, given_strands)
         var forward = options.copy()
         forward.poa.strand = False
-        var out = phased_consensus(scratch, seqs^, haplotypes, anchors, given_strands, forward, homopolymers)
+        var out = phased_consensus(
+            scratch, seqs^, haplotypes, anchors, given_strands, forward, homopolymers, place_reads
+        )
         for r in range(len(turned)):
             out.placements[r].reversed = turned[r]
         return out^
@@ -721,10 +747,34 @@ def phased_consensus(
             made,
             joined,
         )
-    _reconcile_phased_runs(scratch.aligner, made, seqs, groups, anchor_of, strand_of, options, homopolymers, threads)
-    return _placed(
-        scratch.aligner, made^, joined^, seqs, cluster_of, anchor_of, alignment_costs(options.poa.scoring), threads
+    _reconcile_phased_runs(
+        scratch.aligner,
+        scratch.worker_aligners,
+        made,
+        seqs,
+        groups,
+        anchor_of,
+        strand_of,
+        options,
+        homopolymers,
+        threads,
     )
+    var outlier = _is_outlier(seqs)
+    var result = _placed(
+        scratch.aligner,
+        scratch.worker_aligners,
+        made^,
+        joined^,
+        seqs,
+        cluster_of,
+        anchor_of,
+        alignment_costs(options.poa.scoring),
+        threads,
+        place_reads,
+    )
+    if outlier:
+        scratch.trim()
+    return result^
 
 
 def _phased_locus_order(seqs_batch: List[List[List[UInt8]]]) -> List[UInt64]:

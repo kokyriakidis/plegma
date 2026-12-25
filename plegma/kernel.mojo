@@ -318,24 +318,28 @@ struct Workspace(Movable):
     allocates once: per-row bands and traceback offsets, the live score rows, the traceback itself."""
 
     var profile: List[UInt8]
-    var lo: List[Int]
-    var hi: List[Int]
+    var lo: List[Int32]
+    var hi: List[Int32]
     var trace_at: List[Int]
     var choice_at: List[Int]
-    var left_best: List[Int]
-    var right_best: List[Int]
+    var left_best: List[Int32]
+    var right_best: List[Int32]
     var trace: List[UInt8]
-    var choices: List[UInt16]
-    var pool: List[List[UInt8]]
-    var slot_of: List[Int]
-    var waiting: List[Int]
+    var choices8: List[UInt8]
+    var choices16: List[UInt16]
+    var arena: List[UInt8]
+    var slot_off: List[Int]
+    var slot_cap: List[Int]
+    var arena_used: Int
+    var slot_of: List[Int32]
+    var waiting: List[Int32]
     var free: List[Int]
     var aux: List[UInt8]
     var pred_rows: List[Int]
     var pred_at: List[Int]
     var preds: List[Int]
     var keys: List[UInt64]
-    var base_of: List[Int]
+    var base_of: List[Int32]
     """Per row, the score its stored scores are relative to (16-bit lanes; 0 in 32-bit ones)."""
     var reach_of: List[Int]
     """Per row (PREFIX), the most any cell after it can score through it (absolute)."""
@@ -344,32 +348,65 @@ struct Workspace(Movable):
     var open: List[Int]
     """Active rows for `PREFIX` early-stopping."""
     var live: Int
-    """The bytes the pool's rows hold (live score rows: H, then the two deletion states, each over its band)."""
+    """The bytes the arena currently holds (live score rows: H, then the two deletion states, each over its band)."""
 
     def __init__(out self):
         self.profile = List[UInt8]()
-        self.lo = List[Int]()
-        self.hi = List[Int]()
+        self.lo = List[Int32]()
+        self.hi = List[Int32]()
         self.trace_at = List[Int]()
         self.choice_at = List[Int]()
-        self.left_best = List[Int]()
-        self.right_best = List[Int]()
+        self.left_best = List[Int32]()
+        self.right_best = List[Int32]()
         self.trace = List[UInt8]()
-        self.choices = List[UInt16]()
-        self.pool = List[List[UInt8]]()
-        self.slot_of = List[Int]()
-        self.waiting = List[Int]()
+        self.choices8 = List[UInt8]()
+        self.choices16 = List[UInt16]()
+        self.arena = List[UInt8]()
+        self.slot_off = List[Int]()
+        self.slot_cap = List[Int]()
+        self.arena_used = 0
+        self.slot_of = List[Int32]()
+        self.waiting = List[Int32]()
         self.free = List[Int]()
         self.aux = List[UInt8]()
         self.pred_rows = List[Int]()
         self.pred_at = List[Int]()
         self.preds = List[Int]()
         self.keys = List[UInt64]()
-        self.base_of = List[Int]()
+        self.base_of = List[Int32]()
         self.reach_of = List[Int]()
         self.shifted = List[UInt8]()
         self.open = List[Int]()
         self.live = 0
+
+    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
+        """Releases oversized workspace buffers back to zero after outlier alignments."""
+        if self.arena.capacity() > max_bytes:
+            self.arena = List[UInt8]()
+            self.slot_off = List[Int]()
+            self.slot_cap = List[Int]()
+            self.free = List[Int]()
+            self.arena_used = 0
+            self.live = 0
+        if self.trace.capacity() > max_bytes:
+            self.trace = List[UInt8]()
+        if self.choices8.capacity() > max_bytes:
+            self.choices8 = List[UInt8]()
+        if self.choices16.capacity() * 2 > max_bytes:
+            self.choices16 = List[UInt16]()
+        if self.aux.capacity() > max_bytes // 2:
+            self.aux = List[UInt8]()
+        if self.profile.capacity() > max_bytes // 2:
+            self.profile = List[UInt8]()
+
+    @inline(.always)
+    def _row_ptr[dt: DType](mut self, slot: Int) -> MutPointer[Scalar[dt], MutUntrackedOrigin]:
+        return (
+            self.arena.unsafe_ptr()
+            .unsafe_offset(self.slot_off[slot])
+            .unsafe_bitcast[Scalar[dt]]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
 
     def align(
         mut self,
@@ -502,12 +539,12 @@ struct Workspace(Movable):
         # to, and, anchored at the left alone, when that end reaches the right one directly (it then scored below 0).
         var empty_free = (n == 0 and (mode == PREFIX or mode == EXTENSION)) or (direct and mode == PREFIX)
         var end = _End(0 if (local or empty_free) else Int(NEG), local or empty_free)
-        if mode == PREFIX and self.hi[0] == m:
+        if mode == PREFIX and Int(self.hi[0]) == m:
             # Every letter inserted before the first node is an end too (an empty read's only one: it was charged a
             # node's deletion).
-            var start_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
+            var start_row = self._row_ptr[dt](Int(self.slot_of[0]))
             end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
-        var cells = self.hi[0] + 1
+        var cells = Int(self.hi[0]) + 1
         var rebasing = rebase and dt == .int16
         # PREFIX: the alignment may end at any node, so rows go on past the read's end. Each row's bound, its cells'
         # scores plus a match for every query letter left (`reach_of`, absolute): once no row still feeding others
@@ -523,8 +560,8 @@ struct Workspace(Movable):
             var band = self._band(banded, mode, w, m, m - max(0, topology.remaining[node] - base_remaining))
             var low = band[0]
             var high = band[1]
-            self.lo[r] = low
-            self.hi[r] = high
+            self.lo[r] = Int32(low)
+            self.hi[r] = Int32(high)
             var span = high - low + 1
             cells += span
             if rebasing and not _rebased_span_fits(scoring, span + V):
@@ -532,15 +569,15 @@ struct Workspace(Movable):
                 Self._clear_row_of(nodes, row_of)
                 return GraphAlignment(List[Int](), 0, -1, 0)
             # The row's base: its predecessors' highest (a lower one's scores are moved to it as they are read).
-            var base_r = self.base_of[self.preds[0]]
+            var base_r = Int(self.base_of[self.preds[0]])
             for p in self.preds:
-                base_r = max(base_r, self.base_of[p])
+                base_r = max(base_r, Int(self.base_of[p]))
 
             # A row is H, D1, D2, each over the band with `V` sentinel cells either side, so loads may run a
             # cell past a predecessor's band.
             var stride = span + 2 * V
             var slot = self._claim(r, BYTES * 3 * stride)
-            var row = self.pool[slot].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
+            var row = self._row_ptr[dt](slot)
             var h = row.unsafe_offset(V)
             var d1 = row.unsafe_offset(stride + V)
             var d2 = row.unsafe_offset(2 * stride + V)
@@ -563,15 +600,22 @@ struct Workspace(Movable):
             _fill[dt](d1.unsafe_offset(span), V)
             _fill[dt](d2.unsafe_offset(span), V)
             self.trace.resize(unsafe_uninit_length=tbase + span)
-            self.left_best[r] = low + _first_equal[dt](h, span, row_best)
-            self.right_best[r] = low + _last_equal[dt](h, span, row_best)
-            Self._offer_row_end[dt](
-                mode, r, low, high, m, base_r, ends_here, row_best, self.left_best[r], self.right_best[r], h, end
-            )
+            var lb = low + _first_equal[dt](h, span, row_best)
+            var rb = low + _last_equal[dt](h, span, row_best)
+            self.left_best[r] = Int32(lb)
+            self.right_best[r] = Int32(rb)
+            Self._offer_row_end[dt](mode, r, low, high, m, base_r, ends_here, row_best, lb, rb, h, end)
             # A row whose best has moved far from its base moves to a new one (its scores less that best).
             var shift = Self._rebase_row[dt](row_best, h, d1, d2, span) if rebasing else 0
-            self.base_of[r] = base_r + shift
-            peak = max(peak, self.live + self.trace.capacity() + 2 * self.choices.capacity() + self.aux.capacity())
+            self.base_of[r] = Int32(base_r + shift)
+            peak = max(
+                peak,
+                self.arena_used
+                + self.trace.capacity()
+                + self.choices8.capacity()
+                + 2 * self.choices16.capacity()
+                + self.aux.capacity(),
+            )
             self._release(r, stopping)
             if stopping:
                 var top = self._update_stopping[dt](r, low, m, base_r, scoring.match_score, scan.reach)
@@ -579,8 +623,8 @@ struct Workspace(Movable):
                     break
 
         if mode == GLOBAL or mode == SUFFIX:
-            if direct and self.slot_of[0] >= 0 and self.hi[0] == m:
-                var start_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
+            if direct and self.slot_of[0] >= 0 and Int(self.hi[0]) == m:
+                var start_row = self._row_ptr[dt](Int(self.slot_of[0]))
                 end.offer(Int(start_row[unsafe_offset=V + m]), 0, 0, m, Int(NEG))
             # Scores near the sentinel are cells nothing reaches.
             if not end.reached:
@@ -627,19 +671,20 @@ struct Workspace(Movable):
         comptime S = Scalar[dt]
         comptime NEG = _neg[dt]()
         comptime BYTES = size_of[S]()
-        self.hi[0] = min(m, w) if banded and not free_start else m
+        var hi0 = min(m, w) if banded and not free_start else m
+        self.hi[0] = Int32(hi0)
         var direct = n == 0
         if left >= 0 and right >= 0:
             direct = direct or graph.edge(left, right) >= 0
         if direct:
             self.waiting[0] += 1
-        var first_stride = self.hi[0] + 1 + 2 * V
+        var first_stride = hi0 + 1 + 2 * V
         var first_slot = self._claim(0, BYTES * 3 * first_stride)
-        var first_row = self.pool[first_slot].unsafe_ptr().unsafe_bitcast[S]()
+        var first_row = self._row_ptr[dt](first_slot)
         _fill[dt](first_row, 3 * first_stride)
-        for j in range(self.hi[0] + 1):
+        for j in range(hi0 + 1):
             first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
-        self.trace.resize(self.hi[0] + 1, _SOURCE)
+        self.trace.resize(hi0 + 1, _SOURCE)
         return direct
 
     @inline(.always)
@@ -648,9 +693,9 @@ struct Workspace(Movable):
         comptime V = simd_width_of[dt]()
         comptime S = Scalar[dt]
         comptime NEG = _neg[dt]()
-        var first_row = self.pool[self.slot_of[0]].unsafe_ptr().unsafe_bitcast[S]()
+        var first_row = self._row_ptr[dt](Int(self.slot_of[0]))
         var top = Int(NEG)
-        for j in range(self.hi[0] + 1):
+        for j in range(Int(self.hi[0]) + 1):
             top = max(top, Int(first_row[unsafe_offset=V + j]) + Int(match_score) * (m - j))
         self.reach_of[0] = top
         if self.waiting[0] > 0:
@@ -831,12 +876,12 @@ struct Workspace(Movable):
         var convex = scan.convex
         for third in range(3):
             _fill[dt](row.unsafe_offset(third * stride), V)
-        var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
-        var prow = self.pool[self.slot_of[p]].unsafe_ptr().unsafe_bitcast[S]()
+        var pstride = Int(self.hi[p]) - Int(self.lo[p]) + 1 + 2 * V
+        var prow = self.arena.unsafe_ptr().unsafe_offset(self.slot_off[Int(self.slot_of[p])]).unsafe_bitcast[S]()
         var ph = prow.unsafe_offset(V)
         var pd1 = prow.unsafe_offset(pstride + V)
         var pd2 = prow.unsafe_offset(2 * pstride + V)
-        var shift = low - self.lo[p]
+        var shift = low - Int(self.lo[p])
         var at = 0
         while at < span:
             var pat = at + shift
@@ -897,11 +942,9 @@ struct Workspace(Movable):
         _zero[dt](flags, 5 * lanes)
         for k in range(len(self.preds)):
             var p = self.preds[k]
-            var pstride = self.hi[p] - self.lo[p] + 1 + 2 * V
-            var prow = (
-                self.pool[self.slot_of[p]].unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-            )
-            var delta = self.base_of[p] - base_r
+            var pstride = Int(self.hi[p]) - Int(self.lo[p]) + 1 + 2 * V
+            var prow = self._row_ptr[dt](Int(self.slot_of[p]))
+            var delta = Int(self.base_of[p]) - base_r
             if delta != 0:
                 self.shifted.resize(unsafe_uninit_length=BYTES * 3 * pstride)
                 var moved = self.shifted.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -947,11 +990,12 @@ struct Workspace(Movable):
         var one = Vec(1)
         var nothing = Vec(0)
         var which = Vec(S(k))
-        var j = max(low, self.lo[p])
-        var last = min(high, self.hi[p])
+        var plo = Int(self.lo[p])
+        var j = max(low, plo)
+        var last = min(high, Int(self.hi[p]))
         while j <= last:
             var at = j - low
-            var pat = j - self.lo[p]
+            var pat = j - plo
             if j + V <= last + 1:
                 var from_h = ph.unsafe_load[width=V](pat)
                 var open1 = from_h - gap1
@@ -1015,11 +1059,12 @@ struct Workspace(Movable):
         var h = row.unsafe_offset(V)
         var pick_h = flags.unsafe_offset(2 * lanes)
         var which = Vec(S(k))
-        var j = max(low, self.lo[p] + 1, 1)
-        var last = min(high, self.hi[p] + 1)
+        var plo = Int(self.lo[p])
+        var j = max(low, plo + 1, 1)
+        var last = min(high, Int(self.hi[p]) + 1)
         while j <= last:
             var at = j - low
-            var pat = j - 1 - self.lo[p]
+            var pat = j - 1 - plo
             if j + V <= last + 1:
                 var cand = _floor(ph.unsafe_load[width=V](pat) + letters.unsafe_load[width=V](j))
                 var cur = h.unsafe_load[width=V](at)
@@ -1080,14 +1125,26 @@ struct Workspace(Movable):
         var pick_h = flags.unsafe_offset(2 * lanes)
         var pick_d1 = flags.unsafe_offset(3 * lanes)
         var pick_d2 = flags.unsafe_offset(4 * lanes)
-        var cbase = len(self.choices)
-        self.choice_at[row] = cbase
-        self.choices.resize(unsafe_uninit_length=cbase + 3 * span)
-        var c = self.choices.unsafe_ptr().unsafe_offset(cbase)
-        for at in range(span):
-            c[unsafe_offset=3 * at] = UInt16(pick_h[unsafe_offset=at])
-            c[unsafe_offset=3 * at + 1] = UInt16(pick_d1[unsafe_offset=at])
-            c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
+        if len(self.preds) <= 4:
+            var cbase = len(self.choices8)
+            self.choice_at[row] = cbase
+            self.choices8.resize(unsafe_uninit_length=cbase + span)
+            var c = self.choices8.unsafe_ptr().unsafe_offset(cbase)
+            for at in range(span):
+                c[unsafe_offset=at] = (
+                    UInt8(pick_h[unsafe_offset=at])
+                    | (UInt8(pick_d1[unsafe_offset=at]) << 2)
+                    | (UInt8(pick_d2[unsafe_offset=at]) << 4)
+                )
+        else:
+            var cbase = len(self.choices16)
+            self.choice_at[row] = -(cbase + 2)
+            self.choices16.resize(unsafe_uninit_length=cbase + 3 * span)
+            var c = self.choices16.unsafe_ptr().unsafe_offset(cbase)
+            for at in range(span):
+                c[unsafe_offset=3 * at] = UInt16(pick_h[unsafe_offset=at])
+                c[unsafe_offset=3 * at + 1] = UInt16(pick_d1[unsafe_offset=at])
+                c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
 
     @inline(.always)
     def _release(mut self, row: Int, stopping: Bool):
@@ -1096,12 +1153,12 @@ struct Workspace(Movable):
         for p in self.preds:
             self.waiting[p] -= 1
             if self.waiting[p] == 0:
-                self.free.append(self.slot_of[p])
+                self.free.append(Int(self.slot_of[p]))
                 self.slot_of[p] = -1
                 if stopping:
                     _drop(self.open, p)
         if self.waiting[row] == 0:
-            self.free.append(self.slot_of[row])
+            self.free.append(Int(self.slot_of[row]))
             self.slot_of[row] = -1
 
     def _reset[dt: DType](mut self, n: Int, query: Span[UInt8, _], scoring: Scoring):
@@ -1142,14 +1199,15 @@ struct Workspace(Movable):
         self.base_of.resize(n + 1, 0)
         self.base_of[0] = 0
         self.trace.clear()
-        self.choices.clear()
+        self.choices8.clear()
+        self.choices16.clear()
         self.pred_rows.clear()
         self.pred_at.resize(n + 2, 0)
         self.free.clear()
+        self.slot_off.clear()
+        self.slot_cap.clear()
+        self.arena_used = 0
         self.live = 0
-        for slot in reversed(range(len(self.pool))):
-            self.free.append(slot)
-            self.live += self.pool[slot].capacity()
 
     def _link_rows(mut self, graph: Graph, nodes: List[Int], left: Int, row_of: List[Int]):
         """Each row's predecessor rows, heaviest edge first (`pred_rows` from `pred_at`); row 0, the left end, waits
@@ -1173,10 +1231,10 @@ struct Workspace(Movable):
         var left = m + 1
         var right = 0
         for p in self.preds:
-            low = min(low, self.lo[p])
-            high = max(high, self.hi[p] + 1)
-            left = min(left, self.left_best[p] + 1)
-            right = max(right, self.right_best[p] + 1)
+            low = min(low, Int(self.lo[p]))
+            high = max(high, Int(self.hi[p]) + 1)
+            left = min(left, Int(self.left_best[p]) + 1)
+            right = max(right, Int(self.right_best[p]) + 1)
         high = min(high, m)
         # Only cells some predecessor reaches: [low, high] as they stand.
         var reach_low = low
@@ -1203,17 +1261,40 @@ struct Workspace(Movable):
 
     @inline(.always)
     def _claim(mut self, row: Int, bytes: Int) -> Int:
-        """A pool slot of `bytes` (uninitialized) for `row`'s scores: a free one, else a new one."""
+        """An arena slot of `bytes` (64-byte aligned, uninitialized) for `row`'s scores."""
+        var n_free = len(self.free)
+        var best_idx = -1
+        var best_cap = Int.max
+        for i in range(n_free):
+            var s = self.free[i]
+            var c = self.slot_cap[s]
+            if c >= bytes and c < best_cap:
+                best_cap = c
+                best_idx = i
+        if best_idx >= 0:
+            var slot = self.free[best_idx]
+            self.free[best_idx] = self.free[n_free - 1]
+            _ = self.free.pop()
+            self.slot_of[row] = Int32(slot)
+            return slot
+        var off = (self.arena_used + 63) & ~63
+        var cap = 256
+        while cap < bytes:
+            cap <<= 1
+        self.arena_used = off + cap
+        if self.arena_used > len(self.arena):
+            self.arena.resize(unsafe_uninit_length=self.arena_used)
+        self.live = self.arena_used
         var slot: Int
-        if len(self.free) > 0:
+        if n_free > 0:
             slot = self.free.pop()
+            self.slot_off[slot] = off
+            self.slot_cap[slot] = cap
         else:
-            slot = len(self.pool)
-            self.pool.append(List[UInt8]())
-        self.live -= self.pool[slot].capacity()
-        self.pool[slot].resize(unsafe_uninit_length=bytes)
-        self.live += self.pool[slot].capacity()
-        self.slot_of[row] = slot
+            slot = len(self.slot_off)
+            self.slot_off.append(off)
+            self.slot_cap.append(cap)
+        self.slot_of[row] = Int32(slot)
         return slot
 
     def _traceback(self, nodes: List[Int], m: Int, best_row: Int, best_col: Int, scoring: Scoring) -> List[Int]:
@@ -1223,7 +1304,7 @@ struct Workspace(Movable):
         var j = best_col
         var state = UInt8(0)
         while r > 0 and j > 0:
-            var at = j - self.lo[r]
+            var at = j - Int(self.lo[r])
             var byte = self.trace[self.trace_at[r] + at]
             var node = nodes[r - 1]
             if state == 0:
@@ -1232,14 +1313,25 @@ struct Workspace(Movable):
                     break
                 if source == _DIAGONAL:
                     aligned[j - 1] = node
-                    r = _predecessor(self.pred_rows, self.pred_at, self.choices, self.choice_at, r, at, 0)
+                    r = _predecessor(
+                        self.pred_rows, self.pred_at, self.choices8, self.choices16, self.choice_at, r, at, 0
+                    )
                     j -= 1
                 else:
                     state = source
             elif state == _DELETION1 or state == _DELETION2:
                 var first = state == _DELETION1
                 var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
-                r = _predecessor(self.pred_rows, self.pred_at, self.choices, self.choice_at, r, at, 1 if first else 2)
+                r = _predecessor(
+                    self.pred_rows,
+                    self.pred_at,
+                    self.choices8,
+                    self.choices16,
+                    self.choice_at,
+                    r,
+                    at,
+                    1 if first else 2,
+                )
                 if not extends:
                     state = 0
             else:

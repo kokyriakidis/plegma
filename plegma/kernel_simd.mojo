@@ -43,10 +43,24 @@ def _zero[dt: DType](p: MutPointer[Scalar[dt], _], count: Int):
 
 @inline(.always)
 def _predecessor(
-    pred_rows: List[Int], pred_at: List[Int], choices: List[UInt16], choice_at: List[Int], r: Int, cell: Int, kind: Int
+    pred_rows: List[Int],
+    pred_at: List[Int],
+    choices8: List[UInt8],
+    choices16: List[UInt16],
+    choice_at: List[Int],
+    r: Int,
+    cell: Int,
+    kind: Int,
 ) -> Int:
     """The row a move at `cell` of row `r` came from (`kind`: 0 the diagonal, 1 and 2 the deletions)."""
-    var which = 0 if choice_at[r] < 0 else Int(choices[choice_at[r] + 3 * cell + kind])
+    var cat = choice_at[r]
+    var which: Int
+    if cat == -1:
+        which = 0
+    elif cat >= 0:
+        which = (Int(choices8[cat + cell]) >> (2 * kind)) & 3
+    else:
+        which = Int(choices16[-(cat + 2) + 3 * cell + kind])
     return pred_rows[pred_at[r] + which]
 
 

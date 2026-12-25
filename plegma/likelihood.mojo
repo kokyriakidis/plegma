@@ -179,13 +179,14 @@ def _fill_likely_forward(
         most = max(most, most_v.reduce_max())
         if most <= 0:
             most = 1e-300
-        var v_most = SIMD[DType.float64, W](most)
+        var inv_most = 1.0 / most
+        var v_inv = SIMD[DType.float64, W](inv_most)
         j = nlo
         while j + W - 1 <= nhi:
-            fwd_p.unsafe_store(nat + j - nlo, fwd_p.unsafe_load[width=W](nat + j - nlo) / v_most)
+            fwd_p.unsafe_store(nat + j - nlo, fwd_p.unsafe_load[width=W](nat + j - nlo) * v_inv)
             j += W
         while j <= nhi:
-            fwd_p[unsafe_offset=nat + j - nlo] /= most
+            fwd_p[unsafe_offset=nat + j - nlo] *= inv_most
             j += 1
         forward_scale[c + 1] = forward_scale[c] + log(most)
 
@@ -228,26 +229,53 @@ def _fill_likely_backward(
         var nlo = bands.low[c + 1]
         var nhi = bands.high[c + 1]
         var nat = bands.start[c + 1]
+        comptime WB = simd_width_of[DType.float64]()
+        var bwd_p = backward.unsafe_ptr()
+        var seq_p = seq.unsafe_ptr()
+        var v_pd = SIMD[DType.float64, WB](pd)
+        var v_kept = SIMD[DType.float64, WB](kept)
+        var v_right = SIMD[DType.float64, WB](right)
+        var v_wrong = SIMD[DType.float64, WB](wrong)
+        var core_lo = max(lo, nlo)
+        var core_hi = min(hi, nhi - 1, last - 1)
+        # First pass: compute `through[j]` in SIMD into `backward[at + j - lo]`.
+        var fj = lo
+        while fj <= hi:
+            if fj >= core_lo and fj + WB - 1 <= core_hi:
+                var match_v = seq_p.unsafe_load[width=WB](fj).eq(letter).select(v_right, v_wrong)
+                var tv = (
+                    bwd_p.unsafe_load[width=WB](nat + fj - nlo) * v_pd
+                    + (bwd_p.unsafe_load[width=WB](nat + fj + 1 - nlo) * v_kept) * match_v
+                )
+                bwd_p.unsafe_store(at + fj - lo, tv)
+                fj += WB
+                continue
+            var through = pd * bwd_p[unsafe_offset=nat + fj - nlo] if fj >= nlo and fj <= nhi else 0.0
+            if fj < last and fj + 1 >= nlo and fj + 1 <= nhi:
+                through += (
+                    kept
+                    * (right if seq_p[unsafe_offset=fj] == letter else wrong)
+                    * bwd_p[unsafe_offset=nat + fj + 1 - nlo]
+                )
+            bwd_p[unsafe_offset=at + fj - lo] = through
+            fj += 1
+        # Second pass: sequential horizontal `stay` recurrence + max tracking.
         var b = 0.0
         var most = 0.0
         for j in reversed(range(lo, hi + 1)):
-            var through = pd * backward[nat + j - nlo] if j >= nlo and j <= nhi else 0.0
-            if j < last and j + 1 >= nlo and j + 1 <= nhi:
-                through += kept * (right if seq[j] == letter else wrong) * backward[nat + j + 1 - nlo]
-            b = leave * through + stay * b
-            backward[at + j - lo] = b
+            b = leave * bwd_p[unsafe_offset=at + j - lo] + stay * b
+            bwd_p[unsafe_offset=at + j - lo] = b
             most = max(most, b)
         if most <= 0:
             most = 1e-300
-        comptime WB = simd_width_of[DType.float64]()
-        var bwd_p = backward.unsafe_ptr()
-        var v_bmost = SIMD[DType.float64, WB](most)
+        var inv_bmost = 1.0 / most
+        var v_binv = SIMD[DType.float64, WB](inv_bmost)
         var bj = lo
         while bj + WB - 1 <= hi:
-            bwd_p.unsafe_store(at + bj - lo, bwd_p.unsafe_load[width=WB](at + bj - lo) / v_bmost)
+            bwd_p.unsafe_store(at + bj - lo, bwd_p.unsafe_load[width=WB](at + bj - lo) * v_binv)
             bj += WB
         while bj <= hi:
-            bwd_p[unsafe_offset=at + bj - lo] /= most
+            bwd_p[unsafe_offset=at + bj - lo] *= inv_bmost
             bj += 1
         backward_scale[c] = backward_scale[c + 1] + log(most)
     return backward[bands.start[0] + first - bands.low[0]]

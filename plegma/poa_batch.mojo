@@ -267,17 +267,64 @@ def _maybe_prefetch(
     prev_consensus = aligner.scratch.hp_letters.copy()
 
 
+def _seq_hash(seq: List[UInt8]) -> UInt64:
+    var h = UInt64(14695981039346656037)
+    var p = seq.unsafe_ptr()
+    var n = len(seq)
+    for i in range(n):
+        h = (h ^ UInt64(p[unsafe_offset=i])) * UInt64(1099511628211)
+    return h ^ UInt64(n)
+
+
+struct _ReadSet(Movable):
+    """Zero-copy exact-sequence deduplication table using 64-bit FNV-1a hash and collision buckets."""
+
+    var first: Dict[UInt64, Int]
+    var overflow: Dict[UInt64, List[Int]]
+
+    def __init__(out self):
+        self.first = Dict[UInt64, Int]()
+        self.overflow = Dict[UInt64, List[Int]]()
+
+    def find(self, h: UInt64, seq: List[UInt8], seqs: List[List[UInt8]]) -> Int:
+        var cand = self.first.get(h, -1)
+        if cand < 0:
+            return -1
+        if seqs[cand] == seq:
+            return cand
+        var maybe = self.overflow.find(h)
+        if maybe:
+            for c in maybe.value():
+                if seqs[c] == seq:
+                    return c
+        return -1
+
+    def add(mut self, h: UInt64, r: Int, seqs: List[List[UInt8]]):
+        var cand = self.first.get(h, -1)
+        if cand < 0:
+            self.first[h] = r
+            return
+        if seqs[cand] == seqs[r]:
+            return
+        if h in self.overflow:
+            try:
+                self.overflow[h].append(r)
+            except:
+                pass
+        else:
+            self.overflow[h] = [r]
+
+
 def _twin(
     mut graph: Graph,
     names: List[String],
     seqs: List[List[UInt8]],
     r: Int,
-    seen: Dict[String, Int],
+    seen: _ReadSet,
     mut path_of: List[Int],
 ) -> Bool:
     """Read `r` fused along the path of an earlier read with the same letters (in `seen`), if there is one."""
-    var key = String(unsafe_from_utf8=seqs[r])
-    var twin = seen.get(key, -1)
+    var twin = seen.find(_seq_hash(seqs[r]), seqs[r], seqs)
     if twin < 0:
         return False
     path_of[r] = graph.add_twin_path(names[r], path_of[twin])
@@ -293,7 +340,7 @@ def _add_spanning(
     mut path_of: List[Int],
     mut aligner: PoaScratch,
 ) raises -> List[Int]:
-    var seen = Dict[String, Int]()
+    var seen = _ReadSet()
     var reversed = List[Int]()
     var topo_ver = -1
     var weight_ver = -1
@@ -308,7 +355,7 @@ def _add_spanning(
         if len(graph) == 0:
             path_of[r] = graph.add(names[r], Span(seqs[r]))
             if not options.strand:
-                seen[String(unsafe_from_utf8=seqs[r])] = r
+                seen.add(_seq_hash(seqs[r]), r, seqs)
             pos += 1
             continue
         if not options.strand and _twin(graph, names, seqs, r, seen, path_of):
@@ -331,7 +378,7 @@ def _add_spanning(
                     reversed.append(r)
         path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes)
         if not options.strand:
-            seen[String(unsafe_from_utf8=seqs[r])] = r
+            seen.add(_seq_hash(seqs[r]), r, seqs)
         _maybe_prefetch(aligner, seqs, order, pos, options, options.mode, prev_consensus)
         pos += 1
 
@@ -339,14 +386,14 @@ def _add_spanning(
         var end = min(pos + options.batch_size, len(order))
         var unique_reads = List[Int]()
         var slot_of_pos = List[Int](length=end - pos, fill=-1)
-        var batch_seen = Dict[String, Int]()
+        var batch_seen = _ReadSet()
         for k in range(pos, end):
             var r = order[k]
             if not options.strand:
-                var key = String(unsafe_from_utf8=seqs[r])
-                if seen.get(key, -1) >= 0 or batch_seen.get(key, -1) >= 0:
+                var h = _seq_hash(seqs[r])
+                if seen.find(h, seqs[r], seqs) >= 0 or batch_seen.find(h, seqs[r], seqs) >= 0:
                     continue
-                batch_seen[key] = r
+                batch_seen.add(h, r, seqs)
             slot_of_pos[k - pos] = len(unique_reads)
             unique_reads.append(r)
         var out_nodes = List[List[Int]]()
@@ -377,7 +424,7 @@ def _add_spanning(
                 reversed.append(r)
             path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), out_nodes[u])
             if not options.strand:
-                seen[String(unsafe_from_utf8=seqs[r])] = r
+                seen.add(_seq_hash(seqs[r]), r, seqs)
         pos = end
     return reversed^
 
@@ -393,7 +440,7 @@ def _add_anchored(
     mut aligner: PoaScratch,
     anchors: List[Int] = List[Int](),
 ) raises:
-    var seen = Dict[String, Int]()
+    var seen = _ReadSet()
     var topo_ver = -1
     var weight_ver = -1
     var prev_consensus = List[UInt8]()
@@ -406,7 +453,7 @@ def _add_anchored(
                 continue
             var found = aligner._align_tracked(graph, seqs[r], options, mode, anchors, r, topo_ver, weight_ver)
             path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), found.nodes)
-            seen[String(unsafe_from_utf8=seqs[r])] = r
+            seen.add(_seq_hash(seqs[r]), r, seqs)
             _maybe_prefetch(aligner, seqs, order, idx, options, mode, prev_consensus)
         return
 
@@ -415,13 +462,13 @@ def _add_anchored(
         var end = min(pos + options.batch_size, len(order))
         var unique_reads = List[Int]()
         var slot_of_pos = List[Int](length=end - pos, fill=-1)
-        var batch_seen = Dict[String, Int]()
+        var batch_seen = _ReadSet()
         for k in range(pos, end):
             var r = order[k]
-            var key = String(unsafe_from_utf8=seqs[r])
-            if seen.get(key, -1) >= 0 or batch_seen.get(key, -1) >= 0:
+            var h = _seq_hash(seqs[r])
+            if seen.find(h, seqs[r], seqs) >= 0 or batch_seen.find(h, seqs[r], seqs) >= 0:
                 continue
-            batch_seen[key] = r
+            batch_seen.add(h, r, seqs)
             slot_of_pos[k - pos] = len(unique_reads)
             unique_reads.append(r)
         var out_nodes = List[List[Int]]()
@@ -437,7 +484,7 @@ def _add_anchored(
                 _ = _twin(graph, names, seqs, r, seen, path_of)
                 continue
             path_of[r] = graph.fuse_nodes(names[r], Span(seqs[r]), out_nodes[u])
-            seen[String(unsafe_from_utf8=seqs[r])] = r
+            seen.add(_seq_hash(seqs[r]), r, seqs)
         pos = end
 
 

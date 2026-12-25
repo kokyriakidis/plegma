@@ -146,27 +146,43 @@ def _place_one(
     given_cluster: Int,
     anchor: Int,
     costs: Costs,
+    compute_cigars: Bool = True,
 ) raises -> Placement:
     """Places a single read against its assigned cluster or the cheapest cluster, computing its margin."""
-    var best = given_cluster
-    var found: Alignment
-    var margin = 0
-    if best >= 0:
-        found = _aligned(aligner, made[best], seq, anchor, costs)
-    else:
-        best = 0
-        found = _aligned(aligner, made[0], seq, anchor, costs)
-        var second = -1
+    var mode = _mode(anchor)
+    if not compute_cigars:
+        if given_cluster >= 0:
+            return Placement(given_cluster, String(), 0, 0, 0, 0, 0, 0, False)
+        var best = 0
+        var best_cost = aligner.distance(Span(made[0]), Span(seq), costs, mode)
         for k in range(1, len(made)):
-            var other = _aligned(aligner, made[k], seq, anchor, costs)
-            if other.cost < found.cost:
-                second = found.cost
+            guard case .some(cost) = aligner.distance(
+                Span(made[k]), Span(seq), costs, mode, max_cost=best_cost - 1
+            ) else:
+                continue
+            if cost < best_cost:
                 best = k
-                found = other^
-            elif second < 0 or other.cost < second:
-                second = other.cost
-        if second >= 0:
-            margin = second - found.cost
+                best_cost = cost
+        return Placement(best, String(), best_cost, 0, 0, 0, 0, 0, False)
+
+    var best = given_cluster
+    var margin = 0
+    if best < 0:
+        best = 0
+        if len(made) >= 2:
+            var best_cost = aligner.distance(Span(made[0]), Span(seq), costs, mode)
+            var second = -1
+            for k in range(1, len(made)):
+                var cost = aligner.distance(Span(made[k]), Span(seq), costs, mode)
+                if cost < best_cost:
+                    second = best_cost
+                    best = k
+                    best_cost = cost
+                elif second < 0 or cost < second:
+                    second = cost
+            if second >= 0:
+                margin = second - best_cost
+    var found = _aligned(aligner, made[best], seq, anchor, costs)
     return Placement(
         best,
         found.cigar,
@@ -189,6 +205,23 @@ def _placed(
     anchors: List[Int],
     costs: Costs,
     threads: Int = 1,
+    compute_cigars: Bool = True,
+) raises -> Clustered:
+    var pool = List[Aligner]()
+    return _placed(aligner, pool, made^, joined^, seqs, cluster_of, anchors, costs, threads, compute_cigars)
+
+
+def _placed(
+    mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
+    var made: List[List[UInt8]],
+    var joined: List[Bool],
+    seqs: List[List[UInt8]],
+    cluster_of: List[Int],
+    anchors: List[Int],
+    costs: Costs,
+    threads: Int = 1,
+    compute_cigars: Bool = True,
 ) raises -> Clustered:
     """The clusters' consensus sequences `made` (each `joined` or not) with every read placed, in parallel when
     `threads > 1`."""
@@ -197,8 +230,25 @@ def _placed(
     out.joined = joined^
     out.members = List[List[Int]](length=len(out.consensus), fill=List[Int]())
     var n = len(seqs)
+    if not compute_cigars:
+        var any_unassigned = False
+        for r in range(n):
+            if cluster_of[r] < 0:
+                any_unassigned = True
+                break
+        if not any_unassigned:
+            out.placements = List[Placement](capacity=n)
+            for r in range(n):
+                var c = cluster_of[r]
+                out.members[c].append(r)
+                out.placements.append(Placement(c, String(), 0, 0, 0, 0, 0, 0, False))
+            return out^
+
     var workers = thread_count(threads, n)
     if workers > 1 and n >= 2:
+        while len(worker_aligners) < workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var order = List[UInt64](capacity=n)
         var n_clusters = max(1, len(out.consensus))
         for r in range(n):
@@ -223,10 +273,12 @@ def _placed(
             imm cluster_of,
             imm anchors,
             imm costs,
+            imm compute_cigars,
+            imm pool_p,
             imm placements_p,
             imm failed_p,
         }:
-            var local_aligner = Aligner(warm=False)
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= len(order):
@@ -234,7 +286,7 @@ def _placed(
                 var r = Int(order[idx] & 0xFFFFFFFF)
                 try:
                     placements_p[unsafe_offset=r] = _place_one(
-                        local_aligner, consensus_list, seqs[r], cluster_of[r], anchors[r], costs
+                        local_aligner, consensus_list, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars
                     )
                 except:
                     failed_p[unsafe_offset=r] = True
@@ -242,13 +294,15 @@ def _placed(
         spread(place_worker, workers, workers)
         for r in range(n):
             if failed[r]:
-                placements[r] = _place_one(aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs)
+                placements[r] = _place_one(
+                    aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars
+                )
             out.members[placements[r].cluster].append(r)
         out.placements = placements^
         return out^
 
     for r in range(n):
-        var p = _place_one(aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs)
+        var p = _place_one(aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars)
         out.members[p.cluster].append(r)
         out.placements.append(p^)
     return out^

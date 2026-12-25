@@ -93,6 +93,21 @@ def _lengthen_ties(
             if balance == 0 and len(lengths) > 0:
                 ties.append((i, e))
         i = e
+    if len(ties) >= 2:
+        var batched = List[UInt8](capacity=len(current) + len(ties))
+        var at = 0
+        for t in ties:
+            var start = t[0]
+            var end = t[1]
+            for k in range(at, end):
+                batched.append(current[k])
+            batched.append(current[start])
+            at = end
+        for k in range(at, len(current)):
+            batched.append(current[k])
+        paths.fill(aligner, realigned, batched, sequences, unique, anchors, weight, threads=threads)
+        if paths.total == base:
+            return batched^
     var shift = 0
     for t in ties:
         var start = t[0] + shift

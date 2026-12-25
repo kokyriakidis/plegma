@@ -29,17 +29,44 @@ from plegma.kernel import BOTH, INSIDE, LEFT, RIGHT
 from plegma.region import RegionReads, clustered_region, phased_region
 
 
-def _lines(bytes: List[UInt8]) -> List[String]:
-    """The lines, empty ones kept (a read with no letters in the region has an empty sequence line)."""
-    var out = List[String]()
-    var start = 0
-    for i in range(len(bytes)):
-        if bytes[i] == UInt8(ord("\n")):
-            out.append(String(StringSpan(unsafe_from_utf8=Span(bytes)[start:i])))
-            start = i + 1
-    if start < len(bytes):
-        out.append(String(StringSpan(unsafe_from_utf8=Span(bytes)[start:])))
-    return out^
+struct _LineRef(Copyable, Movable):
+    var start: Int
+    var end: Int
+
+    def __init__(out self, start: Int, end: Int):
+        self.start = start
+        self.end = end
+
+
+struct _CaseSpan(Copyable, Movable):
+    var file_idx: Int
+    var first_line: Int
+    var line_count: Int
+    var total_bytes: Int
+
+    def __init__(out self, file_idx: Int, first_line: Int, line_count: Int, total_bytes: Int):
+        self.file_idx = file_idx
+        self.first_line = first_line
+        self.line_count = line_count
+        self.total_bytes = total_bytes
+
+
+def _starts_with_ref(bytes: List[UInt8], start: Int, end: Int) -> Bool:
+    return (
+        end - start >= 4
+        and bytes[start] == UInt8(ord(">"))
+        and bytes[start + 1] == UInt8(ord("r"))
+        and bytes[start + 2] == UInt8(ord("e"))
+        and bytes[start + 3] == UInt8(ord("f"))
+    )
+
+
+def _line_str(bytes: List[UInt8], ref_pair: _LineRef) -> String:
+    return String(StringSpan(unsafe_from_utf8=Span(bytes)[ref_pair.start : ref_pair.end]))
+
+
+def _line_bytes(bytes: List[UInt8], ref_pair: _LineRef) -> List[UInt8]:
+    return List[UInt8](Span(bytes)[ref_pair.start : ref_pair.end])
 
 
 def _word(words: List[String], key: String) raises -> String:
@@ -67,10 +94,15 @@ def _letters(line: String) -> List[UInt8]:
 
 
 def _run_case(
-    mut scratch: ConsensusScratch, lines: List[String], model: HomopolymerModel, consensus: Bool
+    mut scratch: ConsensusScratch,
+    bytes: List[UInt8],
+    all_lines: List[_LineRef],
+    cs: _CaseSpan,
+    model: HomopolymerModel,
+    consensus: Bool,
 ) raises -> String:
-    """One case (its lines: `>ref` to `truth2`'s letters) run and scored, as its result line."""
-    var head = lines[0].split()
+    """One case (its line refs in `bytes`) run and scored, as its result line."""
+    var head = _line_str(bytes, all_lines[cs.first_line]).split()
     var words = List[String]()
     for w in head:
         words.append(String(w))
@@ -85,16 +117,16 @@ def _run_case(
     var reads = RegionReads()
     var truth = List[List[UInt8]]()
     var k = 2
-    while k + 1 < len(lines):
-        var h = lines[k].split()
+    while k + 1 < cs.line_count:
+        var h = _line_str(bytes, all_lines[cs.first_line + k]).split()
         var hw = List[String]()
         for w in h:
             hw.append(String(w))
         if hw[0].startswith(">truth"):
-            truth.append(_letters(lines[k + 1]))
+            truth.append(_line_bytes(bytes, all_lines[cs.first_line + k + 1]))
         else:
             reads.add(
-                _letters(lines[k + 1]),
+                _line_bytes(bytes, all_lines[cs.first_line + k + 1]),
                 _anchor(_word(hw, "anchor")),
                 _word(hw, "spans") == "1",
                 Int(_word(hw, "strand")),
@@ -150,18 +182,35 @@ def _run_case(
     return out^
 
 
-def _cases(paths: List[String]) raises -> List[List[String]]:
-    """Every case of the files, as its lines."""
-    var out = List[List[String]]()
-    for p in paths:
-        var lines = _lines(read_file(p))
-        for line in lines:
-            if line.startswith(">ref"):
-                out.append(List[String]())
-            if len(out) == 0:
+def _index_cases(
+    paths: List[String],
+    mut buffers: List[List[UInt8]],
+    mut all_lines: List[_LineRef],
+    mut cases: List[_CaseSpan],
+) raises:
+    """Indexes every case in `paths` in place over one backing byte buffer per file (zero line copies)."""
+    for fidx in range(len(paths)):
+        var p = paths[fidx]
+        var buf = read_file(p)
+        var n = len(buf)
+        var start = 0
+        var open_case = False
+        for i in range(n + 1):
+            if i < n and buf[i] != UInt8(ord("\n")):
+                continue
+            if i == n and start >= n:
+                break
+            if _starts_with_ref(buf, start, i):
+                cases.append(_CaseSpan(fidx, len(all_lines), 0, 0))
+                open_case = True
+            if not open_case:
                 raise Error(t"{p}: a case starts with >ref")
-            out[len(out) - 1].append(line)
-    return out^
+            all_lines.append(_LineRef(start, i))
+            var last = len(cases) - 1
+            cases[last].line_count += 1
+            cases[last].total_bytes += i - start
+            start = i + 1
+        buffers.append(buf^)
 
 
 def main() raises:
@@ -191,22 +240,45 @@ def main() raises:
     if model_path != "-":
         var model_bytes = read_file(model_path)
         model = HomopolymerModel.parse(String(StringSpan(unsafe_from_utf8=Span(model_bytes))), model_path)
-    var cases = _cases(paths)
+    var buffers = List[List[UInt8]]()
+    var all_lines = List[_LineRef]()
+    var cases = List[_CaseSpan]()
+    _index_cases(paths, buffers, all_lines, cases)
     var n_cases = len(cases)
     var results = List[String](length=n_cases, fill=String())
     var failed = List[String](length=n_cases, fill=String())
     var results_p = results.unsafe_ptr()
     var failed_p = failed.unsafe_ptr()
+    var order = List[UInt64](capacity=n_cases)
+    for idx in range(n_cases):
+        order.append((UInt64(cases[idx].total_bytes) << 32) | UInt64(idx))
+    sort(order)
+    order.reverse()
     var taken = Atomic[Int64](0)
 
-    def run(slot: Int) {mut taken, imm n_cases, imm cases, imm model, imm consensus, imm results_p, imm failed_p}:
+    def run(
+        slot: Int,
+    ) {
+        mut taken,
+        imm n_cases,
+        imm order,
+        imm buffers,
+        imm all_lines,
+        imm cases,
+        imm model,
+        imm consensus,
+        imm results_p,
+        imm failed_p,
+    }:
         var scratch = ConsensusScratch()
         while True:
-            var idx = Int(taken.fetch_add(1))
-            if idx >= n_cases:
+            var pos = Int(taken.fetch_add(1))
+            if pos >= n_cases:
                 return
+            var idx = Int(order[pos] & 0xFFFFFFFF)
+            ref cs = cases[idx]
             try:
-                results_p[unsafe_offset=idx] = _run_case(scratch, cases[idx], model, consensus)
+                results_p[unsafe_offset=idx] = _run_case(scratch, buffers[cs.file_idx], all_lines, cs, model, consensus)
             except e:
                 failed_p[unsafe_offset=idx] = String(e)
 
@@ -215,7 +287,8 @@ def main() raises:
     var bad = 0
     for idx in range(n_cases):
         if failed[idx].byte_length() > 0:
-            print(t"case {idx} ({cases[idx][0]}): {failed[idx]}")
+            ref cs = cases[idx]
+            print(t"case {idx} ({_line_str(buffers[cs.file_idx], all_lines[cs.first_line])}): {failed[idx]}")
             bad += 1
     if write_path.byte_length() > 0:
         with open(write_path, "w") as f:

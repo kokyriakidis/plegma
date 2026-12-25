@@ -339,12 +339,28 @@ def _align_group_reads(
     anchors: List[Int],
     threads: Int = 1,
 ) raises -> List[Alignment]:
+    var pool = List[Aligner]()
+    return _align_group_reads(aligner, pool, consensus, seqs, reads, anchors, threads)
+
+
+def _align_group_reads(
+    mut aligner: Aligner,
+    mut worker_aligners: List[Aligner],
+    consensus: List[UInt8],
+    seqs: List[List[UInt8]],
+    reads: List[Int],
+    anchors: List[Int],
+    threads: Int = 1,
+) raises -> List[Alignment]:
     """Aligns every read in `reads` to `consensus` at edit costs (in parallel when `threads > 1`), so multiple
     differing runs reuse the same alignments."""
     var n = len(reads)
     var out = List[Alignment](capacity=n)
     var workers = thread_count(threads, n)
     if workers > 1 and n >= 2:
+        while len(worker_aligners) < workers:
+            worker_aligners.append(Aligner(warm=False))
+        var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var order = List[UInt64](capacity=n)
         for k in range(n):
             order.append((UInt64(len(seqs[reads[k]])) << 32) | UInt64(k))
@@ -358,8 +374,18 @@ def _align_group_reads(
 
         def align_worker(
             slot: Int,
-        ) {mut taken, imm order, imm consensus, imm seqs, imm reads, imm anchors, imm results_p, imm failed_p}:
-            var local_aligner = Aligner(warm=False)
+        ) {
+            mut taken,
+            imm order,
+            imm consensus,
+            imm seqs,
+            imm reads,
+            imm anchors,
+            imm pool_p,
+            imm results_p,
+            imm failed_p,
+        }:
+            ref local_aligner = pool_p[unsafe_offset=slot]
             while True:
                 var pos = Int(taken.fetch_add(1))
                 if pos >= len(order):

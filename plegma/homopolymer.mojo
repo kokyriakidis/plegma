@@ -257,18 +257,21 @@ struct HomopolymerModel(Copyable, Movable):
     var n_count: Int
     var m_count: Int
     var table: List[Float64]
-    """log P(m | n, ...) at `_at(base, strand, left, right, n) + m`."""
+    """Temporary dense parse buffer, cleared after `_resolve()`."""
     var present: List[Bool]
-    """Whether the row of (base, strand, left, right, n) is in the model, at `_row(...)`."""
+    """Temporary parse presence buffer, cleared after `_resolve()`."""
     var log_prior: List[Float64]
+    var covered: List[Bool]
+    """Whether `(base, n)` is in both strands' `*` rows, at `base * n_count + n`."""
+    var flank_slot: List[Int32]
+    """Indirection from `(base, left, right)` (size 100) to compact flank slot in `by_n` / `start`."""
+    var num_slots: Int
     var n_pad: Int
     """`n_count` rounded up to a vector."""
     var by_n: List[Float64]
-    """log P(m | n, ...) for every n at once: the row (base, strand, left, right, m) from `_by_n(...)`, n_pad
-    long, each n's value as `_offset` resolves it (its flanks' row, else the `*` row; 0 where neither)."""
+    """log P(m | n, ...) for every n at once: the row (slot, strand, m) from `_by_n(...)`, n_pad long."""
     var start: List[Float64]
-    """Per (base, left, right) and n: log P(n), or -Float64.max where n is not possible (not in the model for
-    either strand)."""
+    """Per compact flank `slot` and n: log P(n), or -Float64.max where n is not possible."""
 
     def __init__(out self):
         self.n_count = 0
@@ -276,6 +279,9 @@ struct HomopolymerModel(Copyable, Movable):
         self.table = List[Float64]()
         self.present = List[Bool]()
         self.log_prior = List[Float64]()
+        self.covered = List[Bool]()
+        self.flank_slot = List[Int32]()
+        self.num_slots = 0
         self.n_pad = 0
         self.by_n = List[Float64]()
         self.start = List[Float64]()
@@ -389,33 +395,84 @@ struct HomopolymerModel(Copyable, Movable):
         return 10.0 * log10(0.5 * (10.0 ** (a / 10.0) + 10.0 ** (b / 10.0)))
 
     def _resolve(mut self):
-        """`by_n` (strands 0, 1, and `STRAND_UNKNOWN`) and `start` from `table`, `present` and `log_prior`."""
+        """Compacts `(base, left, right)` flanks into unique slots in `by_n` and `start`, records `covered`,
+        and frees temporary `table` and `present` buffers."""
         comptime W = simd_width_of[DType.float64]()
         self.n_pad = (self.n_count + W - 1) // W * W
-        self.by_n = List[Float64](length=4 * _BY_N_STRANDS * _FLANKS * _FLANKS * self.m_count * self.n_pad, fill=0.0)
-        self.start = List[Float64](length=4 * _FLANKS * _FLANKS * self.n_pad, fill=-Float64.max)
+        self.covered = List[Bool](length=4 * self.n_count, fill=False)
+        self.flank_slot = List[Int32](length=4 * _FLANKS * _FLANKS, fill=0)
+        var slot_base = List[Int]()
+        var slot_left = List[Int]()
+        var slot_right = List[Int]()
         for base in range(4):
+            for n in range(self.n_count):
+                self.covered[base * self.n_count + n] = (
+                    self.present[self._row(base, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
+                    and self.present[self._row(base, 1, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
+                )
+            var star_slot = len(slot_base)
+            slot_base.append(base)
+            slot_left.append(FLANK_UNKNOWN)
+            slot_right.append(FLANK_UNKNOWN)
             for left in range(_FLANKS):
                 for right in range(_FLANKS):
+                    var key = (base * _FLANKS + left) * _FLANKS + right
+                    if left == FLANK_UNKNOWN and right == FLANK_UNKNOWN:
+                        self.flank_slot[key] = Int32(star_slot)
+                        continue
+                    var dedicated = False
                     for n in range(self.n_count):
-                        var at0 = self._offset(base, 0, left, right, n)
-                        var at1 = self._offset(base, 1, left, right, n)
-                        if self.log_prior[n] != -Float64.max and at0 >= 0 and at1 >= 0:
-                            self.start[((base * _FLANKS + left) * _FLANKS + right) * self.n_pad + n] = self.log_prior[n]
-                        for strand in range(2):
-                            var at = at0 if strand == 0 else at1
-                            if at < 0:
-                                continue
-                            for m in range(self.m_count):
-                                self.by_n[self._by_n(base, strand, left, right, m) + n] = self.table[at + m]
-                        if at0 >= 0 and at1 >= 0:
-                            for m in range(self.m_count):
-                                self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, m) + n] = Self._avg_db(
-                                    self.table[at0 + m], self.table[at1 + m]
-                                )
+                        if (
+                            self.present[self._row(base, 0, left, right, n)]
+                            or self.present[self._row(base, 1, left, right, n)]
+                        ):
+                            dedicated = True
+                            break
+                    if dedicated:
+                        var s = len(slot_base)
+                        self.flank_slot[key] = Int32(s)
+                        slot_base.append(base)
+                        slot_left.append(left)
+                        slot_right.append(right)
+                    else:
+                        self.flank_slot[key] = Int32(star_slot)
+        self.num_slots = len(slot_base)
+        self.by_n = List[Float64](length=self.num_slots * _BY_N_STRANDS * self.m_count * self.n_pad, fill=0.0)
+        self.start = List[Float64](length=self.num_slots * self.n_pad, fill=-Float64.max)
+        for s in range(self.num_slots):
+            var base = slot_base[s]
+            var left = slot_left[s]
+            var right = slot_right[s]
+            for n in range(self.n_count):
+                var at0 = self._offset(base, 0, left, right, n)
+                var at1 = self._offset(base, 1, left, right, n)
+                if self.log_prior[n] != -Float64.max and at0 >= 0 and at1 >= 0:
+                    self.start[s * self.n_pad + n] = self.log_prior[n]
+                for strand in range(2):
+                    var at = at0 if strand == 0 else at1
+                    if at < 0:
+                        continue
+                    for m in range(self.m_count):
+                        self.by_n[self._by_n_slot(s, strand, m) + n] = self.table[at + m]
+                if at0 >= 0 and at1 >= 0:
+                    for m in range(self.m_count):
+                        self.by_n[self._by_n_slot(s, STRAND_UNKNOWN, m) + n] = Self._avg_db(
+                            self.table[at0 + m], self.table[at1 + m]
+                        )
+        # Drop dense parse-time buffers now that compact `by_n` / `start` / `covered` hold everything.
+        self.table = List[Float64]()
+        self.present = List[Bool]()
+
+    @inline(.always)
+    def _slot(self, base: Int, left: Int, right: Int) -> Int:
+        return Int(self.flank_slot[(base * _FLANKS + left) * _FLANKS + right])
+
+    @inline(.always)
+    def _by_n_slot(self, slot: Int, strand: Int, m: Int) -> Int:
+        return ((slot * _BY_N_STRANDS + strand) * self.m_count + m) * self.n_pad
 
     def _by_n(self, base: Int, strand: Int, left: Int, right: Int, m: Int) -> Int:
-        return ((((base * _BY_N_STRANDS + strand) * _FLANKS + left) * _FLANKS + right) * self.m_count + m) * self.n_pad
+        return self._by_n_slot(self._slot(base, left, right), strand, m)
 
     def loaded(self) -> Bool:
         return self.n_count > 0
@@ -438,10 +495,7 @@ struct HomopolymerModel(Copyable, Movable):
         """Whether runs of `base` n long are in the model (both strands' `*` rows)."""
         if base < 0 or base > 3 or n < 0 or n >= self.n_count:
             return False
-        return (
-            self.present[self._row(base, 0, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
-            and self.present[self._row(base, 1, FLANK_UNKNOWN, FLANK_UNKNOWN, n)]
-        )
+        return self.covered[base * self.n_count + n]
 
     def log_probability(self, base: Int, left: Int, right: Int, n: Int, m: Int, strand: Int) -> Float64:
         """10 log10 P(m | n): a read on `strand` (0, 1 or `STRAND_UNKNOWN`, the two strands' probabilities
@@ -458,16 +512,12 @@ struct HomopolymerModel(Copyable, Movable):
             or n >= self.n_count
         ):
             return -Float64.max
-        var at0 = self._offset(base, 0, left, right, n)
-        var at1 = self._offset(base, 1, left, right, n)
-        if at0 < 0 or at1 < 0:
+        var slot = self._slot(base, left, right)
+        if self.start[slot * self.n_pad + n] == -Float64.max:
             return -Float64.max
         var k = min(max(m, 0), self.m_count - 1)
-        if strand == 0:
-            return self.table[at0 + k]
-        if strand == 1:
-            return self.table[at1 + k]
-        return Self._avg_db(self.table[at0 + k], self.table[at1 + k])
+        var s = strand if (strand == 0 or strand == 1) else STRAND_UNKNOWN
+        return self.by_n[self._by_n_slot(slot, s, k) + n]
 
     def most_likely(self, base: Int, left: Int, right: Int, lengths: List[Int], strands: List[Int]) -> Int:
         """The run length n most likely given the reads' lengths `lengths` (each on `strands`' strand: 0, 1 or
@@ -492,7 +542,8 @@ struct HomopolymerModel(Copyable, Movable):
             return -1
         # Every n at once, a vector at a time, for strands 0, 1, and STRAND_UNKNOWN alike.
         comptime W = simd_width_of[DType.float64]()
-        var first = ((base * _FLANKS + left) * _FLANKS + right) * self.n_pad
+        var slot = self._slot(base, left, right)
+        var first = slot * self.n_pad
         scores.resize(self.n_pad, 0.0)
         for n in range(self.n_pad):
             scores[n] = self.start[first + n]
@@ -511,7 +562,7 @@ struct HomopolymerModel(Copyable, Movable):
                 cnt[len_k] += 1
             var raw_s = strands[k] if k < len(strands) else STRAND_UNKNOWN
             var s = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
-            var row = rows.unsafe_offset(self._by_n(base, s, left, right, min(len_k, self.m_count - 1)))
+            var row = rows.unsafe_offset(self._by_n_slot(slot, s, min(len_k, self.m_count - 1)))
             var n = 0
             while n < self.n_pad:
                 out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))
@@ -558,9 +609,9 @@ struct HomopolymerModel(Copyable, Movable):
             var sharp_peak = False
             if best_n > 0 and best_n + 1 < self.m_count:
                 # Only treat a low-count dip as a valley when P(m=best_n | best_n) is >= 4x its +/-1 neighbors.
-                var p0 = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n) + best_n]
-                var pl = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n - 1) + best_n]
-                var pr = self.by_n[self._by_n(base, STRAND_UNKNOWN, left, right, best_n + 1) + best_n]
+                var p0 = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n) + best_n]
+                var pl = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n - 1) + best_n]
+                var pr = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n + 1) + best_n]
                 sharp_peak = (p0 - pl >= 6.0) and (p0 - pr >= 6.0)
             var zero_valley = c_best == 0 and left_peak >= 2 and right_peak >= 2
             var dip_valley = (

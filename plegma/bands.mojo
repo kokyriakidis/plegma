@@ -736,6 +736,22 @@ struct PolishScratch(Movable):
         self.edit_workers = List[_EditWorker]()
         self.likely_workers = List[_LikelyWorker]()
 
+    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
+        """Releases oversized polishing DP and path-cache buffers after outlier loci."""
+        if (self.paths.enter.capacity() + self.paths.leave.capacity()) * 4 > max_bytes:
+            self.paths.enter = List[Int32]()
+            self.paths.leave = List[Int32]()
+            self.paths.discord = List[Int32]()
+            self.paths.cover = List[Int32]()
+            self.paths.align_results = List[Optional[Alignment]]()
+        self.paths.worker_aligners = List[Aligner]()
+        self.edit_workers = List[_EditWorker]()
+        self.likely_workers = List[_LikelyWorker]()
+        if self.gains.capacity() * 4 > max_bytes // 2:
+            self.gains = List[Int32]()
+        if self.likely_gains.capacity() * 8 > max_bytes // 2:
+            self.likely_gains = List[Float64]()
+
 
 def _segment_blocks(
     current: List[UInt8],

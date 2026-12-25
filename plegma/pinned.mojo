@@ -100,6 +100,13 @@ struct WindowScratch(Movable):
         self.precomp_letters.clear()
         self.precomp_anchors.clear()
 
+    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
+        self.clear_precomp()
+        self.cached_letters = List[UInt8]()
+        self.has_cached_index = False
+        self.cached_index = ReferenceIndex()
+        self.workers = List[_PinnedWorker]()
+
 
 def _window_nodes_into(
     graph: Graph,
