@@ -519,6 +519,7 @@ def _left_aligned_pass(
     reference: List[UInt8],
     query: List[UInt8],
     right_flank: Bool,
+    allow_adjacent_indel: Bool = False,
 ) -> Tuple[List[Int], Bool]:
     var ops = List[Int]()
     var counts = List[Int]()
@@ -545,14 +546,17 @@ def _left_aligned_pass(
     var moved = False
     var toff = 0
     var qoff = 0
-    for k in range(len(ops)):
+    var k = 0
+    while k < len(ops):
         var op = ops[k]
         var n = counts[k]
         if op == _M:
             toff += n
             qoff += n
+            k += 1
             continue
-        var after = (k + 1 < len(ops) and ops[k + 1] == _M) or (k + 1 == len(ops) and right_flank)
+        var has_next_m = k + 1 < len(ops) and ops[k + 1] == _M
+        var after = has_next_m or (k + 1 < len(ops) and allow_adjacent_indel) or (k + 1 == len(ops) and right_flank)
         if k > 0 and ops[k - 1] == _M and after:
             var before = counts[k - 1]
             var l = 0
@@ -565,17 +569,21 @@ def _left_aligned_pass(
             if l > 0:
                 moved = True
                 counts[k - 1] -= l
-                if k + 1 < len(ops):
+                if has_next_m:
                     counts[k + 1] += l
-                else:
+                elif k + 1 == len(ops):
                     ops.append(_M)
                     counts.append(l)
+                else:
+                    ops.insert(k + 1, _M)
+                    counts.insert(k + 1, l)
                 qoff -= l
                 toff -= l
         if op == _I:
             qoff += n
         else:
             toff += n
+        k += 1
     if not moved:
         return (pairing.copy(), False)
     var out = List[Int](capacity=len(pairing))
@@ -605,7 +613,7 @@ def left_normalise_pairing(
     """
     var cur = pairing.copy()
     while True:
-        var res = _left_aligned_pass(cur, reference, query, allow_trailing)
+        var res = _left_aligned_pass(cur, reference, query, allow_trailing, allow_adjacent_indel=True)
         if not res[1]:
             return cur^
         cur = res[0].copy()

@@ -442,5 +442,29 @@ def test_self_pinned_window_coalescing_recovers_indel() raises:
         assert_true(coalesced[k] == exact[k])
 
 
+def test_left_normalise_pairing_adjacent_opposite_indels() raises:
+    # Case 1: _M -> _I -> _D where the insertion can shift left across a matching base, splitting I and D with M.
+    # ref:   GCAT   (len 4)
+    # query: GCAGT  (raw pairing: 0, 1, -1, 3 -> M2 I1 D1 M1? No: ref="GCAAT", query="GCAAT" with I before D)
+    # ref="ACGT" (0:A 1:C 2:G 3:T), query="ACAT": raw pairing [0, 1, -1, 3] => M(A,C) I(A) D(G) M(T)
+    # Wait: use ref="ACAGT" (len 5), query="ACAGT" where I('A') precedes D('G'): [0,1,-1,2,4]? No, ref pos 3 is 'G'.
+    # ref="CACT" (0:C,1:A,2:C,3:T), query="CAAT": raw pairing [0, 1, -1, 3] (ops: M2, I1, D1, M1).
+    # Before I: query[1]=='A', I is query[2]=='A' -> I shifts left by 1 giving pairing [0, -1, 1, 3] (ops: M1, I1, M1, D1, M1).
+    var ref1 = List[UInt8]("CACT".as_bytes())
+    var qry1 = List[UInt8]("CAAT".as_bytes())
+    var raw1: List[Int] = [0, 1, -1, 3]
+    var got1 = left_normalise_pairing(raw1, ref1, qry1, allow_trailing=True)
+    var exp1: List[Int] = [0, -1, 1, 3]
+    assert_true(got1 == exp1)
+    # Case 2: multi-base _M -> _I -> _D shift left through a homopolymer run.
+    # ref="CAAAT" (len 5), query="CAAAAT" (len 6) with I('A') and D('A')? No, ref="CAAACT" (len 6), query="CAAAAT" (len 6).
+    var ref2 = List[UInt8]("CAAACT".as_bytes())
+    var qry2 = List[UInt8]("CAAAAT".as_bytes())
+    var raw2: List[Int] = [0, 1, 2, 3, -1, 5]
+    var got2 = left_normalise_pairing(raw2, ref2, qry2, allow_trailing=True)
+    var exp2: List[Int] = [0, -1, 1, 2, 3, 5]
+    assert_true(got2 == exp2)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
