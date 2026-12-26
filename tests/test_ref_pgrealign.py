@@ -183,6 +183,70 @@ class TestRealWorldRefPgrealign(unittest.TestCase):
         self.assertEqual(rows[0].replace("-", ""), "ACGTNACGTACGT")
         self.assertEqual(rows[1].replace("-", ""), "ACGTRACGYACGT")
 
+    def test_centre_longest_and_max_excess(self):
+        by_id = {c["id"]: c for c in self.cases}
+        for rid, min_ratio in (("TR_chr20_66205689", 3.0), ("TR_chr20_0", 2.0), ("L012184", 1.5)):
+            c = by_id[rid]
+            r_ref = plegma_pgrealign.realign_package(
+                c, preset="pgrealign", centre="ref", min_share=0.0, max_exact_cells=100_000_000, threads=2
+            )
+            r_lng = plegma_pgrealign.realign_package(
+                c, preset="pgrealign", centre="longest", min_share=0.0, max_exact_cells=100_000_000, threads=2
+            )
+            self.assertEqual(r_lng["status"], "ok")
+            longest_id = max(c["alleles"], key=lambda a: (len(a["seq"]), int(a.get("weight", 1))))["id"]
+            self.assertEqual(r_lng["centre"], longest_id)
+            self.assertGreaterEqual(r_ref["columns"] / r_lng["columns"], min_ratio)
+            members = {a["id"]: a["seq"].upper() for a in c["alleles"]}
+            members.update({fr["id"]: fr["seq"].upper() for fr in c.get("fragments", [])})
+            _induced_graph_roundtrip(r_lng["rows"], members)
+        # max_excess triggers medoid fallback when ref excess exceeds threshold.
+        c_he = by_id["TR_chr20_25850981"]
+        ex = plegma_pgrealign.excess(c_he, c_he["ref"])
+        self.assertGreater(ex, 0.2)
+        r_fb = plegma_pgrealign.realign_package(
+            c_he,
+            preset="pgrealign",
+            centre="ref",
+            max_excess=0.2,
+            min_share=0.0,
+            max_exact_cells=100_000_000,
+            threads=2,
+        )
+        self.assertEqual(r_fb["status"], "ok")
+        r_med = plegma_pgrealign.realign_package(
+            c_he,
+            preset="pgrealign",
+            centre="medoid",
+            min_share=0.0,
+            max_exact_cells=100_000_000,
+            threads=2,
+        )
+        self.assertEqual(r_fb["centre"], r_med["centre"])
+        with self.assertRaises(ValueError):
+            plegma_pgrealign.realign_package(c_he, centre="bogus")
+
+    def test_self_pinned_coalescing_quality(self):
+        by_id = {c["id"]: c for c in self.cases}
+        c = by_id["TR_chr20_65507481"]
+        r_cap = plegma_pgrealign.realign_package(
+            c, preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+        )
+        r_unc = plegma_pgrealign.realign_package(
+            c, preset="pgrealign", min_share=0.0, max_exact_cells=0, threads=4
+        )
+        self.assertEqual(r_cap["status"], "ok")
+        self.assertEqual(r_unc["status"], "ok")
+        self.assertLessEqual(abs(r_cap["columns"] - r_unc["columns"]), 100)
+        c2 = by_id["L015347"]
+        r2_cap = plegma_pgrealign.realign_package(
+            c2, preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+        )
+        r2_unc = plegma_pgrealign.realign_package(
+            c2, preset="pgrealign", min_share=0.0, max_exact_cells=0, threads=4
+        )
+        self.assertLessEqual(r2_cap["columns"] - r2_unc["columns"], 500)
+
 
 def _run_bench():
     abpoa = shutil.which("abpoa")

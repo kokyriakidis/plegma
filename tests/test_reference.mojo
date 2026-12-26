@@ -416,5 +416,31 @@ def test_max_exact_cells_auto_self_pin_is_deterministic_and_spells() raises:
         assert_equal(len(r1[k]), len(r1[0]))
 
 
+def test_self_pinned_window_coalescing_recovers_indel() raises:
+    seed(202)
+    var left = _random(1200)
+    var mid = _random(40)
+    var right = _random(1200)
+    var ref_seq = List[UInt8]()
+    ref_seq.extend(left.copy())
+    ref_seq.extend(mid.copy())
+    ref_seq.extend(mid.copy())
+    ref_seq.extend(right.copy())
+    # Delete one copy of `mid` plus add a nearby SNP so self-pins land close to the indel.
+    var alt_seq = List[UInt8]()
+    alt_seq.extend(left^)
+    alt_seq.extend(mid^)
+    var right_mut = _mutated(right, 0.005)
+    alt_seq.extend(right_mut^)
+    var seqs: List[List[UInt8]] = [ref_seq.copy(), alt_seq.copy()]
+    var costs = pgrealign_costs()
+    var exact = on_reference(seqs, costs, threads=1, max_exact_cells=0)
+    var coalesced = on_reference(seqs, costs, threads=2, max_exact_cells=1_000_000)
+    assert_equal(len(coalesced[0]), len(exact[0]))
+    for k in range(2):
+        assert_true(_ungapped(coalesced[k]) == seqs[k])
+        assert_true(coalesced[k] == exact[k])
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

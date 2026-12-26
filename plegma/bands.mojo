@@ -32,6 +32,10 @@ comptime OUTLIER = 0.3
 polishing."""
 comptime MIN_OUTLIER_SPAN = 20
 """Minimum span floor for outlier filtering so 1-6 bp variants or empty reads on tiny windows are never dropped."""
+comptime SHORT_INDEL_OUTLIER_SPAN = 50
+"""Maximum aligned span for retaining `BOTH`-anchored reads whose edits are nearly pure length differences (STRs)."""
+comptime SHORT_INDEL_MAX_EXCESS = 1
+"""Maximum non-length edits (`cost - abs(r_span - q_span)`) allowed by the short-window pure-indel outlier guard."""
 comptime MAX_KEEP_ALL_SPAN = 200
 """Maximum initial consensus length for keeping a majority of BOTH-anchored reads that exceed `OUTLIER`; prevents
 disabling outlier filtering on multi-kb noisy repeat arrays."""

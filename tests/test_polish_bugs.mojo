@@ -400,7 +400,42 @@ def test_b13_without_outliers_never_collapses_long_window_to_singleton() raises:
         members.append(1 + i)
     var start = List[UInt8](true_str.as_bytes())
     var out = polish(start, seqs, members, rounds=50, likely_rounds=0)
-    assert_true(len(out) < true_str.byte_length(), String(t"expected majority to pull consensus shorter, got {len(out)}"))
+    assert_true(
+        len(out) < true_str.byte_length(), String(t"expected majority to pull consensus shorter, got {len(out)}")
+    )
+
+
+def test_b14_short_str_pure_indel_reads_not_dropped_as_outliers() raises:
+    """B14. On short STR windows (<= SHORT_INDEL_OUTLIER_SPAN), BOTH-anchored reads whose edits are pure length
+    differences (<= SHORT_INDEL_MAX_EXCESS non-length edits) are retained instead of dropped as outliers, allowing
+    edit-distance polishing to reach the true optimum (chr20_33210619 / chr21_38064254)."""
+    var raw: List[String] = [
+        "GAGAGAGAGAGAGACAGAGAG",
+        "GAGAGAGAGAGAGACAGAGAG",
+        "GAGAGAGAGAGAGACAGAGAG",
+        "GAGAGAGAGAGAGAGACAGAGAGAG",
+        "GAGAGAGAGAGAGAGACAGAGAGAG",
+        "GAGAGAGAGAGAGACAGAG",
+        "GAGAGAGAGAGAGACAGAG",
+        "GAGAGAGAGAGAGAGAGACAGAGAG",
+        "GAGAGAGAGAGAC",
+        "GAGAGAGAGACAGAGAG",
+        "GAGAGAGAGAGAGACAGAGAGAG",
+        "GAGAGAGAGACAGAGAGAGAGAG",
+        "GAGAGAGAGACAGAGAGAGAG",
+        "GAGAGAGAGAGAGAGAGAGACAGAGAGAGAGAG",
+        "GAGAGAGAGAGAGAGAG",
+        "GAGAGAGAGAGAGAGA",
+        "GAGAGAGAGAGAGACAG",
+    ]
+    var seqs = List[List[UInt8]]()
+    var members = List[Int]()
+    for i in range(len(raw)):
+        seqs.append(List[UInt8](raw[i].as_bytes()))
+        members.append(i)
+    var start = List[UInt8]("GAGAGAGAGAGAGAGAGAGACAGAGAGAG".as_bytes())
+    var out = polish(start, seqs, members, rounds=50, likely_rounds=20)
+    assert_equal(String(StringSpan(unsafe_from_utf8=Span(out))), "GAGAGAGAGAGAGACAGAGAG")
 
 
 def main() raises:

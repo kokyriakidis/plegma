@@ -341,8 +341,8 @@
     },
     {
       "id": "chr20_33210619_33210654_0_114948097_114948171",
-      "description": "str p=2 rspan=14 motif=GA edit_suboptimal (se_truth=60 se_edit=86 se_plg=86, gap=+26, d_e=4 d_p=4, len=21, reads=17): chr20:33210619-33210654.0.114948097_114948171",
-      "status": "xfail",
+      "description": "str p=2 rspan=14 motif=GA fixed_short_indel_outlier (se_truth=60 se_edit=86 se_plg=86, gap=+26, d_e=4 d_p=4, len=21, reads=17): chr20:33210619-33210654.0.114948097_114948171",
+      "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr20:33210619-33210654.0.114948097_114948171",
       "input": {
@@ -746,7 +746,7 @@
     },
     {
       "id": "chr20_5478449_5478479_0_110825568_110825651",
-      "description": "str p=2 rspan=16 motif=TA edit_suboptimal (se_truth=110 se_edit=123 se_plg=123, gap=+13, d_e=6 d_p=6, len=30, reads=15): chr20:5478449-5478479.0.110825568_110825651",
+      "description": "str p=2 rspan=16 motif=TA likely_suboptimal (se_truth=110 se_edit=109 se_plg=123, gap=+13, d_e=2 d_p=6, len=30, reads=15): chr20:5478449-5478479.0.110825568_110825651",
       "status": "xfail",
       "kind": "consensus",
       "source": "vg_call:chr20:5478449-5478479.0.110825568_110825651",
@@ -1451,8 +1451,8 @@
     },
     {
       "id": "chr21_38064254_38064263_1_122170304_122170334",
-      "description": "str p=2 rspan=12 motif=GA edit_suboptimal (se_truth=43 se_edit=44 se_plg=44, gap=+1, d_e=1 d_p=1, len=13, reads=18): chr21:38064254-38064263.1.122170304_122170334",
-      "status": "xfail",
+      "description": "str p=2 rspan=12 motif=GA fixed_short_indel_outlier (se_truth=43 se_edit=44 se_plg=44, gap=+1, d_e=1 d_p=1, len=13, reads=18): chr21:38064254-38064263.1.122170304_122170334",
+      "status": "pass",
       "kind": "consensus",
       "source": "vg_call:chr21:38064254-38064263.1.122170304_122170334",
       "input": {

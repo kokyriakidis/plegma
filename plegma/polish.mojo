@@ -18,6 +18,8 @@ from .bands import (
     MAX_KEEP_ALL_SPAN,
     MIN_OUTLIER_SPAN,
     OUTLIER,
+    SHORT_INDEL_MAX_EXCESS,
+    SHORT_INDEL_OUTLIER_SPAN,
     REPEAT_DISTANCE,
     REPEAT_K,
     SLOTS,
@@ -958,10 +960,15 @@ def _without_outliers(
     for k in range(count):
         var r = unique[k]
         ref found = realigned.found[r].value()
-        var extent = max(found.reference_end - found.reference_start, found.query_end - found.query_start)
-        var out_k = Float64(found.cost) > OUTLIER * Float64(max(MIN_OUTLIER_SPAN, extent))
-        is_out[k] = out_k
+        var r_span = found.reference_end - found.reference_start
+        var q_span = found.query_end - found.query_start
+        var extent = max(r_span, q_span)
+        var excess = found.cost - abs(r_span - q_span)
         var is_both = len(anchors) == 0 or anchors[r] == BOTH
+        var out_k = Float64(found.cost) > OUTLIER * Float64(max(MIN_OUTLIER_SPAN, extent))
+        if out_k and is_both and extent <= SHORT_INDEL_OUTLIER_SPAN and excess <= SHORT_INDEL_MAX_EXCESS:
+            out_k = False
+        is_out[k] = out_k
         if is_both:
             both_members += weight[k]
             if not out_k:

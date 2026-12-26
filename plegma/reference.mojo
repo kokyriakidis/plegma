@@ -199,6 +199,71 @@ def _window_hash(ref_slice: Span[UInt8, _], q_slice: Span[UInt8, _]) -> UInt64:
     return h1 ^ (h2 * UInt64(0xBF58476D1CE4E5B9) + UInt64(0x9E3779B97F4A7C15) + (h1 << 6) + (h1 >> 2))
 
 
+def _is_long_exact_window(
+    ref_span: Span[UInt8, _],
+    q_span: Span[UInt8, _],
+    r0: Int,
+    r1: Int,
+    q0: Int,
+    q1: Int,
+    min_len: Int = 64,
+) -> Bool:
+    return (r1 - r0) == (q1 - q0) and (r1 - r0) >= min_len and ref_span[r0:r1] == q_span[q0:q1]
+
+
+def _coalesce_target_windows(
+    ref_span: Span[UInt8, _],
+    q_span: Span[UInt8, _],
+    found_pins: Pins,
+    ref_len: Int,
+    q_len: Int,
+    coalesce_cells: Int,
+) -> List[_WindowRef]:
+    """Coalesces consecutive non-long-exact windows between >=64bp exact anchors when an indel is present or the merged
+    box is small (<= 2M cells) and total cells stay within `coalesce_cells`."""
+    var n_pins = len(found_pins.r)
+    var n_raw = n_pins + 1
+    var raw = List[_WindowRef](capacity=n_raw)
+    var r0 = 0
+    var q0 = 0
+    for m in range(n_raw):
+        var r1 = found_pins.r[m] if m < n_pins else ref_len
+        var q1 = found_pins.q[m] if m < n_pins else q_len
+        raw.append(_WindowRef(r0, r1, q0, q1, 0))
+        r0 = r1
+        q0 = q1
+    var out = List[_WindowRef](capacity=n_raw)
+    var i = 0
+    while i < n_raw:
+        var w = raw[i].copy()
+        if _is_long_exact_window(ref_span, q_span, w.r0, w.r1, w.q0, w.q1):
+            out.append(w^)
+            i += 1
+            continue
+        var cr0 = w.r0
+        var cr1 = w.r1
+        var cq0 = w.q0
+        var cq1 = w.q1
+        var has_indel = (cr1 - cr0) != (cq1 - cq0)
+        var j = i + 1
+        while j < n_raw:
+            var nw = raw[j].copy()
+            if _is_long_exact_window(ref_span, q_span, nw.r0, nw.r1, nw.q0, nw.q1):
+                break
+            var next_indel = (nw.r1 - nw.r0) != (nw.q1 - nw.q0)
+            var merged_cells = (nw.r1 - cr0) * (nw.q1 - cq0)
+            if merged_cells <= coalesce_cells and (has_indel or next_indel or merged_cells <= 2_000_000):
+                cr1 = nw.r1
+                cq1 = nw.q1
+                has_indel = has_indel or next_indel
+                j += 1
+            else:
+                break
+        out.append(_WindowRef(cr0, cr1, cq0, cq1, 0))
+        i = j
+    return out^
+
+
 def _pairings_pinned_subset(
     seqs: List[List[UInt8]],
     distinct: List[Int],
@@ -209,6 +274,7 @@ def _pairings_pinned_subset(
     max_memory: Int,
     full_left_norm: Bool,
     mut partner: List[List[Int]],
+    coalesce_cells: Int = 0,
 ) raises:
     """Aligns `targets` (indices into `distinct`, >= 1) to `seqs[distinct[0]]` using minimap2 pins, cross-allele
     exact window deduplication, and flat largest-first parallel scheduling, writing into `partner[d]`.
@@ -308,14 +374,28 @@ def _pairings_pinned_subset(
         ref q = seqs[distinct[d]]
         var q_len = len(q)
         var q_span = Span(q)
-        var n_pins = len(found[idx].r)
-        var n_win = n_pins + 1
+        var bounds: List[_WindowRef]
+        if coalesce_cells > 0:
+            bounds = _coalesce_target_windows(ref_span, q_span, found[idx], ref_len, q_len, coalesce_cells)
+        else:
+            var n_pins = len(found[idx].r)
+            var n_win = n_pins + 1
+            bounds = List[_WindowRef](capacity=n_win)
+            var r0 = 0
+            var q0 = 0
+            for m in range(n_win):
+                var r1 = found[idx].r[m] if m < n_pins else ref_len
+                var q1 = found[idx].q[m] if m < n_pins else q_len
+                bounds.append(_WindowRef(r0, r1, q0, q1, 0))
+                r0 = r1
+                q0 = q1
+        var n_win = len(bounds)
         var wlist = List[_WindowRef](capacity=n_win)
-        var r0 = 0
-        var q0 = 0
         for m in range(n_win):
-            var r1 = found[idx].r[m] if m < n_pins else ref_len
-            var q1 = found[idx].q[m] if m < n_pins else q_len
+            var r0 = bounds[m].r0
+            var r1 = bounds[m].r1
+            var q0 = bounds[m].q0
+            var q1 = bounds[m].q1
             total_windows += 1
             if q1 == q0:
                 wlist.append(_WindowRef(r0, r1, q0, q1, -3))
@@ -352,8 +432,6 @@ def _pairings_pinned_subset(
                     unique_windows.append(_UniqueWindow(d, r0, r1, q0, q1))
                     buckets[h] = uid
                 wlist.append(_WindowRef(r0, r1, q0, q1, uid))
-            r0 = r1
-            q0 = q1
         all_refs[idx] = wlist^
 
     var trace = Trace()
@@ -605,6 +683,7 @@ def _pairings(
             max_memory,
             full_left_norm=True,
             partner=partner,
+            coalesce_cells=min(max_exact_cells, 50_000_000),
         )
 
     if len(exact_targets) > 0:
@@ -720,6 +799,7 @@ def _fall_back(
             max_memory,
             full_left_norm=True,
             partner=partner,
+            coalesce_cells=min(max_exact_cells, 50_000_000),
         )
 
     if len(exact_targets) > 0:

@@ -175,6 +175,16 @@ class PlegmaAligner:
         return [self(list(g), banded=banded, seeded=seeded) for g in groups]
 
 
+def excess(pkg: dict, aid: str) -> float:
+    """Share of haplotypes' bases in `pkg` beyond the length of allele `aid` (matches pgrealign.realign.excess)."""
+    alleles = pkg.get("alleles", [])
+    n = len(next(a["seq"] for a in alleles if a["id"] == aid))
+    total = sum(int(a.get("weight", 1)) * len(a["seq"]) for a in alleles)
+    if total <= 0:
+        return 0.0
+    return sum(int(a.get("weight", 1)) * max(0, len(a["seq"]) - n) for a in alleles) / total
+
+
 def realign_package(
     pkg: dict,
     *,
@@ -185,6 +195,7 @@ def realign_package(
     reference: Optional[Dict[str, str]] = None,
     flank_bp: int = 1500,
     centre: str = "ref",
+    max_excess: Optional[float] = None,
     min_share: Optional[float] = 0.5,
     max_exact_cells: int = 100_000_000,
     max_memory: int = 0,
@@ -192,6 +203,8 @@ def realign_package(
     fragment_global: bool = True,
 ) -> dict:
     """Drop-in replacement for `pgrealign.realign.realign_package` returning the exact `msas.jsonl.gz` schema."""
+    if centre not in ("ref", "medoid", "longest"):
+        raise ValueError(f"centre must be 'ref', 'medoid', or 'longest', not {centre!r}")
     t0 = time.perf_counter()
     res: dict = {"id": pkg["id"], "method": f"plegma_{preset}"}
     alleles = pkg.get("alleles", [])
@@ -209,8 +222,12 @@ def realign_package(
             ref_id = pkg["ref"]
             for i, a in enumerate(alleles):
                 if a["id"] == ref_id and weights[i] > 0:
-                    ci = i
+                    if max_excess is None or excess(pkg, ref_id) <= max_excess:
+                        ci = i
                     break
+        elif centre == "longest":
+            cands = [i for i in range(len(alleles)) if weights[i] > 0] or list(range(len(alleles)))
+            ci = max(cands, key=lambda i: (len(seqs[i]), weights[i], -i))
         counts = [kmer_counts(s) for s in seqs] if (ci is None or min_share) else None
         if ci is None:
             ci = medoid_index(seqs, weights, counts=counts)

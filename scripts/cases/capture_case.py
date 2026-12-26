@@ -161,18 +161,22 @@ def capture_from_vg_row(
 ) -> Path:
     """Capture a failing vg_call row dict into tests/cases/vg_call/<id>.json."""
     cid = _slugify(case_id or str(row.get("locus") or row.get("id") or "vg_call_case"))
-    seqs = row.get("sequences") or row.get("reads") or []
+    raw_seqs = row.get("sequences") or row.get("reads") or []
+    seqs = ["" if str(s) == "*" else str(s) for s in raw_seqs]
     anchors = row.get("anchors")
     strands = row.get("strands")
     desc = str(row.get("description") or f"Captured vg_call failure at {cid}")
     expect: dict[str, Any] = {"must_be_deterministic": True, "allow_empty": False}
     if row.get("expected_consensus"):
         ec = row["expected_consensus"]
-        expect["consensus"] = list(ec) if isinstance(ec, list) else [str(ec)]
+        ec_list = ["" if str(x) == "*" else str(x) for x in (ec if isinstance(ec, list) else [ec])]
+        expect["consensus"] = ec_list
+        if any(x == "" for x in ec_list):
+            expect["allow_empty"] = True
     case = build_case_dict(
         case_id=cid,
         description=desc,
-        sequences=[str(s) for s in seqs],
+        sequences=seqs,
         kind=str(row.get("kind") or "consensus"),
         status=status,
         source=str(row.get("source") or "vg_call"),
