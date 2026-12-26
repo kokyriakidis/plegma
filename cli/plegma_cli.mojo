@@ -24,6 +24,8 @@ from plegma.poa import poa_with_scratch
 from plegma.polish import polish
 from plegma.reference import (
     asm5_costs,
+    PGREALIGN_AMBIG_COST,
+    ambig_cost_from_scores,
     costs_from_scores,
     on_reference,
     pgrealign_costs,
@@ -154,6 +156,7 @@ def _ref(records: Records, options: Options, run_threads: Int) raises -> Aligned
             flanks.append(upper(given.seq(r)))
     var costs: Costs
     var fb: Optional[Costs] = None
+    var ambig_cost = -1
     if options.ref_custom_scoring:
         costs = costs_from_scores(
             options.ref_match,
@@ -163,8 +166,10 @@ def _ref(records: Records, options: Options, run_threads: Int) raises -> Aligned
             options.ref_open2,
             options.ref_extend2,
         )
+        ambig_cost = ambig_cost_from_scores(options.ref_match)
     elif options.ref_preset == "pgrealign":
         costs = pgrealign_costs()
+        ambig_cost = PGREALIGN_AMBIG_COST
     else:
         costs = asm5_costs()
         if not options.ref_no_fallback:
@@ -176,6 +181,7 @@ def _ref(records: Records, options: Options, run_threads: Int) raises -> Aligned
         fb,
         flanks,
         max_exact_cells=options.ref_max_exact_cells,
+        ambig_cost=ambig_cost,
     )
     var rows = List[String]()
     var shown = List[Int]()

@@ -26,7 +26,9 @@ from plegma.reference import (
     FRAG_INTERNAL,
     FRAG_LEFT,
     FRAG_RIGHT,
+    PGREALIGN_AMBIG_COST,
     REFERENCE_MEMORY,
+    ambig_cost_from_scores,
     asm5_costs,
     costs_from_scores,
     on_reference,
@@ -1335,6 +1337,7 @@ def plegma_ref_msa_ex(
             flanks.append(_flank(right_flank, right_flank_length, "right"))
         var costs: Costs
         var fb: Optional[Costs] = None
+        var ambig_cost = -1
         if opts.mismatch > 0:
             costs = costs_from_scores(
                 Int(opts.match_score),
@@ -1344,10 +1347,12 @@ def plegma_ref_msa_ex(
                 Int(opts.gap_open2),
                 Int(opts.gap_extend2),
             )
+            ambig_cost = ambig_cost_from_scores(Int(opts.match_score))
             if opts.fallback != 0 and opts.preset == 0:
                 fb = pgrealign_costs()
         elif opts.preset == 1:
             costs = pgrealign_costs()
+            ambig_cost = PGREALIGN_AMBIG_COST
         elif opts.preset == 0:
             costs = asm5_costs()
             if opts.fallback != 0:
@@ -1365,6 +1370,7 @@ def plegma_ref_msa_ex(
                 flanks,
                 max_memory=max_mem,
                 max_exact_cells=max_cells,
+                ambig_cost=ambig_cost,
             )
         else:
             var out = on_reference_with_fragments(
@@ -1378,6 +1384,7 @@ def plegma_ref_msa_ex(
                 fragment_global=(opts.fragment_global != 0),
                 max_memory=max_mem,
                 max_exact_cells=max_cells,
+                ambig_cost=ambig_cost,
             )
             var total = len(out[0]) + len(out[1])
             result.parts = List[List[UInt8]](capacity=total)

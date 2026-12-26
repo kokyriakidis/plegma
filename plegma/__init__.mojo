@@ -122,6 +122,7 @@ from .poa import (
     poa_with_scratch,
 )
 from .polish import polish, polish_with_scratch
+from .ambig_dp import PGREALIGN_AMBIG_COST, ambig_cost_from_scores
 from .reference import (
     FRAG_INTERNAL,
     FRAG_LEFT,

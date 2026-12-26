@@ -15,6 +15,7 @@ from std.collections import Dict
 from karan import Aligner, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
+from .ambig_dp import PGREALIGN_AMBIG_COST, align_two_piece_ambig, ambig_cost_from_scores, has_ambig
 from .cigar import GAP, pairing_from_cigar
 from .dedup import SeqDedup, seq_hash
 from .pins import (
@@ -120,6 +121,7 @@ def on_reference(
     flanks: List[List[UInt8]] = List[List[UInt8]](),
     max_memory: Int = REFERENCE_MEMORY,
     max_exact_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises -> List[List[UInt8]]:
     """The MSA of `seqs` anchored on the first, the reference: every other distinct sequence aligned to it exactly
     (or pinned with `flanks`) in parallel over `threads`, fallback re-aligned in parallel when triggered, and
@@ -146,7 +148,7 @@ def on_reference(
             REFERENCE,
             t"{n} sequences ({len(distinct)} distinct), reference {len(seqs[0])} letters; {kind}, {threads} threads",
         )
-    var partner = _pairings(seqs, distinct, costs, threads, flanks, max_memory, max_exact_cells)
+    var partner = _pairings(seqs, distinct, costs, threads, flanks, max_memory, max_exact_cells, ambig_cost)
     if not pinned:
         if case .some(fb) = fallback:
             _fall_back(
@@ -157,6 +159,7 @@ def on_reference(
                 threads,
                 max_memory,
                 max_exact_cells,
+                ambig_cost,
             )
     var rows_of = _on_reference_columns(
         seqs,
@@ -167,6 +170,7 @@ def on_reference(
         threads,
         max_memory,
         max_exact_cells,
+        ambig_cost,
     )
     var out = List[List[UInt8]](capacity=n)
     for k in range(n):
@@ -209,6 +213,120 @@ def _is_long_exact_window(
     min_len: Int = 64,
 ) -> Bool:
     return (r1 - r0) == (q1 - q0) and (r1 - r0) >= min_len and ref_span[r0:r1] == q_span[q0:q1]
+
+
+def _prune_detour_pins(
+    found_pins: Pins,
+    ref_len: Int,
+    q_len: Int,
+    detour_window_cells: Int,
+    island_window_cells: Int,
+) -> Pins:
+    """Drops intermediate self-pins across (1) compensating diagonal detours up to `detour_window_cells` or
+    (2) isolated <= 1 kb repeat islands flanked by two >= 500 bp gaps up to `island_window_cells`."""
+    var n = len(found_pins.r)
+    if n < 2:
+        var copy_out = Pins()
+        for k in range(n):
+            copy_out.r.append(found_pins.r[k])
+            copy_out.q.append(found_pins.q[k])
+        return copy_out^
+    var pr = List[Int](capacity=n + 2)
+    var pq = List[Int](capacity=n + 2)
+    pr.append(0)
+    pq.append(0)
+    for k in range(n):
+        pr.append(found_pins.r[k])
+        pq.append(found_pins.q[k])
+    pr.append(ref_len)
+    pq.append(q_len)
+    var diag = List[Int](capacity=n + 2)
+    for k in range(n + 2):
+        diag.append(pq[k] - pr[k])
+    var jump = List[Int](length=n + 2, fill=0)
+    for k in range(1, n + 2):
+        jump[k] = diag[k] - diag[k - 1]
+
+    var out = Pins()
+    var i = 0
+    while i <= n:
+        if i >= 1:
+            out.r.append(pr[i])
+            out.q.append(pq[i])
+        if i < n and abs(jump[i + 1]) >= 40:
+            var j1_abs = abs(jump[i + 1])
+            var sum_abs = j1_abs
+            var best_j = -1
+            for j in range(i + 2, n + 2):
+                var dr = pr[j] - pr[i]
+                var dq = pq[j] - pq[i]
+                if dq > 0 and dr > island_window_cells // dq:
+                    break
+                var aj = abs(jump[j])
+                sum_abs += aj
+                var overshoot = sum_abs - abs(diag[j] - diag[i])
+                var fits_detour = (dq == 0) or (dr <= detour_window_cells // dq)
+                if overshoot >= 40 and fits_detour:
+                    best_j = j
+                if (
+                    j1_abs >= 500
+                    and aj >= 500
+                    and (pr[j - 1] - pr[i + 1] <= 1024)
+                    and (pq[j - 1] - pq[i + 1] <= 1024)
+                ):
+                    best_j = j
+            if best_j > 0:
+                i = best_j
+                continue
+        i += 1
+    return out^
+
+
+def _gap_cost(costs: Costs, length: Int, is_del: Bool) -> Int:
+    if length <= 0:
+        return 0
+    var o1 = costs.deletion_opening if is_del else costs.opening
+    var e1 = costs.deletion_extension if is_del else costs.extension
+    var c1 = o1 + length * e1
+    if costs.pieces() == 2:
+        var o2 = costs.deletion_opening2 if is_del else costs.opening2
+        var e2 = costs.deletion_extension2 if is_del else costs.extension2
+        var c2 = o2 + length * e2
+        if c2 < c1:
+            return c2
+    return c1
+
+
+def _pairing_cost(
+    reference: Span[UInt8, _],
+    query: Span[UInt8, _],
+    pairing: List[Int],
+    costs: Costs,
+) -> Int:
+    """Exact `karan.Costs` minimization cost of `pairing` against `reference` and `query`."""
+    var total = 0
+    var next_ref = 0
+    var ins_run = 0
+    var ref_len = len(reference)
+    var q_len = len(query)
+    for j in range(q_len):
+        var p = pairing[j]
+        if p < 0:
+            ins_run += 1
+            continue
+        if ins_run > 0:
+            total += _gap_cost(costs, ins_run, False)
+            ins_run = 0
+        if p > next_ref:
+            total += _gap_cost(costs, p - next_ref, True)
+        if reference[p] != query[j]:
+            total += costs.mismatch
+        next_ref = p + 1
+    if ins_run > 0:
+        total += _gap_cost(costs, ins_run, False)
+    if ref_len > next_ref:
+        total += _gap_cost(costs, ref_len - next_ref, True)
+    return total
 
 
 def _coalesce_target_windows(
@@ -275,6 +393,7 @@ def _pairings_pinned_subset(
     full_left_norm: Bool,
     mut partner: List[List[Int]],
     coalesce_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises:
     """Aligns `targets` (indices into `distinct`, >= 1) to `seqs[distinct[0]]` using minimap2 pins, cross-allele
     exact window deduplication, and flat largest-first parallel scheduling, writing into `partner[d]`.
@@ -376,7 +495,10 @@ def _pairings_pinned_subset(
         var q_span = Span(q)
         var bounds: List[_WindowRef]
         if coalesce_cells > 0:
-            bounds = _coalesce_target_windows(ref_span, q_span, found[idx], ref_len, q_len, coalesce_cells)
+            var detour_cells = min(coalesce_cells * 2, 100_000_000)
+            var island_cells = min(coalesce_cells * 12, 600_000_000)
+            var pruned = _prune_detour_pins(found[idx], ref_len, q_len, detour_cells, island_cells)
+            bounds = _coalesce_target_windows(ref_span, q_span, pruned, ref_len, q_len, coalesce_cells)
         else:
             var n_pins = len(found[idx].r)
             var n_win = n_pins + 1
@@ -463,7 +585,8 @@ def _pairings_pinned_subset(
         sort(win_order)
         win_order.reverse()
         var w_workers = thread_count(threads, n_uniq)
-        var win_mem = min(PIN_MEMORY, max_memory)
+        var base_mem = min(PIN_MEMORY, max_memory)
+        var win_mem = base_mem if w_workers <= 1 else min(base_mem, max(256 << 20, max_memory // w_workers))
         if w_workers > 1 and n_uniq >= 2:
             var out_p = uniq_pairings.unsafe_ptr()
             var failed = List[Bool](length=n_uniq, fill=False)
@@ -481,6 +604,7 @@ def _pairings_pinned_subset(
                 imm distinct,
                 imm costs,
                 imm win_mem,
+                imm ambig_cost,
                 imm out_p,
                 imm flags_p,
             }:
@@ -492,6 +616,13 @@ def _pairings_pinned_subset(
                     var u = Int(win_order[k] & 0xFFFFF)
                     var uw = unique_windows[u].copy()
                     try:
+                        var rs = Span(seqs[distinct[0]])[uw.r0 : uw.r1]
+                        var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
+                        if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
+                            var amb = align_two_piece_ambig(rs, qs, costs, ambig_cost, win_mem)
+                            if amb:
+                                out_p[unsafe_offset=u] = amb.value().copy()
+                                continue
                         out_p[unsafe_offset=u] = align_window_relative(
                             aligner,
                             seqs[distinct[0]],
@@ -517,6 +648,13 @@ def _pairings_pinned_subset(
                 for u in range(n_uniq):
                     if failed[u]:
                         var uw = unique_windows[u].copy()
+                        var rs = Span(reference)[uw.r0 : uw.r1]
+                        var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
+                        if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
+                            var amb = align_two_piece_ambig(rs, qs, costs, ambig_cost, win_mem)
+                            if amb:
+                                uniq_pairings[u] = amb.value().copy()
+                                continue
                         uniq_pairings[u] = align_window_relative(
                             aligner,
                             reference,
@@ -533,6 +671,13 @@ def _pairings_pinned_subset(
             for k in range(n_uniq):
                 var u = Int(win_order[k] & 0xFFFFF)
                 var uw = unique_windows[u].copy()
+                var rs = Span(reference)[uw.r0 : uw.r1]
+                var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
+                if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
+                    var amb = align_two_piece_ambig(rs, qs, costs, ambig_cost, win_mem)
+                    if amb:
+                        uniq_pairings[u] = amb.value().copy()
+                        continue
                 uniq_pairings[u] = align_window_relative(
                     aligner,
                     reference,
@@ -633,6 +778,7 @@ def _pairings(
     flanks: List[List[UInt8]],
     max_memory: Int = REFERENCE_MEMORY,
     max_exact_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises -> List[List[Int]]:
     """For each distinct sequence, the reference letter each of its letters pairs with (-1: inserted)."""
     var n_dist = len(distinct)
@@ -659,6 +805,7 @@ def _pairings(
             max_memory,
             full_left_norm=False,
             partner=partner,
+            ambig_cost=ambig_cost,
         )
         return partner^
 
@@ -684,6 +831,7 @@ def _pairings(
             full_left_norm=True,
             partner=partner,
             coalesce_cells=min(max_exact_cells, 50_000_000),
+            ambig_cost=ambig_cost,
         )
 
     if len(exact_targets) > 0:
@@ -700,7 +848,17 @@ def _pairings(
 
         def pair_exact(
             slot: Int,
-        ) {mut taken, imm order, imm seqs, imm distinct, imm costs, imm max_memory, imm out, imm flags,}:
+        ) {
+            mut taken,
+            imm order,
+            imm seqs,
+            imm distinct,
+            imm costs,
+            imm max_memory,
+            imm ambig_cost,
+            imm out,
+            imm flags,
+        }:
             var aligner = Aligner(warm=False)
             while True:
                 var k = Int(taken.fetch_add(1))
@@ -714,6 +872,7 @@ def _pairings(
                         seqs[distinct[d]],
                         costs,
                         max_memory,
+                        ambig_cost,
                     )
                 except:
                     flags[unsafe_offset=d] = True
@@ -728,7 +887,7 @@ def _pairings(
             var aligner = Aligner(warm=False)
             for d in exact_targets:
                 if failed[d]:
-                    partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs, max_memory)
+                    partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs, max_memory, ambig_cost)
 
     return partner^
 
@@ -741,6 +900,7 @@ def _fall_back(
     threads: Int = 1,
     max_memory: Int = REFERENCE_MEMORY,
     max_exact_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises:
     """`on_reference`'s fallback, re-aligning replaced sequences in parallel over `threads`."""
     var replaced = List[Int]()
@@ -800,6 +960,7 @@ def _fall_back(
             full_left_norm=True,
             partner=partner,
             coalesce_cells=min(max_exact_cells, 50_000_000),
+            ambig_cost=ambig_cost,
         )
 
     if len(exact_targets) > 0:
@@ -817,7 +978,17 @@ def _fall_back(
 
         def fallback_worker(
             slot: Int,
-        ) {mut taken, imm order, imm seqs, imm distinct, imm fallback, imm max_memory, imm out, imm flags,}:
+        ) {
+            mut taken,
+            imm order,
+            imm seqs,
+            imm distinct,
+            imm fallback,
+            imm max_memory,
+            imm ambig_cost,
+            imm out,
+            imm flags,
+        }:
             var aligner = Aligner(warm=False)
             while True:
                 var k = Int(taken.fetch_add(1))
@@ -831,6 +1002,7 @@ def _fall_back(
                         seqs[distinct[d]],
                         fallback,
                         max_memory,
+                        ambig_cost,
                     )
                 except:
                     flags[unsafe_offset=d] = True
@@ -851,6 +1023,7 @@ def _fall_back(
                         seqs[distinct[d]],
                         fallback,
                         max_memory,
+                        ambig_cost,
                     )
 
 
@@ -1004,6 +1177,7 @@ def _align_slot_job(
     threads: Int,
     max_memory: Int,
     max_exact_cells: Int,
+    ambig_cost: Int = -1,
 ) raises -> List[List[UInt8]]:
     # Self-pin giant insertion slots to avoid O(N*M) stalls while keeping short slots exact.
     if (
@@ -1020,6 +1194,7 @@ def _align_slot_job(
             fallback=fallback,
             flanks=flanks,
             max_memory=max_memory,
+            ambig_cost=ambig_cost,
         )
     return on_reference(
         job.ordered,
@@ -1028,6 +1203,7 @@ def _align_slot_job(
         fallback=fallback,
         max_memory=max_memory,
         max_exact_cells=max_exact_cells,
+        ambig_cost=ambig_cost,
     )
 
 
@@ -1060,6 +1236,7 @@ def _on_reference_columns(
     threads: Int = 1,
     max_memory: Int = REFERENCE_MEMORY,
     max_exact_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises -> List[List[UInt8]]:
     """The rows of the distinct sequences whose letters `partner` pairs with reference letters (-1: inserted):
     large insertion slots run with all `threads`, small slots run in parallel over `threads`.
@@ -1114,7 +1291,7 @@ def _on_reference_columns(
             else:
                 small.append(idx)
         for idx in large:
-            var sub = _align_slot_job(jobs[idx], costs, fallback, threads, max_memory, max_exact_cells)
+            var sub = _align_slot_job(jobs[idx], costs, fallback, threads, max_memory, max_exact_cells, ambig_cost)
             _apply_slot_sub(
                 jobs[idx],
                 sub,
@@ -1144,6 +1321,7 @@ def _on_reference_columns(
                 imm fallback,
                 imm max_memory,
                 imm max_exact_cells,
+                imm ambig_cost,
                 imm subs_p,
                 imm failed_p,
             }:
@@ -1160,6 +1338,7 @@ def _on_reference_columns(
                             1,
                             max_memory,
                             max_exact_cells,
+                            ambig_cost,
                         )
                     except:
                         failed_p[unsafe_offset=s_idx] = True
@@ -1175,6 +1354,7 @@ def _on_reference_columns(
                         threads,
                         max_memory,
                         max_exact_cells,
+                        ambig_cost,
                     )
                 _apply_slot_sub(
                     jobs[idx],
@@ -1195,6 +1375,7 @@ def _on_reference_columns(
                     threads,
                     max_memory,
                     max_exact_cells,
+                    ambig_cost,
                 )
                 _apply_slot_sub(
                     jobs[idx],
@@ -1235,6 +1416,7 @@ def _onto(
     q: List[UInt8],
     costs: Costs,
     max_memory: Int = REFERENCE_MEMORY,
+    ambig_cost: Int = -1,
 ) raises -> List[Int]:
     """For each letter of `q`, the letter of `c` its exact alignment to `c` pairs it with (-1: inserted), fully
     left-normalized. Falls back to self-pinning if `aligner.align` exceeds `max_memory`.
@@ -1248,6 +1430,10 @@ def _onto(
         for i in range(len(q)):
             out.append(i)
         return out^
+    if ambig_cost >= 0 and (has_ambig(Span(c)) or has_ambig(Span(q))):
+        var amb = align_two_piece_ambig(Span(c), Span(q), costs, ambig_cost, max_memory)
+        if amb:
+            return left_normalise_pairing(amb.value(), c, q, allow_trailing=True)
     var raw: List[Int]
     try:
         var found = aligner.align(
@@ -1384,6 +1570,7 @@ def on_reference_with_fragments(
     fragment_global: Bool = True,
     max_memory: Int = REFERENCE_MEMORY,
     max_exact_cells: Int = 0,
+    ambig_cost: Int = -1,
 ) raises -> Tuple[List[List[UInt8]], List[List[UInt8]]]:
     """Reference-anchored MSA of `alleles` (reference first) together with `fragments` (`FRAG_LEFT`, `FRAG_RIGHT`,
     `FRAG_INTERNAL`). Exact fragments inherit the matching allele's merged row; unplaced fragments are aligned to
@@ -1410,6 +1597,7 @@ def on_reference_with_fragments(
             flanks,
             max_memory,
             max_exact_cells,
+            ambig_cost,
         )
         return (a_rows^, List[List[UInt8]]())
     if n_a == 0:
@@ -1478,6 +1666,7 @@ def on_reference_with_fragments(
             flanks,
             max_memory,
             max_exact_cells,
+            ambig_cost,
         )
         if not pinned:
             if case .some(fb) = fallback:
@@ -1489,6 +1678,7 @@ def on_reference_with_fragments(
                     threads,
                     max_memory,
                     max_exact_cells,
+                    ambig_cost,
                 )
     else:
         var allele_only_seqs = List[List[UInt8]](capacity=n_a_dist)
@@ -1504,6 +1694,7 @@ def on_reference_with_fragments(
             flanks,
             max_memory,
             max_exact_cells,
+            ambig_cost,
         )
         if not pinned:
             if case .some(fb) = fallback:
@@ -1515,6 +1706,7 @@ def on_reference_with_fragments(
                     threads,
                     max_memory,
                     max_exact_cells,
+                    ambig_cost,
                 )
         partner = List[List[Int]](length=len(combined_distinct), fill=List[Int]())
         for d in range(n_a_dist):
@@ -1609,6 +1801,7 @@ def on_reference_with_fragments(
         threads,
         max_memory,
         max_exact_cells,
+        ambig_cost,
     )
 
     var allele_rows = List[List[UInt8]](capacity=n_a)

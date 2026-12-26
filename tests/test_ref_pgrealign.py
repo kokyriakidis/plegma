@@ -247,6 +247,82 @@ class TestRealWorldRefPgrealign(unittest.TestCase):
         )
         self.assertLessEqual(r2_cap["columns"] - r2_unc["columns"], 500)
 
+    def test_chr4_adjacent_indel_and_long_n_regressions(self):
+        by_id = {c["id"]: c for c in self.cases}
+        # TR_chr4_49534417 (allele a333) caught the adjacent-opposite-indel left_normalise_pairing bug.
+        c4 = by_id["TR_chr4_49534417"]
+        r4 = plegma_pgrealign.realign_package(
+            c4, preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+        )
+        self.assertEqual(r4["status"], "ok", r4.get("message"))
+        self.assertIn("a333", r4["rows"])
+        pa, pb = _induced_pair(r4["rows"][r4["centre"]], r4["rows"]["a333"])
+        self.assertTrue(_is_left_normalised(pa, pb), "TR_chr4_49534417 a333 not left-normalised")
+        # L012184_long_n contains a real 3,146-bp N run (recombination#29#chr4#0).
+        cn = by_id["L012184_long_n"]
+        rn = plegma_pgrealign.realign_package(
+            cn, preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+        )
+        self.assertEqual(rn["status"], "ok", rn.get("message"))
+        self.assertGreater(rn["rows"]["a2"].count("N"), 3000)
+        members = {a["id"]: a["seq"].upper() for a in cn["alleles"]}
+        _induced_graph_roundtrip(rn["rows"], members)
+
+
+
+    def test_alignment_optimality_regressions(self):
+        """Verifies N-neutral scoring and tandem-repeat detour/island pruning match optimal pgrealign scores."""
+        def _pg_score(ra: str, rb: str) -> int:
+            total, run, side = 0, 0, None
+            for x, y in zip(ra, rb):
+                if x == "-" and y == "-":
+                    continue
+                if x == "-" or y == "-":
+                    s = x == "-"
+                    if side is not None and s != side:
+                        total -= min(16 + run * 8, 96 + run)
+                        run = 0
+                    side = s
+                    run += 1
+                    continue
+                if run:
+                    total -= min(16 + run * 8, 96 + run)
+                    run, side = 0, None
+                if x == "N" or y == "N":
+                    continue
+                total += 8 if x == y else -16
+            if run:
+                total -= min(16 + run * 8, 96 + run)
+            return total
+
+        by_id = {c["id"]: c for c in self.cases}
+        # Gap A: N-neutral scoring (exact match to abPOA on all 3 non_acgt_n cases).
+        for cid, aid, exp_score, max_cols in (
+            ("TR_chr20_30937602", "a1", 2083, 522),
+            ("TR_chr20_31170942", "a1", 5454, 2452),
+            ("L012184_long_n", "a2", 12267, 17500),
+        ):
+            r = plegma_pgrealign.realign_package(
+                by_id[cid], preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+            )
+            self.assertEqual(r["status"], "ok", cid)
+            self.assertLessEqual(r["columns"], max_cols, cid)
+            self.assertEqual(_pg_score(r["rows"][r["centre"]], r["rows"][aid]), exp_score, f"{cid}:{aid}")
+
+        # Gap B: surgical detour/island pruning recovered exact scores.
+        for cid, aid, exp_score in (
+            ("TR_chr20_26294584", "a10", 336329),
+            ("TR_chr20_26294584", "a89", 336217),
+            ("TR_chr20_50269210", "a217", 104103),
+            ("TR_chr3_199530613", "a161", 47201),
+            ("TR_chr20_65507481", "a357", 100410),
+        ):
+            r = plegma_pgrealign.realign_package(
+                by_id[cid], preset="pgrealign", min_share=0.0, max_exact_cells=100_000_000, threads=4
+            )
+            self.assertEqual(r["status"], "ok", cid)
+            self.assertEqual(_pg_score(r["rows"][r["centre"]], r["rows"][aid]), exp_score, f"{cid}:{aid}")
+
 
 def _run_bench():
     abpoa = shutil.which("abpoa")

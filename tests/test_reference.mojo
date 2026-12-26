@@ -6,12 +6,15 @@ from karan import Aligner, Costs
 
 from sporos import read_fasta
 
-from plegma.pins import _left_aligned, pinned_pairing, pins_in_context
-from plegma.pins import left_normalise_pairing
+from plegma.ambig_dp import PGREALIGN_AMBIG_COST, align_two_piece_ambig, ambig_cost_from_scores
+from plegma.cigar import GAP, pairing_from_cigar
+from plegma.pins import Pins, _left_aligned, left_normalise_pairing, pinned_pairing, pins_in_context
 from plegma.reference import (
     FRAG_INTERNAL,
     FRAG_LEFT,
     FRAG_RIGHT,
+    _pairing_cost,
+    _prune_detour_pins,
     asm5_costs,
     costs_from_scores,
     on_reference,
@@ -464,6 +467,104 @@ def test_left_normalise_pairing_adjacent_opposite_indels() raises:
     var got2 = left_normalise_pairing(raw2, ref2, qry2, allow_trailing=True)
     var exp2: List[Int] = [0, -1, 1, 2, 3, 5]
     assert_true(got2 == exp2)
+
+
+
+def test_ambig_n_neutral_scoring() raises:
+    var flank_l = List[UInt8]("ACGTACGTACGTTTGCA".as_bytes())
+    var mid_r = List[UInt8]()
+    var mid_q = List[UInt8]()
+    var letters = "ACGT".as_bytes()
+    for i in range(60):
+        mid_r.append(letters[i % 4])
+        mid_q.append(UInt8(78))  # 'N'
+    var flank_r = List[UInt8]("GGGCCCAAATTTACGTA".as_bytes())
+    var ref_seq = List[UInt8]()
+    var q_seq = List[UInt8]()
+    ref_seq.extend(flank_l.copy())
+    ref_seq.extend(mid_r.copy())
+    ref_seq.extend(flank_r.copy())
+    q_seq.extend(flank_l.copy())
+    q_seq.extend(mid_q.copy())
+    q_seq.extend(flank_r.copy())
+    var seqs: List[List[UInt8]] = [ref_seq.copy(), q_seq.copy()]
+
+    var costs2 = pgrealign_costs()
+    assert_equal(ambig_cost_from_scores(8), PGREALIGN_AMBIG_COST)
+    assert_equal(ambig_cost_from_scores(2), 2)
+    assert_equal(ambig_cost_from_scores(1), 2)
+
+    # Neutral N scoring aligns the 60-bp N run straight across the reference (width == len(ref)).
+    var n1 = on_reference(seqs, costs2, threads=1, ambig_cost=PGREALIGN_AMBIG_COST)
+    var n4 = on_reference(seqs, costs2, threads=4, ambig_cost=PGREALIGN_AMBIG_COST)
+    assert_equal(len(n1[0]), len(ref_seq))
+    assert_true(n1[0] == n4[0])
+    assert_true(n1[1] == n4[1])
+
+    # Default ambig_cost=-1 preserves karan's mismatch behavior (pushes N run into ins+del).
+    var def_rows = on_reference(seqs, costs2, threads=1, ambig_cost=-1)
+    assert_true(len(def_rows[0]) > len(ref_seq))
+
+    # Also check 1-piece affine cost path in align_two_piece_ambig.
+    var costs1 = Costs.affine(24, 16, 12)
+    var p1 = align_two_piece_ambig(Span(ref_seq), Span(q_seq), costs1, PGREALIGN_AMBIG_COST)
+    assert_true(Bool(p1))
+    var paired = p1.value().copy()
+    assert_equal(len(paired), len(q_seq))
+    for j in range(len(q_seq)):
+        assert_equal(paired[j], j)
+
+
+def test_pairing_cost_matches_karan_distance() raises:
+    seed(42)
+    var ref_seq = _random(120)
+    var q_seq = List[UInt8]()
+    for i in range(120):
+        if i >= 20 and i < 24:
+            continue  # short deletion
+        if i >= 60 and i < 85:
+            continue  # long deletion (two-piece regime)
+        if i == 10:
+            var b = ref_seq[i]
+            q_seq.append(UInt8(67) if b == UInt8(65) else UInt8(65))  # mismatch
+        else:
+            q_seq.append(ref_seq[i])
+        if i == 40:
+            q_seq.extend(List[UInt8]("ACGTACGTACGTACGTACGT".as_bytes()))  # 20-bp insertion
+    var costs = pgrealign_costs()
+    var aligner = Aligner(warm=False)
+    var found = aligner.align(Span(ref_seq), Span(q_seq), costs)
+    var pairing = pairing_from_cigar(found.cigar, len(q_seq))
+    var got = _pairing_cost(Span(ref_seq), Span(q_seq), pairing, costs)
+    assert_equal(got, found.cost)
+
+
+def test_prune_detour_pins_recovers_tandem_repeat() raises:
+    # Trigger 1: compensating diagonal detour (+100 then -100) must drop the detour pin at (1000, 1100).
+    var p_det = Pins()
+    p_det.r = [500, 1000, 1500, 2000]
+    p_det.q = [500, 1100, 1500, 2000]
+    var out_det = _prune_detour_pins(p_det, 2500, 2500, 50_000_000, 600_000_000)
+    assert_true(len(out_det.r) < len(p_det.r))
+    assert_equal(out_det.r[0], 500)
+    for k in range(len(out_det.r)):
+        assert_true(out_det.r[k] != 1000)
+
+    # Trigger 2: isolated <=1 kb repeat island flanked by two >=500 bp gaps must be pruned.
+    var p_isl = Pins()
+    p_isl.r = [500, 5000, 5400, 15000]
+    p_isl.q = [500, 4200, 4600, 20000]
+    var out_isl = _prune_detour_pins(p_isl, 16000, 21000, 50_000_000, 600_000_000)
+    assert_equal(len(out_isl.r), 2)
+    assert_equal(out_isl.r[0], 500)
+    assert_equal(out_isl.r[1], 15000)
+
+    # Clean SNP-only pins (zero jump) must never be pruned.
+    var p_clean = Pins()
+    p_clean.r = [500, 1000, 1500, 2000]
+    p_clean.q = [500, 1000, 1500, 2000]
+    var out_clean = _prune_detour_pins(p_clean, 2500, 2500, 50_000_000, 600_000_000)
+    assert_equal(len(out_clean.r), 4)
 
 
 def main() raises:
