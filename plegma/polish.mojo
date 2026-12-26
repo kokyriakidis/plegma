@@ -398,21 +398,23 @@ def _accumulate_edit_block_gains(
                         )
                         stay_v = min(stay_v, diag_v)
                     ap[unsafe_offset=off_last] = stay_v
-                var above = FAR
+                var above_y = FAR
                 j = 0
                 while j + LANES <= width_n:
-                    var x = ap.unsafe_load[width=LANES](j)
-                    x = min(x, _up[1](x) + 1)
-                    x = min(x, _up[2](x) + 2)
-                    x = min(x, _up[4](x) + 4)
-                    x = min(x, SIMD[DType.int32, LANES](above) + lane)
-                    ap.unsafe_store(j, x)
-                    above = x[LANES - 1] + 1
+                    var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
+                    var y = ap.unsafe_load[width=LANES](j) - offs
+                    var prev_y = above_y
+                    y = min(y, _up[1](y))
+                    y = min(y, _up[2](y))
+                    y = min(y, _up[4](y))
+                    above_y = min(prev_y, y[LANES - 1])
+                    y = min(y, SIMD[DType.int32, LANES](prev_y))
+                    ap.unsafe_store(j, y + offs)
                     j += LANES
                 while j < width_n:
-                    var v = min(ap[unsafe_offset=j], above)
-                    ap[unsafe_offset=j] = v
-                    above = v + 1
+                    var y_cur = min(ap[unsafe_offset=j] - Int32(j), above_y)
+                    ap[unsafe_offset=j] = y_cur + Int32(j)
+                    above_y = y_cur
                     j += 1
                 swap(copied, ahead)
                 cp = copied.unsafe_ptr()

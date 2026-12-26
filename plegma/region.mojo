@@ -14,14 +14,25 @@ output for output.
 from std.collections import Dict
 from std.math import exp, log
 
-from karan import Costs, Mode
+from karan import Aligner, Costs, Mode
 
 from .clustered import clustered_consensus
 from .consensus import ConsensusOptions, ConsensusScratch
 from .homopolymer import HomopolymerModel
 from .kernel import BOTH, INSIDE, LEFT
 from .phased import phased_consensus
-from .placement import Clustered, _affine_crossover, _costs_gap, _distance_bounded, _distance_fast, _max_gap_for_cost
+from .placement import (
+    Clustered,
+    _WFA_SWEEP_CAP,
+    _affine_crossover,
+    _can_sweep,
+    _costs_gap,
+    _distance_bounded,
+    _distance_bounded_sw,
+    _distance_fast,
+    _max_gap_for_cost,
+)
+from .sweep import sweep_distance_two_piece
 
 comptime MIN_HAP_READS = 2
 """The reads a haplotype's cluster needs, alone or borne out by reads over an end."""
@@ -265,22 +276,22 @@ def clustered_region(
     if len(seqs) == 0 or longest >= MAX_READ_SEGMENT:  # as phased_region: any read, not the first alone
         return out^
     var with_db = _with_db(options, CLUSTERED_TWO_LENGTHS_DB)
-    var again = (
-        seqs.copy() if max_clusters > 1
-        and Float64(MIN_HAP_READS) / Float64(len(seqs)) > min_freq else List[List[UInt8]]()
-    )
+    var check_thin = max_clusters > 1 and Float64(MIN_HAP_READS) / Float64(len(seqs)) > min_freq
     var got = clustered_consensus(
         scratch, seqs^, anchors, strands, max_clusters, min_freq, with_db, homopolymers, place_reads=False
     )
     var n_cons = len(got.consensus)  # the thin rules below are two clusters' (max_clusters 3 keeps a third)
     var members = _members(got, taken)
     var cached_pick = List[Int]()
-    if n_cons == 2 and len(again) > 0:
+    if n_cons == 2 and check_thin:
         cached_pick = List[Int](length=len(reads), fill=-2)
         out.thin = _thin_unheld(scratch, reads, got, members, options, cached_pick)
         out.thin.spanning = len(taken)
         if out.thin.thin >= 0:
             cached_pick.clear()
+            var again = List[List[UInt8]](capacity=len(taken))
+            for idx in taken:
+                again.append(reads.seqs[idx].copy())
             var floor = Float64(MIN_HAP_READS) / Float64(len(again))
             got = clustered_consensus(
                 scratch, again^, anchors, strands, max_clusters, floor, with_db, homopolymers, place_reads=False
@@ -360,6 +371,9 @@ def _polish_thin(
         longest = max(longest, length)
         added += 1
         to_second += ci
+    if max(len(c0), len(c1)) > 4000 or longest > 4000:
+        scratch.aligner = Aligner(warm=False)
+        scratch.sweep.trim()
     if to_second == 0 or to_second == added or longest >= MAX_READ_SEGMENT:
         return
     var made = phased_consensus(
@@ -432,38 +446,98 @@ def _pick_consensus(
     min_ext: Int = 0,
 ) raises -> Int:
     """The consensus a read over one end fits better: `0` if `d0 + AMBIGUITY_MARGIN <= d1`, `1` if `d1 +
-    AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact LCP/LCS prefix/suffix equivalence, gap bounds, and 1-piece affine
-    crossover to skip or simplify `karan` calls."""
+    AMBIGUITY_MARGIN <= d0`, else `-1`. Uses exact-end checks, symmetric doubling race with proven lower bounds,
+    1-piece affine crossover, and SIMD Suzuki-Kasahara sweep fallback."""
     var slen = len(seq)
     var is_prefix = mode == Mode.PREFIX
-    if (
-        min_ext > 0
-        and slen + _max_gap_for_cost(costs, AMBIGUITY_MARGIN - 1) <= shared
-        and _exact_end_match(c0, seq, is_prefix)
-    ):
+    var exact0 = _exact_end_match(c0, seq, is_prefix)
+    var exact1 = _exact_end_match(c1, seq, is_prefix)
+    if exact0 and exact1:
         return -1
     var affine, limit = _affine_crossover(costs)
-    var ov0 = max(0, slen - len(c0))
-    var ov1 = max(0, slen - len(c1))
-    var swap_order = ov1 < ov0
-    var first_idx = 1 if swap_order else 0
-    var second_idx = 1 - first_idx
-    var s_first = _distance_fast(
-        scratch.aligner, Span(c1) if swap_order else Span(c0), Span(seq), costs, affine, limit, mode
-    )
-    var cap = s_first + AMBIGUITY_MARGIN - 1
-    if min_ext > 0 and slen + _max_gap_for_cost(costs, cap) <= shared:
+    var lb0 = _costs_gap(costs, max(0, slen - len(c0)))
+    var lb1 = _costs_gap(costs, max(0, slen - len(c1)))
+    if exact0 or exact1:
+        var winner = 0 if exact0 else 1
+        var cap = AMBIGUITY_MARGIN - 1
+        if min_ext > 0 and slen + _max_gap_for_cost(costs, cap) <= shared:
+            return -1
+        var lb_other = lb1 if winner == 0 else lb0
+        if lb_other > cap:
+            return winner
+        guard case .some(s_other) = _distance_bounded(
+            scratch.aligner, Span(c1) if winner == 0 else Span(c0), Span(seq), costs, affine, limit, mode, cap
+        ) else:
+            return winner
+        return -1 if s_other < AMBIGUITY_MARGIN else winner
+
+    # Symmetric doubling race up to _WFA_SWEEP_CAP so the cheaper consensus terminates first and prunes the other.
+    var can_sw0 = _can_sweep(len(c0), slen, costs, mode)
+    var can_sw1 = _can_sweep(len(c1), slen, costs, mode)
+    var max_wfa = _WFA_SWEEP_CAP if (can_sw0 and can_sw1) else 2048
+    var proved0 = lb0
+    var proved1 = lb1
+    var winner = -1
+    var s_win = 0
+    var t = limit - 1 if limit > 1 else 64
+    while t <= max_wfa:
+        if t >= proved0:
+            var opt0 = _distance_bounded(scratch.aligner, Span(c0), Span(seq), costs, affine, limit, mode, t)
+            if opt0:
+                winner = 0
+                s_win = opt0.value()
+                break
+            proved0 = max(proved0, t + 1)
+        if t >= proved1:
+            var opt1 = _distance_bounded(scratch.aligner, Span(c1), Span(seq), costs, affine, limit, mode, t)
+            if opt1:
+                winner = 1
+                s_win = opt1.value()
+                break
+            proved1 = max(proved1, t + 1)
+        if t == max_wfa:
+            break
+        var next_t = max(4 * t, min(proved0, proved1))
+        t = min(next_t, max_wfa) if next_t > t else max_wfa
+
+    if winner >= 0:
+        var cap = s_win + AMBIGUITY_MARGIN - 1
+        if min_ext > 0 and slen + _max_gap_for_cost(costs, cap) <= shared:
+            return -1
+        var proved_other = proved1 if winner == 0 else proved0
+        if proved_other > cap:
+            return winner
+        guard case .some(s_other) = _distance_bounded_sw(
+            scratch.aligner,
+            scratch.sweep,
+            Span(c1) if winner == 0 else Span(c0),
+            Span(seq),
+            costs,
+            affine,
+            limit,
+            mode,
+            cap,
+        ) else:
+            return winner
+        if abs(s_win - s_other) < AMBIGUITY_MARGIN:
+            return -1
+        return winner if s_win < s_other else (1 - winner)
+
+    # Both exceeded WFA cap: finish with L1-resident Suzuki-Kasahara sweep (or WFA if non-sweepable).
+    var s0 = sweep_distance_two_piece(
+        Span(c0), Span(seq), costs, mode, scratch.sweep
+    ) if can_sw0 else scratch.aligner.distance(Span(c0), Span(seq), costs, mode)
+    var cap1 = s0 + AMBIGUITY_MARGIN - 1
+    if min_ext > 0 and slen + _max_gap_for_cost(costs, cap1) <= shared:
         return -1
-    var ov_second = ov0 if swap_order else ov1
-    if ov_second > 0 and _costs_gap(costs, ov_second) > cap:
-        return first_idx
-    guard case .some(s_second) = _distance_bounded(
-        scratch.aligner, Span(c0) if swap_order else Span(c1), Span(seq), costs, affine, limit, mode, cap
-    ) else:
-        return first_idx  # past the cap: the second is clearly worse
-    if abs(s_first - s_second) < AMBIGUITY_MARGIN:
+    if proved1 > cap1:
+        return 0
+    var s1 = sweep_distance_two_piece(
+        Span(c1), Span(seq), costs, mode, scratch.sweep
+    ) if can_sw1 else scratch.aligner.distance(Span(c1), Span(seq), costs, mode)
+    if abs(s0 - s1) < AMBIGUITY_MARGIN:
         return -1
-    return first_idx if s_first < s_second else second_idx
+    return 0 if s0 < s1 else 1
 
 
 def _tally_dominant_phase_set(
@@ -552,6 +626,9 @@ def _thin_unheld(
             lab_hap.append(reads.haps[i])
             lab_ps.append(reads.phase_sets[i])
     # Labels from one phase set only (another's haplotype numbers say nothing of this one's): the one most voted in.
+    if max(len(c0), len(c1)) > 4000:
+        scratch.aligner = Aligner(warm=False)
+        scratch.sweep.trim()
     _tally_dominant_phase_set(lab_cluster, lab_hap, lab_ps, check.labels)
     check.checked = True
     check.sizes[0] = len(members[0])

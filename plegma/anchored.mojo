@@ -173,6 +173,16 @@ def _one_sided_align(mut aligner: Aligner, consensus: List[UInt8], seq: List[UIn
 
 def _far(mut aligner: Aligner, core: List[UInt8], seq: List[UInt8], left: Bool, worst: Float64) raises -> Bool:
     """Whether `seq`, anchored at `core`'s start (`left`) or end, is further from it than `find_foreign` allows."""
+    var mode = Mode.PREFIX if left else Mode.SUFFIX
+    var d = aligner.distance(Span(core), Span(seq), Costs.edit(), mode)
+    if len(core) - len(seq) >= d:
+        var slope = FOREIGN_RATIO * worst
+        var slack = Float64(FOREIGN_SLACK)
+        var df = Float64(d)
+        if df > slope * Float64(len(core)) + slack:
+            return True
+        if df <= slope * Float64(max(0, len(seq) - d)) + slack:
+            return False
     var found = _one_sided_align(aligner, core, seq, left)
     var covered = found.reference_end - found.reference_start
     return Float64(found.cost) > FOREIGN_RATIO * worst * Float64(covered) + Float64(FOREIGN_SLACK)

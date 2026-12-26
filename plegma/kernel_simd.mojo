@@ -4,7 +4,7 @@ from std.bit import count_leading_zeros, count_trailing_zeros
 from std.math import clamp, iota
 from std.memory import pack_bits
 from std.memory import bitcast
-from std.sys import simd_width_of, size_of
+from std.sys import CompilationTarget, simd_width_of, size_of
 
 from .graph import Graph
 
@@ -290,16 +290,313 @@ def _first_last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value:
 
 
 @inline(.always)
+def _prefix_max_i16_32(v: SIMD[DType.int16, 32], floor: SIMD[DType.int16, 32]) -> SIMD[DType.int16, 32]:
+    """Intra-lane 128-bit shuffles (lower to `vpalignr zmm, 14/12/8` on AVX-512BW) + 2-step inter-lane carry."""
+    var out = v
+    # Shift right-to-left (up by k) within each 8-lane 128-bit block, filling low k lanes with floor (indices 32..63).
+    out = max(
+        out,
+        out.shuffle[
+            32,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            40,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            48,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            56,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+        ](floor),
+    )
+    out = max(
+        out,
+        out.shuffle[
+            32,
+            33,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            40,
+            41,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            48,
+            49,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            56,
+            57,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+        ](floor),
+    )
+    out = max(
+        out,
+        out.shuffle[
+            32,
+            33,
+            34,
+            35,
+            0,
+            1,
+            2,
+            3,
+            40,
+            41,
+            42,
+            43,
+            8,
+            9,
+            10,
+            11,
+            48,
+            49,
+            50,
+            51,
+            16,
+            17,
+            18,
+            19,
+            56,
+            57,
+            58,
+            59,
+            24,
+            25,
+            26,
+            27,
+        ](floor),
+    )
+    var c1 = out.shuffle[
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        23,
+        23,
+        23,
+        23,
+        23,
+        23,
+        23,
+        23,
+    ](floor)
+    out = max(out, c1)
+    var c2 = out.shuffle[
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+    ](floor)
+    return max(out, c2)
+
+
+@inline(.always)
+def _prefix_max_i32_16(v: SIMD[DType.int32, 16], floor: SIMD[DType.int32, 16]) -> SIMD[DType.int32, 16]:
+    """Intra-lane 128-bit shuffles (lower to `vpalignr zmm, 12/8` on AVX-512F) + 2-step inter-lane carry."""
+    var out = v
+    out = max(
+        out,
+        out.shuffle[
+            16,
+            0,
+            1,
+            2,
+            20,
+            4,
+            5,
+            6,
+            24,
+            8,
+            9,
+            10,
+            28,
+            12,
+            13,
+            14,
+        ](floor),
+    )
+    out = max(
+        out,
+        out.shuffle[
+            16,
+            17,
+            0,
+            1,
+            20,
+            21,
+            4,
+            5,
+            24,
+            25,
+            8,
+            9,
+            28,
+            29,
+            12,
+            13,
+        ](floor),
+    )
+    var c1 = out.shuffle[
+        16,
+        16,
+        16,
+        16,
+        3,
+        3,
+        3,
+        3,
+        7,
+        7,
+        7,
+        7,
+        11,
+        11,
+        11,
+        11,
+    ](floor)
+    out = max(out, c1)
+    var c2 = out.shuffle[
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+    ](floor)
+    return max(out, c2)
+
+
+@inline(.always)
 def _prefix_max[dt: DType, width: Int](v: SIMD[dt, width]) -> SIMD[dt, width]:
     """Each lane's maximum over itself and the lanes before it."""
     comptime assert width <= 64, "SIMD prefix max supports up to 64 lanes"
     var floor = SIMD[dt, width](_neg[dt]())
-    var out = v
-    comptime for step in range(6):
-        comptime shift = 1 << step
-        comptime if shift < width:
-            out = max(out, _up[shift](out, floor))
-    return out
+    comptime if CompilationTarget._has_feature["avx512bw"]() and width == 32 and dt == .int16:
+        return rebind[SIMD[dt, width]](
+            _prefix_max_i16_32(rebind[SIMD[DType.int16, 32]](v), rebind[SIMD[DType.int16, 32]](floor))
+        )
+    elif CompilationTarget.has_avx512f() and width == 16 and dt == .int32:
+        return rebind[SIMD[dt, width]](
+            _prefix_max_i32_16(rebind[SIMD[DType.int32, 16]](v), rebind[SIMD[DType.int32, 16]](floor))
+        )
+    else:
+        var out = v
+        comptime for step in range(6):
+            comptime shift = 1 << step
+            comptime if shift < width:
+                out = max(out, _up[shift](out, floor))
+        return out
+
+
+@inline(.always)
+def _first_lane_eq[dt: DType](vec: SIMD[dt, simd_width_of[dt]()], value: Scalar[dt]) -> Int:
+    comptime V = simd_width_of[dt]()
+    var m = _mask_u32[V](vec.eq(SIMD[dt, V](value)))
+    return Int(count_trailing_zeros(m)) if m != 0 else 0
+
+
+@inline(.always)
+def _last_lane_eq[dt: DType](vec: SIMD[dt, simd_width_of[dt]()], value: Scalar[dt]) -> Int:
+    comptime V = simd_width_of[dt]()
+    var m = _mask_u32[V](vec.eq(SIMD[dt, V](value)))
+    return 31 - Int(count_leading_zeros(m)) if m != 0 else 0
 
 
 @inline(.always)

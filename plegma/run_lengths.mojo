@@ -84,10 +84,10 @@ def _lengthen_ties(
     ref paths = scratch.paths
     paths.fill(aligner, realigned, current, sequences, unique, anchors, weight, threads=threads)
     var base = paths.total
-    ref lengths = scratch.lengths
-    ref on = scratch.on
-    ref which = scratch.which
-    var ties = List[Tuple[Int, Int]]()
+    var run_s = List[Int]()
+    var run_e = List[Int]()
+    var run_base = List[Int]()
+    var run_lb = List[UInt8]()
     var i = 0
     while i < len(current):
         var e = i + 1
@@ -95,14 +95,63 @@ def _lengthen_ties(
             e += 1
         var code = _code(current[i])
         if e - i >= TIE_RUN and code < 4:
-            _run_lengths(paths, sequences, unique, List[Int](), i, e, code, lengths, on, which)
-            var balance = 0
-            for k in range(len(lengths)):
-                var w = weight[which[k]] if len(weight) > 0 else 1
-                balance += w if lengths[k] > e - i else -w
-            if balance == 0 and len(lengths) > 0:
-                ties.append((i, e))
+            run_s.append(i)
+            run_e.append(e)
+            run_base.append(code)
+            run_lb.append(current[i] | 0x20)
         i = e
+    var n_runs = len(run_s)
+    var balance = List[Int](length=n_runs, fill=0)
+    var seen_any = List[Bool](length=n_runs, fill=False)
+    var length = paths.stride - 1
+    var enter_p = paths.enter.unsafe_ptr()
+    var leave_p = paths.leave.unsafe_ptr()
+    for k in range(len(unique)):
+        var ss = paths.span_start[k]
+        var se = paths.span_end[k]
+        var kb = k * paths.stride
+        var seq_p = sequences[unique[k]].unsafe_ptr()
+        var w = weight[k] if len(weight) > 0 else 1
+        var r_idx = 0
+        while r_idx < n_runs:
+            var rs = run_s[r_idx]
+            var re = run_e[r_idx]
+            var need_s = rs - 1 if rs > 0 else 0
+            if need_s < ss:
+                r_idx += 1
+                continue
+            var need_e = re + 1 if re < length else length
+            if need_e > se:
+                break
+            var lb = run_lb[r_idx]
+            var a = Int(enter_p[unsafe_offset=kb + rs])
+            var b = Int(leave_p[unsafe_offset=kb + re])
+            while a < b and (seq_p[unsafe_offset=a] | 0x20) != lb:
+                a += 1
+            while b > a and (seq_p[unsafe_offset=b - 1] | 0x20) != lb:
+                b -= 1
+            var pure = True
+            for j in range(a, b):
+                if (seq_p[unsafe_offset=j] | 0x20) != lb:
+                    pure = False
+                    break
+            if pure:
+                if rs > 0:
+                    var at = Int(leave_p[unsafe_offset=kb + rs - 1])
+                    if at >= Int(enter_p[unsafe_offset=kb + rs]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                        pure = False
+                if pure and re < length:
+                    var at = Int(leave_p[unsafe_offset=kb + re])
+                    if at >= Int(enter_p[unsafe_offset=kb + re + 1]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                        pure = False
+            if pure:
+                seen_any[r_idx] = True
+                balance[r_idx] += w if (b - a) > (re - rs) else -w
+            r_idx += 1
+    var ties = List[Tuple[Int, Int]]()
+    for r_idx in range(n_runs):
+        if seen_any[r_idx] and balance[r_idx] == 0:
+            ties.append((run_s[r_idx], run_e[r_idx]))
     if len(ties) >= 2:
         var batched = List[UInt8](capacity=len(current) + len(ties))
         var at = 0
@@ -151,34 +200,99 @@ def _runs(
     var length = len(consensus)
     ref paths = scratch.paths
     paths.fill(aligner, realigned, consensus, sequences, members, anchors, threads=threads)
-    var out = List[UInt8](capacity=length + length // 8)
-    ref lengths = scratch.lengths
-    ref on = scratch.on
-    ref which = scratch.which
+    var run_s = List[Int]()
+    var run_e = List[Int]()
+    var run_base = List[Int]()
+    var run_lb = List[UInt8]()
     var s = 0
     while s < length:
         var e = s + 1
         while e < length and consensus[e] == consensus[s]:
             e += 1
         var base = _code(consensus[s])
-        if e - s < 2 or base > 3:
-            for i in range(s, e):
-                out.append(consensus[i])
-            s = e
-            continue
-        var left = _code(consensus[s - 1]) if s > 0 else FLANK_UNKNOWN
-        var right = _code(consensus[e]) if e < length else FLANK_UNKNOWN
-        _run_lengths(paths, sequences, members, strands, s, e, base, lengths, on, which)
-        var n = e - s
-        if reads_say_one(lengths):
+        if e - s >= 2 and base <= 3:
+            run_s.append(s)
+            run_e.append(e)
+            run_base.append(base)
+            run_lb.append(consensus[s] | 0x20)
+        s = e
+    var n_runs = len(run_s)
+    var out = List[UInt8](capacity=length + length // 8)
+    if n_runs == 0:
+        return consensus^
+    var all_lengths = List[List[Int]](length=n_runs, fill=List[Int]())
+    var all_on = List[List[Int]](length=n_runs, fill=List[Int]())
+    var enter_p = paths.enter.unsafe_ptr()
+    var leave_p = paths.leave.unsafe_ptr()
+    var has_strands = len(strands) > 0
+    for k in range(len(members)):
+        var ss = paths.span_start[k]
+        var se = paths.span_end[k]
+        var kb = k * paths.stride
+        var r_mem = members[k]
+        var seq_p = sequences[r_mem].unsafe_ptr()
+        var st = strands[r_mem] if (has_strands and r_mem < len(strands)) else STRAND_UNKNOWN
+        var r_idx = 0
+        while r_idx < n_runs:
+            var rs = run_s[r_idx]
+            var re = run_e[r_idx]
+            var need_s = rs - 1 if rs > 0 else 0
+            if need_s < ss:
+                r_idx += 1
+                continue
+            var need_e = re + 1 if re < length else length
+            if need_e > se:
+                break
+            var lb = run_lb[r_idx]
+            var a = Int(enter_p[unsafe_offset=kb + rs])
+            var b = Int(leave_p[unsafe_offset=kb + re])
+            while a < b and (seq_p[unsafe_offset=a] | 0x20) != lb:
+                a += 1
+            while b > a and (seq_p[unsafe_offset=b - 1] | 0x20) != lb:
+                b -= 1
+            var pure = True
+            for j in range(a, b):
+                if (seq_p[unsafe_offset=j] | 0x20) != lb:
+                    pure = False
+                    break
+            if pure:
+                if rs > 0:
+                    var at = Int(leave_p[unsafe_offset=kb + rs - 1])
+                    if at >= Int(enter_p[unsafe_offset=kb + rs]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                        pure = False
+                if pure and re < length:
+                    var at = Int(leave_p[unsafe_offset=kb + re])
+                    if at >= Int(enter_p[unsafe_offset=kb + re + 1]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                        pure = False
+            if pure:
+                all_lengths[r_idx].append(b - a)
+                all_on[r_idx].append(st)
+            r_idx += 1
+    var at = 0
+    for r_idx in range(n_runs):
+        var rs = run_s[r_idx]
+        var re = run_e[r_idx]
+        for i in range(at, rs):
+            out.append(consensus[i])
+        var base = run_base[r_idx]
+        var left = _code(consensus[rs - 1]) if rs > 0 else FLANK_UNKNOWN
+        var right = _code(consensus[re]) if re < length else FLANK_UNKNOWN
+        ref r_lens = all_lengths[r_idx]
+        ref r_on = all_on[r_idx]
+        var n = re - rs
+        if reads_say_one(r_lens):
             n = 1
-        elif len(lengths) > 0 and model.covers(base, _median(lengths)):
-            var best = model.most_likely_with_scratch(base, left, right, lengths, on, scratch.hl_scores, scratch.hl_cnt)
+        elif len(r_lens) > 0 and model.covers(base, _median(r_lens)):
+            var best = model.most_likely_with_scratch(
+                base, left, right, r_lens, r_on, scratch.hl_scores, scratch.hl_cnt
+            )
             if best >= 2:
                 n = best
         for _ in range(n):
-            out.append(consensus[s])
-        s = e
+            out.append(consensus[rs])
+        at = re
+    for i in range(at, length):
+        out.append(consensus[i])
     return out^
 
 

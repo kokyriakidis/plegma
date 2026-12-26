@@ -26,7 +26,7 @@ from sporos.fasta import read_file
 from plegma.consensus import ConsensusOptions, ConsensusScratch
 from plegma.homopolymer import HomopolymerModel
 from plegma.kernel import BOTH, INSIDE, LEFT, RIGHT
-from plegma.parallel import giant_tier_params, length_spread_proxy
+from plegma.parallel import length_spread_proxy
 from plegma.region import RegionReads, clustered_region, phased_region
 
 
@@ -203,6 +203,10 @@ def _index_cases(
     for fidx in range(len(paths)):
         var p = paths[fidx]
         var buf = read_file(p)
+        if buf.capacity() > len(buf) + 16 * 1024 * 1024:
+            var tight = List[UInt8](capacity=len(buf))
+            tight.extend(Span(buf))
+            buf = tight^
         var n = len(buf)
         var start = 0
         var open_case = False
@@ -277,33 +281,22 @@ def main() raises:
     var results_p = results.unsafe_ptr()
     var failed_p = failed.unsafe_ptr()
     var order = List[UInt64](capacity=n_cases)
-    var n_giant = 0
     for idx in range(n_cases):
         ref cs = cases[idx]
         var min_l = cs.min_len if cs.min_len < Int.max else 0
         var proxy = length_spread_proxy(cs.sum_len, min_l, cs.max_len)
         var hi = UInt64(min(proxy >> 12, 0xFFFFFFFF))
-        if proxy >= 500_000_000:
-            n_giant += 1
         order.append((hi << 32) | UInt64(idx))
     sort(order)
     order.reverse()
     var workers = thread_count(threads, n_cases)
-    var giant_cap = min(n_giant, 24) if workers > 2 else 0
-    var giant_slots = max(2, workers // 2) if giant_cap > 0 else 0
-    var giant_taken = Atomic[Int64](0)
-    var active_giants = Atomic[Int64](0)
-    var normal_taken = Atomic[Int64](Int64(giant_cap))
+    var taken = Atomic[Int64](0)
 
     def run(
         slot: Int,
     ) {
-        mut giant_taken,
-        mut active_giants,
-        mut normal_taken,
+        mut taken,
         imm n_cases,
-        imm giant_cap,
-        imm giant_slots,
         imm order,
         imm buffers,
         imm all_lines,
@@ -315,35 +308,9 @@ def main() raises:
     }:
         var scratch = ConsensusScratch()
         while True:
-            var pos = -1
-            var is_giant = False
-            if giant_cap > 0 and Int(giant_taken.load()) < giant_cap:
-                if Int(active_giants.fetch_add(1)) < giant_slots:
-                    var g = Int(giant_taken.fetch_add(1))
-                    if g < giant_cap:
-                        pos = g
-                        is_giant = True
-                    else:
-                        _ = active_giants.fetch_sub(1)
-                else:
-                    _ = active_giants.fetch_sub(1)
-            if pos < 0:
-                pos = Int(normal_taken.fetch_add(1))
-                if pos >= n_cases:
-                    if giant_cap > 0 and Int(giant_taken.load()) < giant_cap:
-                        if Int(active_giants.fetch_add(1)) < giant_slots:
-                            var g = Int(giant_taken.fetch_add(1))
-                            if g < giant_cap:
-                                pos = g
-                                is_giant = True
-                            else:
-                                _ = active_giants.fetch_sub(1)
-                                return
-                        else:
-                            _ = active_giants.fetch_sub(1)
-                            return
-                    else:
-                        return
+            var pos = Int(taken.fetch_add(1))
+            if pos >= n_cases:
+                return
             var idx = Int(order[pos] & 0xFFFFFFFF)
             ref cs = cases[idx]
             try:
@@ -352,8 +319,6 @@ def main() raises:
                 )
             except e:
                 failed_p[unsafe_offset=idx] = String(e)
-            if is_giant:
-                _ = active_giants.fetch_sub(1)
 
     spread(run, workers, workers)
     var bad = 0

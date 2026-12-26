@@ -11,6 +11,7 @@ from .consensus import ConsensusOptions, ConsensusScratch, _consensus_inner
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .alphabet import reverse_complement
 from .kernel import BOTH, INSIDE, LEFT, RIGHT, Scoring
+from .sweep import SweepScratch, is_symmetric_two_piece, sweep_distance_two_piece
 
 
 @fieldwise_init
@@ -64,6 +65,52 @@ def alignment_costs(scoring: Scoring) raises -> Costs:
             2 * Int(scoring.extend2) + per_match,
         )
     return Costs.affine(mismatch, 2 * Int(scoring.open1), 2 * Int(scoring.extend1) + per_match)
+
+
+comptime _WFA_SWEEP_CAP = 512
+"""Cost cap above which symmetric two-piece `GLOBAL`/`PREFIX`/`SUFFIX` distance switches from WFA to SIMD
+Suzuki-Kasahara difference sweep."""
+comptime _MAX_SWEEP_CELLS = 300_000_000
+
+
+def _affine_crossover_strict(costs: Costs) raises -> Tuple[Costs, Int]:
+    """For symmetric two-piece affine costs, returns `(1-piece affine costs, strict limit)` where any alignment with
+    cost `< limit` cannot even tie the second gap piece (preserving exact `Ties.LEFT` tracebacks)."""
+    if (
+        costs.opening2 >= 0
+        and costs.deletion_opening == costs.opening
+        and costs.deletion_extension == costs.extension
+        and costs.deletion_opening2 == costs.opening2
+        and costs.deletion_extension2 == costs.extension2
+        and costs.extension > costs.extension2
+        and costs.opening2 > costs.opening
+    ):
+        var diff_o = costs.opening2 - costs.opening
+        var diff_e = costs.extension - costs.extension2
+        var k_tie = (diff_o + diff_e - 1) // diff_e
+        var limit = costs.opening2 + k_tie * costs.extension2
+        return (Costs.affine(costs.mismatch, costs.opening, costs.extension), limit)
+    return (costs, 0)
+
+
+@inline(.always)
+def _can_sweep(ref_len: Int, q_len: Int, costs: Costs, mode: Mode) -> Bool:
+    return (
+        is_symmetric_two_piece(costs)
+        and (mode == Mode.GLOBAL or mode == Mode.PREFIX or mode == Mode.SUFFIX)
+        and ref_len > 0
+        and q_len > 0
+        and ref_len * q_len <= _MAX_SWEEP_CELLS
+    )
+
+
+@inline(.always)
+def _overhang_lb(ref_len: Int, q_len: Int, costs: Costs, mode: Mode) -> Int:
+    if mode == Mode.PREFIX or mode == Mode.SUFFIX:
+        return _costs_gap(costs, max(0, q_len - ref_len))
+    if mode == Mode.GLOBAL:
+        return _costs_gap(costs, abs(q_len - ref_len))
+    return 0
 
 
 def _affine_crossover(costs: Costs) raises -> Tuple[Costs, Int]:
@@ -141,6 +188,53 @@ def _distance_bounded(
     """Exact bounded `aligner.distance`, using 3-layer 1-piece affine WFA when `max_cost < limit`."""
     if limit > 0 and max_cost < limit:
         return aligner.distance(reference, query, affine, mode, max_cost=max_cost)
+    return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
+
+
+def _distance_fast_sw(
+    mut aligner: Aligner,
+    mut sweep: SweepScratch,
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    affine: Costs,
+    limit: Int,
+    mode: Mode,
+) raises -> Int:
+    """Exact `aligner.distance`, trying 1-piece affine below `limit`, bounded 2-piece WFA up to `_WFA_SWEEP_CAP`,
+    then L1-resident SIMD Suzuki-Kasahara sweep."""
+    if limit > 0:
+        guard case .some(d) = aligner.distance(reference, query, affine, mode, max_cost=limit - 1) else:
+            if _can_sweep(len(reference), len(query), costs, mode):
+                guard case .some(dw) = aligner.distance(reference, query, costs, mode, max_cost=_WFA_SWEEP_CAP) else:
+                    return sweep_distance_two_piece(reference, query, costs, mode, sweep)
+                return dw
+            return aligner.distance(reference, query, costs, mode)
+        return d
+    return aligner.distance(reference, query, costs, mode)
+
+
+def _distance_bounded_sw(
+    mut aligner: Aligner,
+    mut sweep: SweepScratch,
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    affine: Costs,
+    limit: Int,
+    mode: Mode,
+    max_cost: Int,
+) raises -> Optional[Int]:
+    """Exact bounded `aligner.distance`, switching to SIMD Suzuki-Kasahara sweep when `max_cost > _WFA_SWEEP_CAP`."""
+    if max_cost < 0:
+        return None
+    if limit > 0 and max_cost < limit:
+        return aligner.distance(reference, query, affine, mode, max_cost=max_cost)
+    if _can_sweep(len(reference), len(query), costs, mode) and max_cost > _WFA_SWEEP_CAP:
+        guard case .some(dw) = aligner.distance(reference, query, costs, mode, max_cost=_WFA_SWEEP_CAP) else:
+            var ds = sweep_distance_two_piece(reference, query, costs, mode, sweep)
+            return Optional[Int](ds) if ds <= max_cost else Optional[Int](None)
+        return dw
     return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
 
 
@@ -233,14 +327,36 @@ def _place_one(
     if not compute_cigars:
         if given_cluster >= 0:
             return Placement(given_cluster, String(), 0, 0, 0, 0, 0, 0, False)
-        var best = 0
-        var best_cost = _distance_fast(aligner, Span(made[0]), Span(seq), costs, affine, limit, mode)
-        for k in range(1, len(made)):
-            guard case .some(cost) = _distance_bounded(
-                aligner, Span(made[k]), Span(seq), costs, affine, limit, mode, best_cost - 1
+        if len(made) == 2 and made[0] == made[1]:
+            return Placement(0, String(), 0, 0, 0, 0, 0, 0, False)
+        var n_c = len(made)
+        var sw = SweepScratch()
+        var order = List[Int](capacity=n_c)
+        var lbs = List[Int](capacity=n_c)
+        for k in range(n_c):
+            order.append(k)
+            lbs.append(_overhang_lb(len(made[k]), len(seq), costs, mode))
+        # Insertion sort ascending by overhang lower bound (ties keep smaller k first).
+        for a in range(1, n_c):
+            var idx = order[a]
+            var lb = lbs[idx]
+            var b = a
+            while b > 0 and lbs[order[b - 1]] > lb:
+                order[b] = order[b - 1]
+                b -= 1
+            order[b] = idx
+        var best = order[0]
+        var best_cost = _distance_fast_sw(aligner, sw, Span(made[best]), Span(seq), costs, affine, limit, mode)
+        for a in range(1, n_c):
+            var k = order[a]
+            var cap = best_cost if k < best else best_cost - 1
+            if lbs[k] > cap:
+                continue
+            guard case .some(cost) = _distance_bounded_sw(
+                aligner, sw, Span(made[k]), Span(seq), costs, affine, limit, mode, cap
             ) else:
                 continue
-            if cost < best_cost:
+            if cost < best_cost or (cost == best_cost and k < best):
                 best = k
                 best_cost = cost
         return Placement(best, String(), best_cost, 0, 0, 0, 0, 0, False)

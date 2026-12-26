@@ -5,15 +5,17 @@ reads together (`runs`)."""
 
 from std.atomic import Atomic
 
-from karan import Aligner, Costs, Mode, Ties
+from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .alphabet import encode_base
 from .cigar import ALIGN_MATCH, INSERTION, MATCH, haplotype_at, query_at
 from .consensus import ConsensusOptions, ConsensusScratch, _check, _is_outlier
+from .parallel import longest_first_locus_order
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE
-from .placement import Clustered, _consensus_of, _oriented, _placed, alignment_costs
+from .dedup import SeqDedup, seq_hash
+from .placement import _affine_crossover_strict, Clustered, _consensus_of, _oriented, _placed, alignment_costs
 from .runs import _align_group_reads, _flanks, _read_lengths_from, _run_pairs, _set_runs
 from .trace import PHASED, Trace
 
@@ -123,6 +125,8 @@ def _spell_one_builder(
     short_index: Int,
     sites: List[_Site],
     costs: Costs,
+    affine: Costs = Costs.edit(),
+    strict_limit: Int = 0,
 ) raises -> List[Int]:
     """Aligns one builder read to its target haplotype and scores its spelling at every differing site."""
     var on_shorter = h == short_index
@@ -131,12 +135,32 @@ def _spell_one_builder(
     var end: Int
     var at: List[Int]
     if len(seq) > len(haplotype):
-        var inside = aligner.align(Span(seq), Span(haplotype), costs, Mode.INFIX, ties=Ties.LEFT)
+        var inside: Alignment
+        if strict_limit > 0:
+            var fast = aligner.align(
+                Span(seq), Span(haplotype), affine, Mode.INFIX, ties=Ties.LEFT, max_cost=strict_limit - 1
+            )
+            if fast:
+                inside = fast.take()
+            else:
+                inside = aligner.align(Span(seq), Span(haplotype), costs, Mode.INFIX, ties=Ties.LEFT)
+        else:
+            inside = aligner.align(Span(seq), Span(haplotype), costs, Mode.INFIX, ties=Ties.LEFT)
         at = haplotype_at(inside)
         start = 0
         end = len(haplotype)
     else:
-        var placed = aligner.align(Span(haplotype), Span(seq), costs, Mode.INFIX, ties=Ties.LEFT)
+        var placed: Alignment
+        if strict_limit > 0:
+            var fast = aligner.align(
+                Span(haplotype), Span(seq), affine, Mode.INFIX, ties=Ties.LEFT, max_cost=strict_limit - 1
+            )
+            if fast:
+                placed = fast.take()
+            else:
+                placed = aligner.align(Span(haplotype), Span(seq), costs, Mode.INFIX, ties=Ties.LEFT)
+        else:
+            placed = aligner.align(Span(haplotype), Span(seq), costs, Mode.INFIX, ties=Ties.LEFT)
         at = query_at(placed)
         start = placed.reference_start
         end = placed.reference_end
@@ -163,16 +187,33 @@ def _spell_all_builders(
     labels: List[Int],
     threads: Int,
 ) raises -> List[List[Int]]:
-    """Spells each builder read across `sites` in parallel over `threads`."""
+    """Spells each unique `(seq, on_shorter)` builder read across `sites` in parallel over `threads`."""
     var n_builders = len(builders)
     var spelt = List[List[Int]](length=n_builders, fill=List[Int]())
-    var workers = thread_count(threads, n_builders)
-    if workers > 1 and n_builders >= 2:
+    if n_builders == 0:
+        return spelt^
+    var affine, strict_limit = _affine_crossover_strict(costs)
+    var dedup = SeqDedup()
+    var uniq_b = List[Int](capacity=n_builders)
+    var dup_of = List[Int](capacity=n_builders)
+    for b in range(n_builders):
+        var r = builders[b]
+        var h = labels[r] if len(labels) > 0 else -1
+        var salt = 1 if h == short_index else 0
+        var prev = len(dedup.rep_id)
+        var slot = dedup.get_or_add_slot(seq_hash(Span(seqs[r]), salt), r, seqs, salt)
+        if slot == prev:
+            uniq_b.append(b)
+        dup_of.append(slot)
+    var n_uniq = len(uniq_b)
+    var workers = thread_count(threads, n_uniq)
+    if workers > 1 and n_uniq >= 2:
         while len(worker_aligners) < workers:
             worker_aligners.append(Aligner(warm=False))
         var pool_p = worker_aligners.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var order = List[UInt64](capacity=n_builders)
-        for b in range(n_builders):
+        var order = List[UInt64](capacity=n_uniq)
+        for u in range(n_uniq):
+            var b = uniq_b[u]
             order.append((UInt64(len(seqs[builders[b]])) << 32) | UInt64(b))
         sort(order)
         order.reverse()
@@ -194,6 +235,8 @@ def _spell_all_builders(
             imm short_index,
             imm sites,
             imm costs,
+            imm affine,
+            imm strict_limit,
             imm pool_p,
             imm spelt_p,
             imm failed_p,
@@ -208,22 +251,32 @@ def _spell_all_builders(
                 var h = labels[r] if len(labels) > 0 else -1
                 try:
                     spelt_p[unsafe_offset=b] = _spell_one_builder(
-                        local_aligner, made, seqs[r], h, long_index, short_index, sites, costs
+                        local_aligner, made, seqs[r], h, long_index, short_index, sites, costs, affine, strict_limit
                     )
                 except:
                     failed_p[unsafe_offset=b] = True
 
         spread(spell_worker, workers, workers)
-        for b in range(n_builders):
+        for u in range(n_uniq):
+            var b = uniq_b[u]
             if failed[b]:
                 var r = builders[b]
                 var h = labels[r] if len(labels) > 0 else -1
-                spelt[b] = _spell_one_builder(aligner, made, seqs[r], h, long_index, short_index, sites, costs)
+                spelt[b] = _spell_one_builder(
+                    aligner, made, seqs[r], h, long_index, short_index, sites, costs, affine, strict_limit
+                )
     else:
-        for b in range(n_builders):
+        for u in range(n_uniq):
+            var b = uniq_b[u]
             var r = builders[b]
             var h = labels[r] if len(labels) > 0 else -1
-            spelt[b] = _spell_one_builder(aligner, made, seqs[r], h, long_index, short_index, sites, costs)
+            spelt[b] = _spell_one_builder(
+                aligner, made, seqs[r], h, long_index, short_index, sites, costs, affine, strict_limit
+            )
+    for b in range(n_builders):
+        var src_b = uniq_b[dup_of[b]]
+        if src_b != b:
+            spelt[b] = spelt[src_b].copy()
     return spelt^
 
 
@@ -787,15 +840,7 @@ def phased_consensus(
 def _phased_locus_order(seqs_batch: List[List[List[UInt8]]]) -> List[UInt64]:
     """Locus indices sorted by descending total read bases, packed as `(bases << 32) | idx`."""
     var n = len(seqs_batch)
-    var order = List[UInt64](capacity=n)
-    for i in range(n):
-        var bases = 0
-        for s in seqs_batch[i]:
-            bases += len(s)
-        order.append((UInt64(bases) << 32) | UInt64(i))
-    sort(order)
-    order.reverse()
-    return order^
+    return longest_first_locus_order(seqs_batch)
 
 
 def _phased_batch_parallel(

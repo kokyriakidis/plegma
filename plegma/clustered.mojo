@@ -9,6 +9,7 @@ from karan.common import spread, thread_count
 from .clusters import cluster_graph
 from .consensus import ConsensusOptions, ConsensusScratch, _DeferredHp, _check, _consensus_defer_hp, _is_outlier
 from .graph import Graph
+from .parallel import longest_first_locus_order
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel, reads_say_one
 from .kernel import BOTH, INSIDE, LEFT, RIGHT
 from .placement import Clustered, _aligned, _consensus_of, _mode, _oriented, _placed, alignment_costs
@@ -1048,15 +1049,7 @@ def _join(mut root: List[Int], a: Int, b: Int):
 def _locus_order(seqs_batch: List[List[List[UInt8]]]) -> List[UInt64]:
     """Locus indices sorted by descending total read bases, packed as `(bases << 32) | idx`."""
     var n = len(seqs_batch)
-    var order = List[UInt64](capacity=n)
-    for i in range(n):
-        var bases = 0
-        for s in seqs_batch[i]:
-            bases += len(s)
-        order.append((UInt64(bases) << 32) | UInt64(i))
-    sort(order)
-    order.reverse()
-    return order^
+    return longest_first_locus_order(seqs_batch)
 
 
 def _clustered_batch_parallel(

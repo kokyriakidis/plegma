@@ -6,6 +6,7 @@ repeat periods a whole unit is edited by (`_periods`)."""
 
 from std.atomic import Atomic
 from std.math import iota
+from std.memory import unsafe_memset
 
 from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
@@ -351,6 +352,10 @@ struct _Paths(Movable):
             self.deleted += self.w_stats[sb + 5]
             self.copying += self.w_stats[sb + 6]
             self.copying_del += self.w_stats[sb + 7]
+        var running = Int32(0)
+        for b in range(stride):
+            running += self.cover[b]
+            self.cover[b] = running
 
     def _unpack(
         mut self,
@@ -372,12 +377,12 @@ struct _Paths(Movable):
         var blocks = unpack_workers if unpack_workers > 1 else 0
         self.w_discord.resize(blocks * stride, 0)
         self.w_cover.resize(blocks * stride, 0)
-        for b in range(blocks * stride):
-            self.w_discord[b] = 0
-            self.w_cover[b] = 0
+        if blocks * stride > 0:
+            unsafe_memset(self.w_discord.unsafe_ptr(), 0, blocks * stride)
+            unsafe_memset(self.w_cover.unsafe_ptr(), 0, blocks * stride)
         self.w_stats.resize(unpack_workers * 8, 0)
-        for s in range(unpack_workers * 8):
-            self.w_stats[s] = 0
+        if unpack_workers * 8 > 0:
+            unsafe_memset(self.w_stats.unsafe_ptr(), 0, unpack_workers * 8)
         var enter_p = self.enter.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var leave_p = self.leave.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var ss_p = self.span_start.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
@@ -575,14 +580,9 @@ def _unpack_one_alignment(
         leave_p[unsafe_offset=base + sb] = je_i32
         sb += 1
     var w_i32 = Int32(w)
-    var w_v = SIMD[DType.int32, LANES](w_i32)
-    var cb = found.reference_start
-    while cb + LANES <= i + 1:
-        wc_p.unsafe_store(dbase + cb, wc_p.unsafe_load[width=LANES](dbase + cb) + w_v)
-        cb += LANES
-    while cb <= i:
-        wc_p[unsafe_offset=dbase + cb] += w_i32
-        cb += 1
+    wc_p[unsafe_offset=dbase + found.reference_start] += w_i32
+    if i + 1 < stride:
+        wc_p[unsafe_offset=dbase + i + 1] -= w_i32
 
 
 struct _SegmentEdits(Copyable, Movable):
@@ -782,7 +782,7 @@ struct PolishScratch(Movable):
         self.rm_gen = 0
         self.rm_marked = List[UInt8]()
 
-    def trim_buffers(mut self, max_bytes: Int = 16 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 8 * 1024 * 1024):
         """Releases oversized polishing DP, repeat-mask, and path-cache buffers when aggregate capacity exceeds
         `max_bytes`."""
         var path_bytes = (
@@ -866,7 +866,7 @@ struct PolishScratch(Movable):
             self.rm_gen = 0
             self.rm_marked = List[UInt8]()
 
-    def trim(mut self, max_bytes: Int = 16 * 1024 * 1024):
+    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
         """Releases oversized polishing DP and path-cache buffers after outlier loci."""
         self.trim_buffers(max_bytes)
         self.paths.worker_aligners = List[Aligner]()
@@ -1069,7 +1069,7 @@ struct RepeatMask(Movable):
             pos.resize(cap, 0)
             stamp.resize(cap, 0)
             gen = 0
-        var table_cap = len(keys)
+        var table_cap = cap
         var table_mask = UInt64(table_cap - 1)
         gen += 1
         if gen == 0 or gen >= Int32.max - 1:
@@ -1235,20 +1235,23 @@ def _forward_column(mut forward: List[Int32], bands: _Bands, c: Int, seq: List[U
         cells[unsafe_offset=at + j - lo] = v
         j += 1
     var lane = iota[DType.int32, LANES]()
-    var above = FAR
+    var above_y = FAR
     j = lo
     while j + LANES - 1 <= hi:
-        var x = cells.unsafe_load[width=LANES](at + j - lo)
-        x = min(x, _up[1](x) + 1)
-        x = min(x, _up[2](x) + 2)
-        x = min(x, _up[4](x) + 4)
-        x = min(x, SIMD[DType.int32, LANES](above) + lane)
-        cells.unsafe_store(at + j - lo, x)
-        above = x[LANES - 1] + 1
+        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
+        var y = cells.unsafe_load[width=LANES](at + j - lo) - offs
+        var prev_y = above_y
+        y = min(y, _up[1](y))
+        y = min(y, _up[2](y))
+        y = min(y, _up[4](y))
+        above_y = min(prev_y, y[LANES - 1])
+        y = min(y, SIMD[DType.int32, LANES](prev_y))
+        cells.unsafe_store(at + j - lo, y + offs)
         j += LANES
     while j <= hi:
-        cells[unsafe_offset=at + j - lo] = min(cells[unsafe_offset=at + j - lo], above)
-        above = cells[unsafe_offset=at + j - lo] + 1
+        var y_cur = min(cells[unsafe_offset=at + j - lo] - Int32(j), above_y)
+        cells[unsafe_offset=at + j - lo] = y_cur + Int32(j)
+        above_y = y_cur
         j += 1
 
 
@@ -1291,20 +1294,23 @@ def _backward_column(
     if free_end and hi == last:
         cells[unsafe_offset=at + hi - lo] = 0
     var lane = iota[DType.int32, LANES]()
-    var below = FAR
+    var below_y = FAR
     j = hi + 1
     while j - LANES >= lo:
         j -= LANES
-        var x = cells.unsafe_load[width=LANES](at + j - lo)
-        x = min(x, _down[1](x) + 1)
-        x = min(x, _down[2](x) + 2)
-        x = min(x, _down[4](x) + 4)
-        x = min(x, SIMD[DType.int32, LANES](below) + (LANES - 1 - lane))
-        cells.unsafe_store(at + j - lo, x)
-        below = x[0] + 1
+        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
+        var y = cells.unsafe_load[width=LANES](at + j - lo) + offs
+        var prev_y = below_y
+        y = min(y, _down[1](y))
+        y = min(y, _down[2](y))
+        y = min(y, _down[4](y))
+        below_y = min(prev_y, y[0])
+        y = min(y, SIMD[DType.int32, LANES](prev_y))
+        cells.unsafe_store(at + j - lo, y - offs)
     while j > lo:
         j -= 1
-        cells[unsafe_offset=at + j - lo] = min(cells[unsafe_offset=at + j - lo], below)
-        below = cells[unsafe_offset=at + j - lo] + 1
+        var y_cur = min(cells[unsafe_offset=at + j - lo] + Int32(j), below_y)
+        cells[unsafe_offset=at + j - lo] = y_cur - Int32(j)
+        below_y = y_cur
     if free_start and lo == first:
         cells[unsafe_offset=at] = min(cells[unsafe_offset=at], bands.at(backward, c + 1, first))

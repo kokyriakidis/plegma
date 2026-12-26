@@ -330,10 +330,16 @@ def _accumulate_likely_site_gains(
         var deleted = 0.0
         var skipped = 0.0
         var read = 0.0
-        var read_by = SIMD[DType.float64, 4](0)
+        var r0 = 0.0
+        var r1 = 0.0
+        var r2 = 0.0
+        var r3 = 0.0
         var skipped_here = 0.0
         var read_here = 0.0
-        var read_here_by = SIMD[DType.float64, 4](0)
+        var rh0 = 0.0
+        var rh1 = 0.0
+        var rh2 = 0.0
+        var rh3 = 0.0
 
         var pre_end = min(j_start, hi + 1)
         for j in range(lo, pre_end):
@@ -344,8 +350,14 @@ def _accumulate_likely_site_gains(
             if j < last and j + 1 <= hi:
                 var u = after * bwd_p[unsafe_offset=off + 1]
                 read_here += u
-                if code < 4:
-                    read_here_by[code] += u
+                if code == 0:
+                    rh0 += u
+                elif code == 1:
+                    rh1 += u
+                elif code == 2:
+                    rh2 += u
+                elif code == 3:
+                    rh3 += u
             if has_next:
                 var next = bands.at_float(backward, c + 1, j)
                 deleted += fwd_p[unsafe_offset=off] * next
@@ -353,8 +365,14 @@ def _accumulate_likely_site_gains(
                 if j < last:
                     var t = after * bands.at_float(backward, c + 1, j + 1)
                     read += t
-                    if code < 4:
-                        read_by[code] += t
+                    if code == 0:
+                        r0 += t
+                    elif code == 1:
+                        r1 += t
+                    elif code == 2:
+                        r2 += t
+                    elif code == 3:
+                        r3 += t
 
         var mid_start = max(lo, j_start)
         var mid_end = max(mid_start, j_end)
@@ -365,8 +383,14 @@ def _accumulate_likely_site_gains(
             skipped_here += after * bwd_p[unsafe_offset=off]
             var u = after * bwd_p[unsafe_offset=off + 1]
             read_here += u
-            if code < 4:
-                read_here_by[code] += u
+            if code == 0:
+                rh0 += u
+            elif code == 1:
+                rh1 += u
+            elif code == 2:
+                rh2 += u
+            elif code == 3:
+                rh3 += u
             if has_next:
                 var noff = at_next + j - lo_next
                 var next = bwd_p[unsafe_offset=noff]
@@ -374,8 +398,14 @@ def _accumulate_likely_site_gains(
                 skipped += after * next
                 var t = after * bwd_p[unsafe_offset=noff + 1]
                 read += t
-                if code < 4:
-                    read_by[code] += t
+                if code == 0:
+                    r0 += t
+                elif code == 1:
+                    r1 += t
+                elif code == 2:
+                    r2 += t
+                elif code == 3:
+                    r3 += t
 
         for j in range(mid_end, hi + 1):
             var off = at + j - lo
@@ -385,8 +415,14 @@ def _accumulate_likely_site_gains(
             if j < last and j + 1 <= hi:
                 var u = after * bwd_p[unsafe_offset=off + 1]
                 read_here += u
-                if code < 4:
-                    read_here_by[code] += u
+                if code == 0:
+                    rh0 += u
+                elif code == 1:
+                    rh1 += u
+                elif code == 2:
+                    rh2 += u
+                elif code == 3:
+                    rh3 += u
             if has_next:
                 var next = bands.at_float(backward, c + 1, j)
                 deleted += fwd_p[unsafe_offset=off] * next
@@ -394,19 +430,32 @@ def _accumulate_likely_site_gains(
                 if j < last:
                     var t = after * bands.at_float(backward, c + 1, j + 1)
                     read += t
-                    if code < 4:
-                        read_by[code] += t
+                    if code == 0:
+                        r0 += t
+                    elif code == 1:
+                        r1 += t
+                    elif code == 2:
+                        r2 += t
+                    elif code == 3:
+                        r3 += t
 
         var row = c * SLOTS
         var here = forward_scale[c] + backward_scale[c] - base
+        var rh = [rh0, rh1, rh2, rh3]
+        var base_here = pd * skipped_here
+        var w_here = wrong * read_here
+        var rw = right - wrong
         for x in range(4):
-            var p = pd * skipped_here + kept * (wrong * read_here + (right - wrong) * read_here_by[x])
+            var p = base_here + kept * (w_here + rw * rh[x])
             gains[row + x] += _log(p) + here
         if has_next:
             var onward = forward_scale[c] + backward_scale[c + 1] - base
             gains[row + 4] += _log(deleted) + onward
+            var r_arr = [r0, r1, r2, r3]
+            var base_on = pd * skipped
+            var w_on = wrong * read
             for x in range(4):
-                var p = pd * skipped + kept * (wrong * read + (right - wrong) * read_by[x])
+                var p = base_on + kept * (w_on + rw * r_arr[x])
                 gains[row + 5 + x] += _log(p) + onward
 
 

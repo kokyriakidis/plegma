@@ -136,6 +136,7 @@ struct PoaScratch(Movable):
     var topo_full: List[Int]
     var allowed: List[Bool]
     var bfs_work: List[Int]
+    var allowed_mode: Int
     var worker_aligners: List[Aligner]
 
     def __init__(out self):
@@ -148,15 +149,16 @@ struct PoaScratch(Movable):
         self.topo_full = List[Int]()
         self.allowed = List[Bool]()
         self.bfs_work = List[Int]()
+        self.allowed_mode = -1
         self.worker_aligners = List[Aligner]()
 
-    def trim(mut self, max_bytes: Int = 8 * 1024 * 1024):
+    def trim(mut self, max_bytes: Int = 6 * 1024 * 1024):
         """Releases oversized POA workspace and worker buffers after outlier loci."""
         self.workspace.trim(max_bytes)
         self.scratch.trim(max_bytes)
         self.worker_aligners = List[Aligner]()
 
-    def trim_buffers(mut self, max_bytes: Int = 12 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 6 * 1024 * 1024):
         """Cheaply releases only oversized POA workspace and worker buffers."""
         self.workspace.trim(max_bytes)
         self.scratch.trim_buffers(max_bytes)
@@ -205,7 +207,15 @@ struct PoaScratch(Movable):
     ) raises -> GraphAlignment:
         self.row_of.resize(len(graph), -1)
         if len(anchors) > 0 and (mode == PREFIX or mode == SUFFIX):
-            _between_into(graph, anchors, mode, self.allowed, self.bfs_work)
+            var cache_hit = (
+                not options.seeded
+                and topo_ver == graph.topology_version
+                and weight_ver == graph.weight_version
+                and self.allowed_mode == mode
+                and len(self.allowed) == len(graph)
+            )
+            if not cache_hit:
+                _between_into(graph, anchors, mode, self.allowed, self.bfs_work)
             if options.seeded:
                 self._ensure_full_topology(graph, topo_ver, weight_ver)
                 var found = align_pinned(
@@ -226,9 +236,11 @@ struct PoaScratch(Movable):
                 _past_anchor(found, self.allowed)
                 return found^
             else:
-                topo_ver = -1
-                weight_ver = -1
-                self.topology.compute_allowed(graph, self.allowed, self.topo_in, self.topo_ready, self.topo_full)
+                if not cache_hit:
+                    self.topology.compute_allowed(graph, self.allowed, self.topo_in, self.topo_ready, self.topo_full)
+                    topo_ver = graph.topology_version
+                    weight_ver = graph.weight_version
+                    self.allowed_mode = mode
                 return self.workspace.align(
                     graph,
                     self.topology,

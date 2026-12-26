@@ -10,6 +10,7 @@ last successor is computed; what the traceback needs is one byte per cell (where
 at nodes with several predecessors three more (which predecessor each move came from).
 """
 
+from std.bit import count_trailing_zeros
 from std.math import clamp, iota
 from std.memory import unsafe_memcpy
 from std.sys import simd_width_of, size_of
@@ -21,7 +22,9 @@ from .kernel_simd import (
     _drop,
     _fill,
     _first_last_equal,
+    _first_lane_eq,
     _first_last_equal_vec,
+    _last_lane_eq,
     _floor,
     _heaviest_first,
     _last,
@@ -342,6 +345,8 @@ struct Workspace(Movable):
     var slot_of: List[Int32]
     var waiting: List[Int32]
     var free: List[Int]
+    var free_buckets: List[List[Int]]
+    var free_mask: UInt64
     var aux: List[UInt8]
     var pred_rows: List[Int]
     var pred_at: List[Int]
@@ -386,6 +391,8 @@ struct Workspace(Movable):
         self.slot_of = List[Int32]()
         self.waiting = List[Int32]()
         self.free = List[Int]()
+        self.free_buckets = List[List[Int]](length=32, fill=List[Int]())
+        self.free_mask = 0
         self.aux = List[UInt8]()
         self.pred_rows = List[Int]()
         self.pred_at = List[Int]()
@@ -405,7 +412,7 @@ struct Workspace(Movable):
         self.cp_byte_len = List[Int]()
         self.live = 0
 
-    def trim(mut self, max_bytes: Int = 12 * 1024 * 1024):
+    def trim(mut self, max_bytes: Int = 6 * 1024 * 1024):
         """Releases oversized workspace buffers when aggregate capacity exceeds `max_bytes`."""
         var total = (
             self.arena.capacity()
@@ -425,6 +432,8 @@ struct Workspace(Movable):
             self.slot_off = List[Int]()
             self.slot_cap = List[Int]()
             self.free = List[Int]()
+            self.free_buckets = List[List[Int]](length=32, fill=List[Int]())
+            self.free_mask = 0
             self.arena_used = 0
             self.live = 0
         if self.trace.capacity() > per_buf:
@@ -446,8 +455,6 @@ struct Workspace(Movable):
             self.cp_wait = List[Int32]()
             self.cp_byte_off = List[Int]()
             self.cp_byte_len = List[Int]()
-        if self.profile.capacity() > max_bytes // 2:
-            self.profile = List[UInt8]()
 
     @inline(.always)
     def _row_ptr[dt: DType](mut self, slot: Int) -> MutPointer[Scalar[dt], MutUntrackedOrigin]:
@@ -483,12 +490,22 @@ struct Workspace(Movable):
         same alignments as 32-bit lanes and 2% faster, narrow rows too)."""
         var m = len(query)
         var banded = band_b >= 0 and _banded(mode)
-        var reach = _reach(band_b, band_f, band_max, m) if banded else m + 1
-        # 16-bit lanes when every score fits them, or, banded, when the band is narrow enough that a row's scores
-        # kept relative to a base of its own fit them however long the alignment (`REBASED_SPAN`).
+        var b_cur = band_b
+        var f_cur = band_f
+        var max_cur = band_max
+        var reach = _reach(b_cur, f_cur, max_cur, m) if banded else m + 1
+        if banded and mode == GLOBAL:
+            var n_nodes = len(nodes)
+            while reach < m + 1 and reach + n_nodes < m:
+                b_cur = 2 * b_cur + 10
+                f_cur = 2.0 * f_cur
+                max_cur = -1
+                reach = _reach(b_cur, f_cur, max_cur, m)
+        reach = min(reach, m + 1)
+        comptime V16 = simd_width_of[DType.int16]()
         var found: GraphAlignment
         var fits_16 = _fits_16_bits(scoring, m, len(nodes))
-        if fits_16 or (banded and _rebased_fits(scoring, reach)):
+        if fits_16 or (banded and _rebased_span_fits(scoring, min(m + 1, 2 * reach + 1) + V16)):
             found = self._align[.int16](
                 graph,
                 topology,
@@ -499,9 +516,9 @@ struct Workspace(Movable):
                 scoring,
                 row_of,
                 mode,
-                band_b,
-                band_f,
-                band_max,
+                b_cur,
+                f_cur,
+                max_cur,
                 banded and not fits_16,
                 trace_limit,
             )
@@ -516,9 +533,9 @@ struct Workspace(Movable):
                     scoring,
                     row_of,
                     mode,
-                    band_b,
-                    band_f,
-                    band_max,
+                    b_cur,
+                    f_cur,
+                    max_cur,
                     False,
                     trace_limit,
                 )
@@ -533,9 +550,9 @@ struct Workspace(Movable):
                 scoring,
                 row_of,
                 mode,
-                band_b,
-                band_f,
-                band_max,
+                b_cur,
+                f_cur,
+                max_cur,
                 False,
                 trace_limit,
             )
@@ -557,8 +574,8 @@ struct Workspace(Movable):
                     scoring,
                     row_of,
                     mode,
-                    2 * band_b + 10,
-                    2 * band_f,
+                    2 * b_cur + 10,
+                    2 * f_cur,
                     retry=False,
                 )
                 if wider.score > found.score:
@@ -819,6 +836,9 @@ struct Workspace(Movable):
         self.slot_off.clear()
         self.slot_cap.clear()
         self.free.clear()
+        self.free_mask = 0
+        for b in range(32):
+            self.free_buckets[b].clear()
         self.live = 0
         for u in range(r_start):
             self.slot_of[u] = -1
@@ -1097,44 +1117,9 @@ struct Workspace(Movable):
                 True,
             )
             while r >= r_start and r > 0 and j > 0:
-                var at = j - Int(self.lo[r])
-                var byte = self.trace[self.trace_at[r] + at]
-                var node = nodes[r - 1]
-                if state == 0:
-                    var source = byte & 7
-                    if source == _START:
-                        done = True
-                        break
-                    if source == _DIAGONAL:
-                        aligned[j - 1] = node
-                        r = _predecessor(
-                            self.pred_rows, self.pred_at, self.choices8, self.choices16, self.choice_at, r, at, 0
-                        )
-                        j -= 1
-                    else:
-                        state = source
-                elif state == _DELETION1 or state == _DELETION2:
-                    var first = state == _DELETION1
-                    var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
-                    r = _predecessor(
-                        self.pred_rows,
-                        self.pred_at,
-                        self.choices8,
-                        self.choices16,
-                        self.choice_at,
-                        r,
-                        at,
-                        1 if first else 2,
-                    )
-                    if not extends:
-                        state = 0
-                else:
-                    var first = state == _INSERTION1
-                    debug_assert(at > 0, "insertion state cannot enter cell 0")
-                    var extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
-                    j -= 1
-                    if not extends:
-                        state = 0
+                if not self._traceback_step(nodes, aligned, r, j, state):
+                    done = True
+                    break
         return aligned^
 
     def _align_rows[
@@ -1247,14 +1232,13 @@ struct Workspace(Movable):
             var rb = low
             var got_lr = False
             if single:
-                var single_vec = self._single_pred_row[dt, convex, local, stopping](
+                var lr_off = self._single_pred_row[dt, convex, local, stopping](
                     row, stride, low, span, single_p, letters, free_start, zero, scan, bytes
                 )
                 row_best = scan.best.reduce_max()
-                if span <= V and (need_lr_always or (mode == PREFIX and ends_here)):
-                    var lr = _first_last_equal_vec[dt](single_vec, span, row_best)
-                    lb = low + lr[0]
-                    rb = low + lr[1]
+                if need_lr_always or (mode == PREFIX and ends_here):
+                    lb = low + lr_off[0]
+                    rb = low + lr_off[1]
                     self.left_best[r] = Int32(lb)
                     self.right_best[r] = Int32(rb)
                     got_lr = True
@@ -1450,7 +1434,7 @@ struct Workspace(Movable):
         zero: Scalar[dt],
         mut scan: _RowScan[dt, simd_width_of[dt](), convex, local, stopping],
         bytes: MutPointer[UInt8, _],
-    ) -> SIMD[dt, simd_width_of[dt]()]:
+    ) -> Tuple[Int, Int]:
         """Fused diagonal/deletions + insertion scan for a row with one predecessor `p` (~90% of nodes), keeping
         `here` and `packed` in SIMD registers with zero `self.aux` traffic."""
         comptime V = simd_width_of[dt]()
@@ -1502,6 +1486,12 @@ struct Workspace(Movable):
         var done0 = scan._step[True](here0, packed0)
         h.unsafe_store(0, done0[0])
         bytes.unsafe_store(0, done0[1].cast[.uint8]())
+        var masked0 = scan.lane_iota.lt(scan.ends).select(done0[0], Vec(_neg[dt]())) if V > span else done0[0]
+        var best_first_vec = masked0
+        var best_first_off = 0
+        var best_last_vec = masked0
+        var best_last_off = 0
+        var running_max = scan.best.reduce_max()
 
         var at = V
         while at < span:
@@ -1526,11 +1516,25 @@ struct Workspace(Movable):
                 d2.unsafe_store(at, deleted2)
                 dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
             var packed = source | dflags
+            var cell_cur = scan.cell
             var done = scan._step[False](here, packed)
             h.unsafe_store(at, done[0])
             bytes.unsafe_store(at, done[1].cast[.uint8]())
+            var masked = cell_cur.lt(scan.ends).select(done[0], Vec(_neg[dt]())) if at + V > span else done[0]
+            var cur_max = masked.reduce_max()
+            if cur_max > running_max:
+                running_max = cur_max
+                best_first_vec = masked
+                best_first_off = at
+                best_last_vec = masked
+                best_last_off = at
+            elif cur_max == running_max:
+                best_last_vec = masked
+                best_last_off = at
             at += V
-        return done0[0]
+        var lb_off = best_first_off + _first_lane_eq[dt](best_first_vec, running_max)
+        var rb_off = best_last_off + _last_lane_eq[dt](best_last_vec, running_max)
+        return (lb_off, rb_off)
 
     @inline(.always)
     def _merge[
@@ -1771,12 +1775,12 @@ struct Workspace(Movable):
     def _release_single(mut self, row: Int, p: Int, stopping: Bool):
         self.waiting[p] -= 1
         if self.waiting[p] == 0:
-            self.free.append(Int(self.slot_of[p]))
+            self._release_slot(Int(self.slot_of[p]))
             self.slot_of[p] = -1
             if stopping:
                 _drop(self.open, p)
         if self.waiting[row] == 0:
-            self.free.append(Int(self.slot_of[row]))
+            self._release_slot(Int(self.slot_of[row]))
             self.slot_of[row] = -1
 
     @inline(.always)
@@ -1786,12 +1790,12 @@ struct Workspace(Movable):
         for p in self.preds:
             self.waiting[p] -= 1
             if self.waiting[p] == 0:
-                self.free.append(Int(self.slot_of[p]))
+                self._release_slot(Int(self.slot_of[p]))
                 self.slot_of[p] = -1
                 if stopping:
                     _drop(self.open, p)
         if self.waiting[row] == 0:
-            self.free.append(Int(self.slot_of[row]))
+            self._release_slot(Int(self.slot_of[row]))
             self.slot_of[row] = -1
 
     def _reset[dt: DType](mut self, n: Int, query: Span[UInt8, _], scoring: Scoring):
@@ -1837,6 +1841,9 @@ struct Workspace(Movable):
         self.pred_rows.clear()
         self.pred_at.resize(n + 2, 0)
         self.free.clear()
+        self.free_mask = 0
+        for b in range(32):
+            self.free_buckets[b].clear()
         self.slot_off.clear()
         self.slot_cap.clear()
         self.arena_used = 0
@@ -1915,26 +1922,36 @@ struct Workspace(Movable):
         high = max(min(high, reach_high), low)
         return (low, high)
 
+    @staticmethod
+    @inline(.always)
+    def _cap_bucket(bytes: Int) -> Int:
+        var b = 0
+        var cap = 256
+        while cap < bytes and b < 31:
+            cap <<= 1
+            b += 1
+        return b
+
+    @inline(.always)
+    def _release_slot(mut self, slot: Int):
+        var b = Self._cap_bucket(self.slot_cap[slot])
+        self.free_buckets[b].append(slot)
+        self.free_mask |= UInt64(1) << UInt64(b)
+
     @inline(.always)
     def _claim(mut self, row: Int, bytes: Int) -> Int:
-        """An arena slot of `bytes` (64-byte aligned, uninitialized) for `row`'s scores."""
-        var n_free = len(self.free)
-        var best_idx = -1
-        var best_cap = Int.max
-        for i in range(n_free):
-            var s = self.free[i]
-            var c = self.slot_cap[s]
-            if c >= bytes and c < best_cap:
-                best_cap = c
-                best_idx = i
-        if best_idx >= 0:
-            var slot = self.free[best_idx]
-            self.free[best_idx] = self.free[n_free - 1]
-            _ = self.free.pop()
+        """An arena slot of `bytes` (64-byte aligned, uninitialized) for `row`'s scores via O(1) size-class buckets."""
+        var need_b = Self._cap_bucket(bytes)
+        var avail = self.free_mask >> UInt64(need_b)
+        if avail != 0:
+            var b = need_b + Int(count_trailing_zeros(avail))
+            var slot = self.free_buckets[b].pop()
+            if len(self.free_buckets[b]) == 0:
+                self.free_mask &= ~(UInt64(1) << UInt64(b))
             self.slot_of[row] = Int32(slot)
             return slot
         var off = (self.arena_used + 63) & ~63
-        var cap = 256
+        var cap = 256 << need_b
         while cap < bytes:
             cap <<= 1
         self.arena_used = off + cap
@@ -1942,8 +1959,11 @@ struct Workspace(Movable):
             self.arena.resize(unsafe_uninit_length=self.arena_used)
         self.live = self.arena_used
         var slot: Int
-        if n_free > 0:
-            slot = self.free.pop()
+        if self.free_mask != 0:
+            var b = Int(count_trailing_zeros(self.free_mask))
+            slot = self.free_buckets[b].pop()
+            if len(self.free_buckets[b]) == 0:
+                self.free_mask &= ~(UInt64(1) << UInt64(b))
             self.slot_off[slot] = off
             self.slot_cap[slot] = cap
         else:
@@ -1953,6 +1973,47 @@ struct Workspace(Movable):
         self.slot_of[row] = Int32(slot)
         return slot
 
+    @inline(.always)
+    def _traceback_step(
+        self, nodes: List[Int], mut aligned: List[Int], mut r: Int, mut j: Int, mut state: UInt8
+    ) -> Bool:
+        """Advances one traceback step; returns False when reaching `_START`."""
+        var at = j - Int(self.lo[r])
+        var byte = self.trace[self.trace_at[r] + at]
+        if state == 0:
+            var source = byte & 7
+            if source == _START:
+                return False
+            if source == _DIAGONAL:
+                aligned[j - 1] = nodes[r - 1]
+                r = _predecessor(self.pred_rows, self.pred_at, self.choices8, self.choices16, self.choice_at, r, at, 0)
+                j -= 1
+            else:
+                state = source
+        elif state == _DELETION1 or state == _DELETION2:
+            var first = state == _DELETION1
+            var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
+            r = _predecessor(
+                self.pred_rows,
+                self.pred_at,
+                self.choices8,
+                self.choices16,
+                self.choice_at,
+                r,
+                at,
+                1 if first else 2,
+            )
+            if not extends:
+                state = 0
+        else:
+            var first = state == _INSERTION1
+            debug_assert(at > 0, "insertion state cannot enter cell 0")
+            var extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
+            j -= 1
+            if not extends:
+                state = 0
+        return True
+
     def _traceback(self, nodes: List[Int], m: Int, best_row: Int, best_col: Int, scoring: Scoring) -> List[Int]:
         """Walks the traceback tables from `(best_row, best_col)` back to the alignment's start."""
         var aligned = List[Int](length=m, fill=-1)
@@ -1960,43 +2021,8 @@ struct Workspace(Movable):
         var j = best_col
         var state = UInt8(0)
         while r > 0 and j > 0:
-            var at = j - Int(self.lo[r])
-            var byte = self.trace[self.trace_at[r] + at]
-            var node = nodes[r - 1]
-            if state == 0:
-                var source = byte & 7
-                if source == _START:
-                    break
-                if source == _DIAGONAL:
-                    aligned[j - 1] = node
-                    r = _predecessor(
-                        self.pred_rows, self.pred_at, self.choices8, self.choices16, self.choice_at, r, at, 0
-                    )
-                    j -= 1
-                else:
-                    state = source
-            elif state == _DELETION1 or state == _DELETION2:
-                var first = state == _DELETION1
-                var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
-                r = _predecessor(
-                    self.pred_rows,
-                    self.pred_at,
-                    self.choices8,
-                    self.choices16,
-                    self.choice_at,
-                    r,
-                    at,
-                    1 if first else 2,
-                )
-                if not extends:
-                    state = 0
-            else:
-                var first = state == _INSERTION1
-                debug_assert(at > 0, "insertion state cannot enter cell 0")
-                var extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
-                j -= 1
-                if not extends:
-                    state = 0
+            if not self._traceback_step(nodes, aligned, r, j, state):
+                break
         return aligned^
 
 

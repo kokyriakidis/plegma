@@ -407,6 +407,7 @@ def _add_anchored(
     var topo_ver = -1
     var weight_ver = -1
     var prev_consensus = List[UInt8]()
+    aligner.allowed_mode = -1
     aligner.scratch.clear_precomp()
 
     if options.batch_size <= 1:

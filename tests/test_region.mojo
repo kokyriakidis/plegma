@@ -8,6 +8,7 @@ from plegma.homopolymer import HomopolymerModel
 from plegma.kernel import BOTH, LEFT, RIGHT
 from karan import Aligner, Costs, Mode
 from plegma.placement import _affine_crossover, _costs_gap, _distance_bounded, _distance_fast, _max_gap_for_cost
+from plegma.sweep import SweepScratch, sweep_distance_two_piece
 
 from plegma.region import (
     RegionConsensus,
@@ -270,6 +271,62 @@ def test_affine_crossover_matches_two_piece_karan() raises:
                 assert_equal(Bool(gb), Bool(wb))
                 if wb:
                     assert_equal(gb.value(), wb.value())
+
+
+def test_sweep_matches_karan() raises:
+    """Exhaustively verifies `sweep_distance_two_piece` matches `karan` exactly for both `Int8` (`_pick_costs`) and
+    `Int16` (`alignment_costs // 2`) across `GLOBAL`, `PREFIX`, and `SUFFIX` with indels, overhangs, and edge cases."""
+    var aligner = Aligner(warm=False)
+    var sw = SweepScratch()
+    var cost_sets = [Costs.two_piece(6, 6, 2, 24, 1), Costs.two_piece(16, 12, 6, 48, 4)]
+    var modes = [Mode.GLOBAL, Mode.PREFIX, Mode.SUFFIX]
+    seed(777)
+    var pairs = List[Tuple[List[UInt8], List[UInt8]]]()
+    pairs.append((List[UInt8](), List[UInt8]()))
+    pairs.append((_bases(0, 1), _bases(12, 2)))
+    pairs.append((_bases(12, 3), _bases(0, 4)))
+    pairs.append((_bases(1, 5), _bases(1, 6)))
+    pairs.append((_bases(1, 7), _bases(1, 7)))
+    for i in range(60):
+        var rlen = 1 + (i * 17) % 180
+        var r = _bases(rlen, 2000 + i)
+        var q: List[UInt8]
+        if i % 5 == 0:
+            # Long overhang past reference
+            q = r.copy()
+            q.extend(_bases(15 + (i % 70), 3000 + i))
+        elif i % 5 == 1:
+            # Internal deletion triggering 2nd affine piece
+            var cut = min(rlen // 2, 25 + (i % 30))
+            var keep_l = rlen // 4
+            q = List[UInt8](Span(r)[0:keep_l])
+            if keep_l + cut < rlen:
+                q.extend(Span(r)[keep_l + cut : rlen])
+        elif i % 5 == 2:
+            # Heavy mutations + random length
+            q = _bases(max(1, rlen + (i % 41) - 20), 4000 + i)
+        elif i % 5 == 3:
+            # Prefix/suffix with random substitutions
+            q = List[UInt8](Span(r)[0 : max(1, rlen // 2)])
+            for p in range(0, len(q), 7):
+                q[p] = UInt8(ord("A")) if q[p] != UInt8(ord("A")) else UInt8(ord("C"))
+        else:
+            # Long insertion triggering 2nd affine piece
+            var mid = rlen // 2
+            q = List[UInt8](Span(r)[0:mid])
+            q.extend(_bases(20 + (i % 50), 5000 + i))
+            q.extend(Span(r)[mid:rlen])
+        pairs.append((r^, q^))
+    for c_idx in range(len(cost_sets)):
+        var costs = cost_sets[c_idx]
+        for m_idx in range(len(modes)):
+            var mode = modes[m_idx]
+            for p_idx in range(len(pairs)):
+                ref r = pairs[p_idx][0]
+                ref q = pairs[p_idx][1]
+                var want = aligner.distance(Span(r), Span(q), costs, mode)
+                var got = sweep_distance_two_piece(Span(r), Span(q), costs, mode, sw)
+                assert_equal(got, want, String(t"c={c_idx} m={m_idx} p={p_idx} r={len(r)} q={len(q)}"))
 
 
 def main() raises:

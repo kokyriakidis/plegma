@@ -540,41 +540,59 @@ struct HomopolymerModel(Copyable, Movable):
         """As `most_likely`, reusing caller-supplied `scores` and `cnt` scratch buffers."""
         if self.n_count == 0 or base < 0 or base > 3 or left < 0 or left >= _FLANKS or right < 0 or right >= _FLANKS:
             return -1
-        # Every n at once, a vector at a time, for strands 0, 1, and STRAND_UNKNOWN alike.
         comptime W = simd_width_of[DType.float64]()
         var slot = self._slot(base, left, right)
         var first = slot * self.n_pad
-        scores.resize(self.n_pad, 0.0)
-        for n in range(self.n_pad):
-            scores[n] = self.start[first + n]
         cnt.resize(self.n_count, 0)
         for n in range(self.n_count):
             cnt[n] = 0
-        var obs = List[Int](capacity=len(lengths))
-        var out = scores.unsafe_ptr()
-        var rows = self.by_n.unsafe_ptr()
-        for k in range(len(lengths)):
-            var len_k = lengths[k]
+        var n_obs = 0
+        var min_m = self.n_count
+        var max_m = -1
+        var any_overflow = False
+        var len_p = lengths.unsafe_ptr()
+        var n_len = len(lengths)
+        for k in range(n_len):
+            var len_k = len_p[unsafe_offset=k]
             if len_k < 0:
-                continue  # the read has no length here (`_length_in`'s -1): no vote, as `reads_say_one` counts
-            obs.append(len_k)
+                continue
+            n_obs += 1
             if len_k < self.n_count:
                 cnt[len_k] += 1
-            var raw_s = strands[k] if k < len(strands) else STRAND_UNKNOWN
-            var s = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
-            var row = rows.unsafe_offset(self._by_n_slot(slot, s, min(len_k, self.m_count - 1)))
-            var n = 0
-            while n < self.n_pad:
-                out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))
-                n += W
-        # Guard against sparse/pseudocount high-n rows or high log_prior[2] pulling the MAP call far from
-        # the observed reads (e.g. C*46 -> C*2, C*21 -> C*29). Fall back to all n if the window has none.
+                if len_k < min_m:
+                    min_m = len_k
+                if len_k > max_m:
+                    max_m = len_k
+            else:
+                any_overflow = True
+
+        # Compute [lo_n, hi_n] BEFORE accumulating `by_n` so we accumulate only 1-2 ZMM registers in the common case.
         var lo_n = 0
         var hi_n = self.n_count - 1
-        if len(obs) > 0:
-            sort(obs)
-            var p10 = obs[len(obs) // 10]
-            var p90 = obs[len(obs) - 1 - len(obs) // 10]
+        if n_obs > 0:
+            var p10 = 0
+            var p90 = 0
+            if not any_overflow:
+                var target_lo = n_obs // 10
+                var target_hi = n_obs - 1 - n_obs // 10
+                var seen = 0
+                var got_lo = False
+                for n in range(min_m, max_m + 1):
+                    seen += cnt[n]
+                    if not got_lo and seen > target_lo:
+                        p10 = n
+                        got_lo = True
+                    if seen > target_hi:
+                        p90 = n
+                        break
+            else:
+                var obs = List[Int](capacity=n_obs)
+                for k in range(n_len):
+                    if len_p[unsafe_offset=k] >= 0:
+                        obs.append(len_p[unsafe_offset=k])
+                sort(obs)
+                p10 = obs[n_obs // 10]
+                p90 = obs[n_obs - 1 - n_obs // 10]
             var margin = max(2, min(4, p90 // 8))
             var cand_lo = max(0, p10 - margin)
             var cand_hi = min(self.n_count - 1, p90 + margin)
@@ -586,29 +604,83 @@ struct HomopolymerModel(Copyable, Movable):
             if any_in_window:
                 lo_n = cand_lo
                 hi_n = cand_hi
+
+        scores.resize(unsafe_uninit_length=self.n_pad)
+        var out = scores.unsafe_ptr()
+        var rows = self.by_n.unsafe_ptr()
+        var start_p = self.start.unsafe_ptr().unsafe_offset(first)
+        var win_lo = (lo_n // W) * W
+        var win_hi = min(self.n_pad, ((hi_n + W) // W) * W)
+        var has_strands = len(strands) > 0
+        if win_hi - win_lo == W:
+            var acc = start_p.unsafe_load[width=W](win_lo)
+            for k in range(n_len):
+                var len_k = len_p[unsafe_offset=k]
+                if len_k < 0:
+                    continue
+                var raw_s = strands[k] if has_strands and k < len(strands) else STRAND_UNKNOWN
+                var st = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
+                var row = rows.unsafe_offset(self._by_n_slot(slot, st, min(len_k, self.m_count - 1)) + win_lo)
+                acc = acc + row.unsafe_load[width=W](0)
+            out.unsafe_store(win_lo, acc)
+        elif win_hi - win_lo == 2 * W:
+            var acc0 = start_p.unsafe_load[width=W](win_lo)
+            var acc1 = start_p.unsafe_load[width=W](win_lo + W)
+            for k in range(n_len):
+                var len_k = len_p[unsafe_offset=k]
+                if len_k < 0:
+                    continue
+                var raw_s = strands[k] if has_strands and k < len(strands) else STRAND_UNKNOWN
+                var st = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
+                var row = rows.unsafe_offset(self._by_n_slot(slot, st, min(len_k, self.m_count - 1)) + win_lo)
+                acc0 = acc0 + row.unsafe_load[width=W](0)
+                acc1 = acc1 + row.unsafe_load[width=W](W)
+            out.unsafe_store(win_lo, acc0)
+            out.unsafe_store(win_lo + W, acc1)
+        else:
+            var n = win_lo
+            while n < win_hi:
+                out.unsafe_store(n, start_p.unsafe_load[width=W](n))
+                n += W
+            for k in range(n_len):
+                var len_k = len_p[unsafe_offset=k]
+                if len_k < 0:
+                    continue
+                var raw_s = strands[k] if has_strands and k < len(strands) else STRAND_UNKNOWN
+                var st = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
+                var row = rows.unsafe_offset(self._by_n_slot(slot, st, min(len_k, self.m_count - 1)))
+                n = win_lo
+                while n < win_hi:
+                    out.unsafe_store(n, out.unsafe_load[width=W](n) + row.unsafe_load[width=W](n))
+                    n += W
+
         var best_n = -1
         var best_value = -Float64.max
         for n in range(lo_n, hi_n + 1):
-            if self.start[first + n] == -Float64.max:
+            if start_p[unsafe_offset=n] == -Float64.max:
                 continue
-            if scores[n] > best_value:
+            var sv = out[unsafe_offset=n]
+            if sv > best_value:
                 best_n = n
-                best_value = scores[n]
-        # Reject bimodal zero/deep valleys where steep |m - n| >= 2 tail penalties outscore well-supported peaks.
-        if best_n >= 0 and len(lengths) >= 3:
+                best_value = sv
+        if best_n >= 0 and n_len >= 3 and max_m >= min_m:
             var max_cnt = 0
-            for n in range(self.n_count):
-                max_cnt = max(max_cnt, cnt[n])
+            for n in range(min_m, max_m + 1):
+                if cnt[n] > max_cnt:
+                    max_cnt = cnt[n]
             var left_peak = 0
-            for n in range(0, best_n):
-                left_peak = max(left_peak, cnt[n])
+            var lp_hi = min(best_n, max_m + 1)
+            for n in range(min_m, lp_hi):
+                if cnt[n] > left_peak:
+                    left_peak = cnt[n]
             var right_peak = 0
-            for n in range(best_n + 1, self.n_count):
-                right_peak = max(right_peak, cnt[n])
+            var rp_lo = max(best_n + 1, min_m)
+            for n in range(rp_lo, max_m + 1):
+                if cnt[n] > right_peak:
+                    right_peak = cnt[n]
             var c_best = cnt[best_n]
             var sharp_peak = False
             if best_n > 0 and best_n + 1 < self.m_count:
-                # Only treat a low-count dip as a valley when P(m=best_n | best_n) is >= 4x its +/-1 neighbors.
                 var p0 = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n) + best_n]
                 var pl = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n - 1) + best_n]
                 var pr = self.by_n[self._by_n_slot(slot, STRAND_UNKNOWN, best_n + 1) + best_n]
@@ -627,11 +699,11 @@ struct HomopolymerModel(Copyable, Movable):
                 var alt_n = -1
                 var alt_value = -Float64.max
                 for n in range(lo_n, hi_n + 1):
-                    if self.start[first + n] == -Float64.max:
+                    if start_p[unsafe_offset=n] == -Float64.max:
                         continue
-                    if cnt[n] * 2 >= max_cnt and cnt[n] >= 2 and scores[n] > alt_value:
+                    if cnt[n] * 2 >= max_cnt and cnt[n] >= 2 and out[unsafe_offset=n] > alt_value:
                         alt_n = n
-                        alt_value = scores[n]
+                        alt_value = out[unsafe_offset=n]
                 if alt_n >= 0:
                     return alt_n
         return best_n

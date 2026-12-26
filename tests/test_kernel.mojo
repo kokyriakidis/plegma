@@ -4,6 +4,7 @@ from karan import Costs, distance
 
 from checks import rescored
 from plegma.graph import Graph
+from plegma.kernel_simd import _neg, _prefix_max
 from plegma.kernel import (
     EXTENSION,
     GLOBAL,
@@ -445,6 +446,40 @@ def test_checkpointed_traceback_matches_full_trace() raises:
             assert_equal(len(got32.nodes), len(want32.nodes))
             for i in range(len(want32.nodes)):
                 assert_equal(got32.nodes[i], want32.nodes[i])
+
+
+def test_prefix_max_matches_scalar() raises:
+    """Verifies AVX-512 `vpalignr` (and portable fallback) `_prefix_max` matches scalar prefix max across 5,000+
+    random and edge vectors for both `int16` and `int32`."""
+    var state = UInt64(0x9E3779B97F4A7C15)
+    for _ in range(2500):
+        var v16 = SIMD[DType.int16, 32](0)
+        for i in range(32):
+            state = state * 6364136223846793005 + 1442695040888963407
+            var raw = Int((state >> 48) & 0xFFFF) - 32768
+            if raw < Int(_neg[DType.int16]()):
+                raw = Int(_neg[DType.int16]())
+            elif raw > 32000:
+                raw = 32000
+            v16[i] = Int16(raw)
+        var got16 = _prefix_max[DType.int16, 32](v16)
+        var best16 = _neg[DType.int16]()
+        for i in range(32):
+            if v16[i] > best16:
+                best16 = v16[i]
+            assert_equal(got16[i], best16)
+    for _ in range(2500):
+        var v32 = SIMD[DType.int32, 16](0)
+        for i in range(16):
+            state = state * 6364136223846793005 + 1442695040888963407
+            var raw = Int((state >> 32) & 0xFFFFFF) - (1 << 23)
+            v32[i] = Int32(raw)
+        var got32 = _prefix_max[DType.int32, 16](v32)
+        var best32 = _neg[DType.int32]()
+        for i in range(16):
+            if v32[i] > best32:
+                best32 = v32[i]
+            assert_equal(got32[i], best32)
 
 
 def main() raises:

@@ -15,6 +15,8 @@ from karan.common import spread, thread_count
 
 from .bands import PolishScratch
 from .graph import Graph
+from .sweep import SweepScratch
+from .parallel import longest_first_locus_order
 from .homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from .kernel import BOTH, GLOBAL, INSIDE, LEFT, RIGHT
 from .poa import Poa, PoaOptions, PoaScratch, _poa_with_scratch
@@ -75,22 +77,26 @@ struct ConsensusScratch(Movable):
     var aligner: Aligner
     var worker_aligners: List[Aligner]
     var polish: PolishScratch
+    var sweep: SweepScratch
 
     def __init__(out self):
         self.poa = PoaScratch()
         self.aligner = Aligner(warm=False)
         self.worker_aligners = List[Aligner]()
         self.polish = PolishScratch()
+        self.sweep = SweepScratch()
 
-    def trim_buffers(mut self, max_bytes: Int = 12 * 1024 * 1024):
+    def trim_buffers(mut self, max_bytes: Int = 6 * 1024 * 1024):
         """Cheaply releases only oversized POA and polishing buffers (zero cost on normal loci)."""
         self.poa.trim_buffers(max_bytes)
         self.polish.trim_buffers(max_bytes)
+        self.sweep.trim()
 
-    def trim(mut self, max_bytes: Int = 16 * 1024 * 1024):
+    def trim(mut self, max_bytes: Int = 6 * 1024 * 1024):
         """Releases oversized buffers after extreme outlier loci so workers do not pin hundreds of MB."""
         self.poa.trim(max_bytes)
         self.polish.trim(max_bytes)
+        self.sweep.trim()
         self.aligner = Aligner(warm=False)
         self.worker_aligners = List[Aligner]()
 
@@ -403,14 +409,7 @@ def consensus_batch(
         return out^
     var workers = thread_count(options.poa.threads, n)
     if workers > 1 and n >= 2:
-        var order = List[UInt64](capacity=n)
-        for i in range(n):
-            var bases = 0
-            for s in seqs_batch[i]:
-                bases += len(s)
-            order.append((UInt64(bases) << 32) | UInt64(i))
-        sort(order)
-        order.reverse()
+        var order = longest_first_locus_order(seqs_batch)
         var sub_options = options.copy()
         sub_options.poa.threads = max(1, options.poa.threads // workers)
         var failed = List[Bool](length=n, fill=False)
