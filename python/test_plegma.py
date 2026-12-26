@@ -226,6 +226,23 @@ class ClusteredTest(unittest.TestCase):
         ref_rows = plegma.ref_msa([base, base[:100] + base[104:]], flanks=(_random(rng, 50), _random(rng, 50)), threads=2)
         self.assertEqual(len(ref_rows), 2)
         self.assertEqual(len(ref_rows[0]), len(ref_rows[1]))
+        pg_rows = plegma.ref_msa([base, base[:100] + base[104:]], preset="pgrealign", threads=2)
+        self.assertEqual(pg_rows[0].replace("-", ""), base.upper())
+        self.assertEqual(pg_rows[1].replace("-", ""), (base[:100] + base[104:]).upper())
+        sc_rows = plegma.ref_msa([base, base[:100] + base[104:]], scores=(8, 16, 16, 8, 96, 1), threads=1)
+        self.assertEqual(pg_rows, sc_rows)
+        ar, fr = plegma.ref_msa_with_fragments(
+            [base, base[:100] + "TTTT" + base[100:]],
+            [(base[:60], "left"), (base[-50:], "right"), (base[40:90], "internal")],
+            preset="pgrealign",
+            threads=2,
+        )
+        self.assertEqual(len(ar), 2)
+        self.assertEqual(len(fr), 3)
+        self.assertEqual(len({len(r) for r in ar + fr}), 1)
+        self.assertEqual(fr[0].replace("-", ""), base[:60].upper())
+        self.assertEqual(fr[1].replace("-", ""), base[-50:].upper())
+        self.assertEqual(fr[2].replace("-", ""), base[40:90].upper())
         cl = plegma.clustered_consensus([base, base, base, rc], strand=True, mode=plegma.MODE_GLOBAL)
         self.assertEqual(cl.consensus, [base])
         self.assertEqual(cl.joined, [True])

@@ -27,6 +27,12 @@ __all__ = [
     "msa",
     "gfa",
     "ref_msa",
+    "ref_msa_with_fragments",
+    "REF_PRESET_ASM5",
+    "REF_PRESET_PGREALIGN",
+    "FRAG_LEFT",
+    "FRAG_RIGHT",
+    "FRAG_INTERNAL",
     "consensus_batch",
     "clustered_consensus_batch",
     "phased_consensus_batch",
@@ -50,7 +56,11 @@ BOTH, LEFT, RIGHT, INSIDE = 0, 1, 2, 3
 FORWARD, REVERSE, UNKNOWN = 0, 1, 2
 ORDER_INPUT, ORDER_GUIDE, ORDER_LONGEST = 0, 1, 2
 MODE_GLOBAL, MODE_LOCAL, MODE_EXTENSION = 0, 1, 2
+REF_PRESET_ASM5, REF_PRESET_PGREALIGN = 0, 1
+FRAG_LEFT, FRAG_RIGHT, FRAG_INTERNAL = 0, 1, 2
 _ANCHORS = {"both": BOTH, "left": LEFT, "right": RIGHT, "inside": INSIDE}
+_FRAG_SIDES = {"left": FRAG_LEFT, "right": FRAG_RIGHT, "internal": FRAG_INTERNAL}
+_REF_PRESETS = {"asm5": REF_PRESET_ASM5, "pgrealign": REF_PRESET_PGREALIGN}
 
 
 class Error(RuntimeError):
@@ -87,6 +97,27 @@ class _Options(ctypes.Structure):
 
 _OPTION_NAMES = [name for name, _ in _Options._fields_ if name != "size"]
 _INT_OPTION_NAMES = {name for name, ctype in _Options._fields_ if ctype is ctypes.c_int32}
+
+
+class _RefOptions(ctypes.Structure):
+    """plegma_ref_options (capi/plegma.h)."""
+
+    _fields_ = [
+        ("size", ctypes.c_uint32),
+        ("preset", ctypes.c_int32),
+        ("match", ctypes.c_int32),
+        ("mismatch", ctypes.c_int32),
+        ("gap_open1", ctypes.c_int32),
+        ("gap_extend1", ctypes.c_int32),
+        ("gap_open2", ctypes.c_int32),
+        ("gap_extend2", ctypes.c_int32),
+        ("fallback", ctypes.c_int32),
+        ("fragment_global", ctypes.c_int32),
+        ("threads", ctypes.c_int32),
+        ("reserved", ctypes.c_int32),
+        ("max_memory", ctypes.c_size_t),
+        ("max_exact_cells", ctypes.c_size_t),
+    ]
 
 
 class _Placement(ctypes.Structure):
@@ -218,6 +249,23 @@ def _library():
         ctypes.c_char_p,
         ctypes.c_size_t,
         ctypes.POINTER(_Options),
+    ]
+    lib.plegma_ref_options_init.restype = None
+    lib.plegma_ref_options_init.argtypes = [ctypes.POINTER(_RefOptions)]
+    lib.plegma_ref_msa_ex.restype = p
+    lib.plegma_ref_msa_ex.argtypes = [
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(_RefOptions),
     ]
     lib.plegma_result_cigar.restype = ctypes.c_char_p
     lib.plegma_result_cigar.argtypes = [p, ctypes.c_size_t, ctypes.POINTER(_Placement)]
@@ -625,27 +673,135 @@ def gfa(reads, anchors=None, include_consensus=False, scratch=None, **options):
         _lib.plegma_result_free(result)
 
 
-def ref_msa(sequences, flanks=None, **options):
+def _build_ref_options(preset=None, scores=None, fallback=None, fragment_global=True, max_exact_cells=0, max_memory=0, threads=1):
+    opts = _RefOptions()
+    _lib.plegma_ref_options_init(ctypes.byref(opts))
+    if preset is not None:
+        if isinstance(preset, str):
+            if preset not in _REF_PRESETS:
+                raise ValueError(f"unknown ref preset {preset!r}: expected 'asm5' or 'pgrealign'")
+            opts.preset = _REF_PRESETS[preset]
+        else:
+            opts.preset = int(preset)
+    if scores is not None:
+        if len(scores) == 4:
+            m, x, o1, e1 = scores
+            o2, e2 = 0, 0
+        elif len(scores) == 6:
+            m, x, o1, e1, o2, e2 = scores
+        else:
+            raise ValueError("scores must be (match, mismatch, open1, extend1[, open2, extend2])")
+        opts.match, opts.mismatch = int(m), int(x)
+        opts.gap_open1, opts.gap_extend1 = int(o1), int(e1)
+        opts.gap_open2, opts.gap_extend2 = int(o2), int(e2)
+        if fallback is None:
+            opts.fallback = 0
+    if fallback is not None:
+        opts.fallback = 1 if fallback else 0
+    opts.fragment_global = 1 if fragment_global else 0
+    opts.threads = int(threads)
+    opts.max_memory = int(max_memory)
+    opts.max_exact_cells = int(max_exact_cells)
+    return opts
+
+
+def _pack_flanks(flanks):
+    if flanks is None:
+        return None, 0, None, 0
+    flank_pair = list(flanks)
+    if len(flank_pair) != 2:
+        raise ValueError(f"expected 2 flanks (left, right), got {len(flank_pair)}")
+    lb = flank_pair[0].encode() if isinstance(flank_pair[0], str) else bytes(flank_pair[0])
+    rb = flank_pair[1].encode() if isinstance(flank_pair[1], str) else bytes(flank_pair[1])
+    return ctypes.c_char_p(lb), len(lb), ctypes.c_char_p(rb), len(rb)
+
+
+def ref_msa(sequences, flanks=None, *, preset=None, scores=None, fallback=None, max_exact_cells=0, max_memory=0, **options):
     """Reference-anchored MSA (`plegma ref`): aligns `sequences[1:]` to `sequences[0]` at asm5 costs (with pgrealign
-    fallback when unpinned) or pinned between `(left_flank, right_flank)`. Uses `threads` option."""
+    fallback when unpinned), `preset='pgrealign'`, or custom `scores=(M, X, O1, E1[, O2, E2])`."""
     letters = [s.encode() if isinstance(s, str) else bytes(s) for s in sequences]
     count = len(letters)
-    settings = _build_settings(options, "ref_msa")
     seqs = (ctypes.c_char_p * count)(*letters)
     lens = (ctypes.c_size_t * count)(*[len(s) for s in letters])
-    left_p, left_len, right_p, right_len = None, 0, None, 0
-    if flanks is not None:
-        flank_pair = list(flanks)
-        if len(flank_pair) != 2:
-            raise ValueError(f"expected 2 flanks (left, right), got {len(flank_pair)}")
-        lb = flank_pair[0].encode() if isinstance(flank_pair[0], str) else bytes(flank_pair[0])
-        rb = flank_pair[1].encode() if isinstance(flank_pair[1], str) else bytes(flank_pair[1])
-        left_p, left_len = ctypes.c_char_p(lb), len(lb)
-        right_p, right_len = ctypes.c_char_p(rb), len(rb)
-    result = _lib.plegma_ref_msa(
-        count, seqs, lens, left_p, left_len, right_p, right_len, ctypes.byref(settings)
-    )
+    left_p, left_len, right_p, right_len = _pack_flanks(flanks)
+    if preset is None and scores is None and fallback is None and max_exact_cells == 0 and max_memory == 0:
+        settings = _build_settings(options, "ref_msa")
+        result = _lib.plegma_ref_msa(
+            count, seqs, lens, left_p, left_len, right_p, right_len, ctypes.byref(settings)
+        )
+    else:
+        threads = options.pop("threads", 1)
+        if options:
+            bad = ", ".join(sorted(options))
+            raise ValueError(f"unexpected ref_msa option(s): {bad}")
+        ref_opts = _build_ref_options(
+            preset=preset,
+            scores=scores,
+            fallback=fallback,
+            max_exact_cells=max_exact_cells,
+            max_memory=max_memory,
+            threads=threads,
+        )
+        result = _lib.plegma_ref_msa_ex(
+            count, seqs, lens, 0, None, None, None, left_p, left_len, right_p, right_len, ctypes.byref(ref_opts)
+        )
     try:
         return _parts(result)
+    finally:
+        _lib.plegma_result_free(result)
+
+
+def ref_msa_with_fragments(
+    alleles,
+    fragments,
+    flanks=None,
+    *,
+    preset="pgrealign",
+    scores=None,
+    fallback=None,
+    fragment_global=True,
+    max_exact_cells=0,
+    max_memory=0,
+    threads=1,
+):
+    """Reference-anchored MSA with native fragment placement and shared insertion slots.
+    `fragments` is a sequence of `(seq, side)` where `side` is `'left'`, `'right'`, `'internal'` or `FRAG_*`.
+    Returns `(allele_rows, fragment_rows)`."""
+    a_bytes = [s.encode() if isinstance(s, str) else bytes(s) for s in alleles]
+    n_a = len(a_bytes)
+    a_ptrs = (ctypes.c_char_p * n_a)(*a_bytes)
+    a_lens = (ctypes.c_size_t * n_a)(*[len(s) for s in a_bytes])
+    f_list = list(fragments)
+    n_f = len(f_list)
+    f_bytes = []
+    f_sides = []
+    for item in f_list:
+        seq, side = item
+        f_bytes.append(seq.encode() if isinstance(seq, str) else bytes(seq))
+        if isinstance(side, str):
+            if side not in _FRAG_SIDES:
+                raise ValueError(f"unknown fragment side {side!r}: expected 'left', 'right', or 'internal'")
+            f_sides.append(_FRAG_SIDES[side])
+        else:
+            f_sides.append(int(side))
+    f_ptrs = (ctypes.c_char_p * n_f)(*f_bytes) if n_f else None
+    f_lens = (ctypes.c_size_t * n_f)(*[len(s) for s in f_bytes]) if n_f else None
+    s_arr = (ctypes.c_int32 * n_f)(*f_sides) if n_f else None
+    left_p, left_len, right_p, right_len = _pack_flanks(flanks)
+    ref_opts = _build_ref_options(
+        preset=preset,
+        scores=scores,
+        fallback=fallback,
+        fragment_global=fragment_global,
+        max_exact_cells=max_exact_cells,
+        max_memory=max_memory,
+        threads=threads,
+    )
+    result = _lib.plegma_ref_msa_ex(
+        n_a, a_ptrs, a_lens, n_f, f_ptrs, f_lens, s_arr, left_p, left_len, right_p, right_len, ctypes.byref(ref_opts)
+    )
+    try:
+        parts = _parts(result)
+        return parts[:n_a], parts[n_a:]
     finally:
         _lib.plegma_result_free(result)

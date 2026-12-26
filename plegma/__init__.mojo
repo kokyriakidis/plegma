@@ -57,11 +57,24 @@ is implementation and may change.
   `pinned_pairing` (the alignment exact between them).
 """
 
-from .alphabet import N_CODE, CodeBuffer, base_code, encode_base, encode_into, reverse_complement
+from .alphabet import (
+    N_CODE,
+    CodeBuffer,
+    base_code,
+    encode_base,
+    encode_into,
+    reverse_complement,
+)
 from .bands import PolishScratch
 from .clustered import clustered_consensus, clustered_consensus_batch
 from .clusters import cluster_rows
-from .consensus import ConsensusOptions, ConsensusScratch, consensus, consensus_batch, polished
+from .consensus import (
+    ConsensusOptions,
+    ConsensusScratch,
+    consensus,
+    consensus_batch,
+    polished,
+)
 from .cigar import Runs, cigar_runs
 from .gfa import write_gfa
 from .graph import Graph
@@ -88,10 +101,42 @@ from .kernel import (
 from .order import guide_order
 from .phased import phased_consensus, phased_consensus_batch
 from .pinned import WindowScratch, align_pinned, window_nodes
-from .pins import Pins, ReferenceIndex, pinned_pairing, pinned_pairing_with_index, pins, pins_in_context
+from .pins import (
+    Pins,
+    ReferenceIndex,
+    pinned_pairing,
+    pinned_pairing_with_index,
+    pins,
+    pins_in_context,
+)
 from .placement import Clustered, Placement, alignment_costs
-from .poa import BAND_MAX, GUIDE_ORDER, INPUT_ORDER, LONGEST_FIRST, Poa, PoaOptions, PoaScratch, poa, poa_with_scratch
+from .poa import (
+    BAND_MAX,
+    GUIDE_ORDER,
+    INPUT_ORDER,
+    LONGEST_FIRST,
+    Poa,
+    PoaOptions,
+    PoaScratch,
+    poa,
+    poa_with_scratch,
+)
 from .polish import polish, polish_with_scratch
-from .reference import on_reference
-from .region import RegionConsensus, RegionReads, ThinCheck, clustered_region, phased_region
+from .reference import (
+    FRAG_INTERNAL,
+    FRAG_LEFT,
+    FRAG_RIGHT,
+    asm5_costs,
+    costs_from_scores,
+    on_reference,
+    on_reference_with_fragments,
+    pgrealign_costs,
+)
+from .region import (
+    RegionConsensus,
+    RegionReads,
+    ThinCheck,
+    clustered_region,
+    phased_region,
+)
 from .version import VERSION

@@ -50,6 +50,13 @@ ref options:
     -F FILE     the reference's flanks (FASTA: left, then right): each alignment to the reference pinned as minimap2
                 pins it (-x asm5 as dipcall runs it; its seeds and chain over flank + sequence + flank), exact between
                 the pins, so differences are written as dipcall's truth sets write them
+    --preset S  scoring preset [asm5]: asm5 (minimap2 asm5 with pgrealign fallback) or pgrealign (M=8 X=16 O=16,96 E=8,1)
+    -M INT      match score (overrides preset)
+    -X INT      mismatch penalty (overrides preset)
+    -O INT[,INT] gap opening penalties O1,O2 (overrides preset; single INT sets affine O2=0)
+    -E INT[,INT] gap extension penalties E1,E2 (overrides preset; single INT sets affine E2=0)
+    --no-fallback disable asm5's divergent-sequence fallback to pgrealign scores
+    --max-cells INT auto-self-pin unpinned pairs exceeding INT DP cells [0 = exact]
 
 Output options (both):
     -t INT      threads for parallel alignment, polishing, and listed files (-l) [1]
@@ -77,6 +84,16 @@ struct Options(Copyable, Movable):
     var consensus: ConsensusOptions
     var start_msa: String
     var flanks: String
+    var ref_preset: String
+    var ref_custom_scoring: Bool
+    var ref_match: Int
+    var ref_mismatch: Int
+    var ref_open1: Int
+    var ref_extend1: Int
+    var ref_open2: Int
+    var ref_extend2: Int
+    var ref_no_fallback: Bool
+    var ref_max_exact_cells: Int
     var threads: Int
     var result: Int
     var consensus_rule: Int
@@ -97,6 +114,16 @@ struct Options(Copyable, Movable):
         self.consensus = ConsensusOptions()
         self.start_msa = String()
         self.flanks = String()
+        self.ref_preset = String("asm5")
+        self.ref_custom_scoring = False
+        self.ref_match = 8
+        self.ref_mismatch = 16
+        self.ref_open1 = 16
+        self.ref_extend1 = 8
+        self.ref_open2 = 96
+        self.ref_extend2 = 1
+        self.ref_no_fallback = False
+        self.ref_max_exact_cells = 0
         self.threads = 1
         self.result = 0
         self.consensus_rule = 0
@@ -170,6 +197,11 @@ def _check(options: Options) raises:
         raise Error(t"-q {options.min_freq}: a share between 0 and 1")
     if options.threads < 1:
         raise Error(t"-t {options.threads}: at least one thread")
+    if options.reference:
+        if options.ref_preset != "asm5" and options.ref_preset != "pgrealign":
+            raise Error(t"--preset {options.ref_preset}: expected asm5 or pgrealign")
+        if options.ref_max_exact_cells < 0:
+            raise Error(t"--max-cells {options.ref_max_exact_cells}: must be 0 or more")
 
 
 def parse(args: List[String]) raises -> Options:
@@ -215,6 +247,26 @@ def parse(args: List[String]) raises -> Options:
                 options.homopolymers = HomopolymerModel.load(_value(args, i))
             case "-F" if reference:
                 options.flanks = _value(args, i)
+            case "--preset" if reference:
+                options.ref_preset = _value(args, i)
+            case "--max-cells" if reference:
+                options.ref_max_exact_cells = _int(args, i)
+            case "-M" if reference:
+                options.ref_match = _int(args, i)
+                options.ref_custom_scoring = True
+            case "-X" if reference:
+                options.ref_mismatch = _int(args, i)
+                options.ref_custom_scoring = True
+            case "-O" if reference:
+                var o = _pair(args, i)
+                options.ref_open1 = o[0]
+                options.ref_open2 = o[2] if o[1] else 0
+                options.ref_custom_scoring = True
+            case "-E" if reference:
+                var e = _pair(args, i)
+                options.ref_extend1 = e[0]
+                options.ref_extend2 = e[2] if e[1] else 0
+                options.ref_custom_scoring = True
             case "-t":
                 options.threads = _int(args, i)
                 poa.threads = options.threads
@@ -251,6 +303,8 @@ def parse(args: List[String]) raises -> Options:
                         poa.seeded = True
                     case "-N" if not reference:
                         poa.seeded = False
+                    case "--no-fallback" if reference:
+                        options.ref_no_fallback = True
                     case "-l":
                         options.listed = True
                     case "-v":

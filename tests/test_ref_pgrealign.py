@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Real-world validation and optional abPOA QC benchmark suite for plegma ref mode (`pgrealign` adapter).
+
+Usage:
+    python3 tests/test_ref_pgrealign.py            # run all invariant & graph round-trip tests
+    python3 tests/test_ref_pgrealign.py --bench    # also run head-to-head QC vs abPOA if installed
+"""
+
+import collections
+import gzip
+import json
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "python"))
+
+import plegma  # noqa: E402
+import plegma_pgrealign  # noqa: E402
+
+CORPUS = ROOT / "tests" / "data" / "ref_cases" / "cases.jsonl.gz"
+
+
+def _induced_graph_roundtrip(rows: dict, members: dict) -> None:
+    """Builds the column-wise induced DAG (matching pgrealign/induce.py) and verifies every member walk spells its input."""
+    names = list(rows)
+    if not names:
+        return
+    width = len(rows[names[0]])
+    for name, row in rows.items():
+        if len(row) != width:
+            raise AssertionError(f"row {name} width {len(row)} != {width}")
+    # Build nodes per column (one node per distinct base in that column).
+    node_seq = {}
+    col_nodes = {}
+    edges = set()
+    walks = {}
+    next_id = 1
+    for name in names:
+        walks[name] = []
+    for c in range(width):
+        any_base = False
+        for name in names:
+            ch = rows[name][c]
+            if ch == "-":
+                continue
+            any_base = True
+            key = (c, ch)
+            if key not in col_nodes:
+                col_nodes[key] = next_id
+                node_seq[next_id] = ch
+                next_id += 1
+            nid = col_nodes[key]
+            w = walks[name]
+            if w:
+                edges.add((w[-1], nid))
+            w.append(nid)
+        if not any_base:
+            raise AssertionError(f"all-gap column at {c}")
+    for name, expected in members.items():
+        spelled = "".join(node_seq[nid] for nid in walks[name])
+        if spelled != expected:
+            raise AssertionError(f"walk {name} spelled {len(spelled)} bp != expected {len(expected)} bp")
+
+
+def _is_left_normalised(a: str, b: str) -> bool:
+    """Checks that no gap run in `a` or `b` can shift left through a matched column without changing score."""
+    for g, o in ((a, b), (b, a)):
+        n = len(g)
+        c = 0
+        while c < n:
+            if g[c] != "-" or o[c] == "-":
+                c += 1
+                continue
+            e = c
+            while e < n and g[e] == "-" and o[e] != "-":
+                e += 1
+            if c > 0 and g[c - 1] != "-" and o[c - 1] != "-" and o[c - 1] == o[e - 1]:
+                return False
+            c = e
+    return True
+
+
+def _induced_pair(ra: str, rb: str):
+    ga, gb = [], []
+    for x, y in zip(ra, rb):
+        if x != "-" or y != "-":
+            ga.append(x)
+            gb.append(y)
+    return "".join(ga), "".join(gb)
+
+
+def _load_cases():
+    with gzip.open(CORPUS, "rt") as f:
+        return [json.loads(line) for line in f]
+
+
+class TestRealWorldRefPgrealign(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = _load_cases()
+
+    def test_corpus_covers_all_categories(self):
+        cats = collections.Counter(c["category"] for c in self.cases)
+        for req in (
+            "standard_vntr",
+            "high_divergence",
+            "giant_vntr",
+            "fragments",
+            "boundary_flank_fragments",
+            "empty_allele",
+            "high_excess",
+            "non_acgt_n",
+            "not_homologous",
+            "multi_chr_vntr",
+        ):
+            self.assertGreater(cats[req], 0, f"missing category {req}")
+
+    def test_pgrealign_preset_invariants_and_determinism(self):
+        for case in self.cases:
+            with self.subTest(case=case["id"], category=case["category"]):
+                res1 = plegma_pgrealign.realign_package(
+                    case, preset="pgrealign", min_share=0.5, max_exact_cells=2_000_000, threads=1
+                )
+                res4 = plegma_pgrealign.realign_package(
+                    case, preset="pgrealign", min_share=0.5, max_exact_cells=2_000_000, threads=4
+                )
+                if case.get("expect_not_homologous"):
+                    self.assertEqual(res1["status"], "not_homologous")
+                    self.assertEqual(res4["status"], "not_homologous")
+                    # With min_share disabled, alignment must still succeed and round-trip cleanly.
+                    res1 = plegma_pgrealign.realign_package(
+                        case, preset="pgrealign", min_share=0.0, max_exact_cells=2_000_000, threads=1
+                    )
+                    res4 = plegma_pgrealign.realign_package(
+                        case, preset="pgrealign", min_share=0.0, max_exact_cells=2_000_000, threads=4
+                    )
+                self.assertEqual(res1["status"], "ok", res1.get("message"))
+                self.assertEqual(res4["status"], "ok", res4.get("message"))
+                self.assertEqual(res1["rows"], res4["rows"], "T=1 and T=4 diverged")
+                members = {a["id"]: a["seq"].upper() for a in case["alleles"]}
+                members.update({fr["id"]: fr["seq"].upper() for fr in case.get("fragments", [])})
+                _induced_graph_roundtrip(res1["rows"], members)
+                # Left-normalization check on every allele vs centre.
+                cid = res1["centre"]
+                crow = res1["rows"][cid]
+                for a in case["alleles"]:
+                    if a["id"] == cid:
+                        continue
+                    pa, pb = _induced_pair(crow, res1["rows"][a["id"]])
+                    self.assertTrue(_is_left_normalised(pa, pb), f"{case['id']} {a['id']} not left-normalised")
+
+    def test_asm5_flanked_preset_invariants(self):
+        for case in self.cases:
+            if case["category"] == "not_homologous" or not case.get("flanks"):
+                continue
+            with self.subTest(case=case["id"], category=case["category"]):
+                fl = tuple(case["flanks"])
+                res = plegma_pgrealign.realign_package(case, preset="asm5", flanks=fl, min_share=0.0, threads=2)
+                self.assertEqual(res["status"], "ok", res.get("message"))
+                members = {a["id"]: a["seq"].upper() for a in case["alleles"]}
+                members.update({fr["id"]: fr["seq"].upper() for fr in case.get("fragments", [])})
+                _induced_graph_roundtrip(res["rows"], members)
+
+    def test_plegma_aligner_contract(self):
+        with plegma_pgrealign.PlegmaAligner(preset="pgrealign", threads=2) as align:
+            rows = align(["ACGTACGTACGT", "ACGTTTACGTACGT"])
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(len(rows[0]), len(rows[1]))
+            self.assertEqual(rows[0].replace("-", ""), "ACGTACGTACGT")
+            self.assertEqual(rows[1].replace("-", ""), "ACGTTTACGTACGT")
+            groups = align.many([["AAAAACCCCC", "AAAACCCCC"], ["TTTTGGGG", "TTTAAAGGGG"]])
+            self.assertEqual(len(groups), 2)
+            self.assertEqual(groups[0][0].replace("-", ""), "AAAAACCCCC")
+            self.assertEqual(groups[1][1].replace("-", ""), "TTTAAAGGGG")
+
+    def test_iupac_and_lowercase_respelling(self):
+        alleles = ["acgtNacgTacgt", "acgtRacgYacgt"]
+        rows = plegma.ref_msa(alleles, preset="pgrealign")
+        self.assertEqual(rows[0].replace("-", ""), "ACGTNACGTACGT")
+        self.assertEqual(rows[1].replace("-", ""), "ACGTRACGYACGT")
+
+
+def _run_bench():
+    abpoa = shutil.which("abpoa")
+    pg_path = os.environ.get("PGREALIGN_PATH", "/home/kokyriakidis/rivals-src/pgrealign")
+    if not abpoa or not os.path.isdir(pg_path):
+        print("Skipping --bench: abpoa or pgrealign checkout not found")
+        return
+    sys.path.insert(0, pg_path)
+    from pgrealign import qc, star
+    import time
+
+    cases = [c for c in _load_cases() if c["category"] != "not_homologous"]
+    t_ab = t_pl = 0.0
+    ab_res, pl_res = [], []
+    with star.Abpoa(abpoa, star.SCORES) as ab:
+        for c in cases:
+            alleles = [(a["id"], a["seq"], a["weight"]) for a in c["alleles"]]
+            frags = [(f["id"], f["seq"], f["side"]) for f in c.get("fragments", [])]
+            try:
+                t0 = time.perf_counter()
+                msa = star.star_msa(alleles, frags, align=ab, centre=c["ref"], max_cells=450_000_000)
+                t_ab += time.perf_counter() - t0
+                ab_rows = msa.rows
+            except star.RealignError as e:
+                print(f"abPOA failed on {c['id']}: {e}")
+                continue
+            t0 = time.perf_counter()
+            pl = plegma_pgrealign.realign_package(c, preset="pgrealign", min_share=0.0, max_exact_cells=450_000_000, threads=1)
+            t_pl += time.perf_counter() - t0
+            ab_res.append(qc.region_qc(c, ab_rows, ab, pairs=10, refs=10, max_cells=450_000_000))
+            pl_res.append(qc.region_qc(c, pl["rows"], ab, pairs=10, refs=10, max_cells=450_000_000))
+    for lbl, dt, rs in [("abPOA_star", t_ab, ab_res), ("plegma_pgrealign", t_pl, pl_res)]:
+        s = qc.summarise(rs)
+        print(f"{lbl:18s}: regions={len(rs)} dt={dt:6.2f}s ref_f1={s['ref_f1']} pair_f1={s['pair_f1']} growth={s['growth']} forced={s['forced']}/{s['forced_opt']}")
+
+
+if __name__ == "__main__":
+    if "--bench" in sys.argv:
+        sys.argv.remove("--bench")
+        _run_bench()
+    else:
+        unittest.main()

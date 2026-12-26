@@ -22,7 +22,12 @@ from plegma.homopolymer import STRAND_UNKNOWN
 from plegma.kernel import BOTH
 from plegma.poa import poa_with_scratch
 from plegma.polish import polish
-from plegma.reference import on_reference
+from plegma.reference import (
+    asm5_costs,
+    costs_from_scores,
+    on_reference,
+    pgrealign_costs,
+)
 from plegma.version import VERSION
 
 from cli.gfa import write_gfa
@@ -57,17 +62,24 @@ struct Aligned(Movable):
         self.polished = List[List[UInt8]]()
 
 
-def _poa(mut scratch: ConsensusScratch, mut records: Records, options: Options, run_threads: Int) raises -> Aligned:
+def _poa(
+    mut scratch: ConsensusScratch,
+    mut records: Records,
+    options: Options,
+    run_threads: Int,
+) raises -> Aligned:
     """`plegma poa`: `plegma.poa_with_scratch` with the command's options, each record anchored as its header says; the
-    consensus `-r 0` writes as `plegma.consensus` makes it (`polished`), unless `-d` or `-a` asks for another."""
+    consensus `-r 0` writes as `plegma.consensus` makes it (`polished`), unless `-d` or `-a` asks for another.
+    """
     for ref seq in records.seqs:
         acgt_or_n(seq)
     if options.max_consensus > 1 or options.consensus_rule != 0:
         for anchor in records.anchors:
             if anchor != BOTH:
                 raise Error(
-                    "-d and -a take reads spanning both anchors: a read anchored at one end (anchor=left or right)"
-                    " makes one assembly"
+                    "-d and -a take reads spanning both anchors: a read"
+                    " anchored at one end (anchor=left or right) makes one"
+                    " assembly"
                 )
     var start = Graph()
     if options.start_msa.byte_length() > 0:
@@ -79,7 +91,13 @@ def _poa(mut scratch: ConsensusScratch, mut records: Records, options: Options, 
     var cons_opts = options.consensus.copy()
     cons_opts.poa.threads = run_threads
     var made = poa_with_scratch(
-        records.names, records.seqs, records.anchors, cons_opts.poa, start^, scratch.poa, scratch.aligner
+        records.names,
+        records.seqs,
+        records.anchors,
+        cons_opts.poa,
+        start^,
+        scratch.poa,
+        scratch.aligner,
     )
     var strands = records.strands.copy() if options.homopolymers.loaded() else List[Int]()
     var assembled = len(made.consensus) > 0
@@ -89,7 +107,13 @@ def _poa(mut scratch: ConsensusScratch, mut records: Records, options: Options, 
         assembled or (options.max_consensus == 1 and options.consensus_rule == 0)
     ):
         polished_parts = polished(
-            scratch, made, records.seqs, records.anchors, strands, cons_opts, options.homopolymers
+            scratch,
+            made,
+            records.seqs,
+            records.anchors,
+            strands,
+            cons_opts,
+            options.homopolymers,
         )
     # A read `-s` reverse-complemented is on the other strand to the consensus now (for -d's consensus sequences).
     for r in made.reversed:
@@ -128,12 +152,30 @@ def _ref(records: Records, options: Options, run_threads: Int) raises -> Aligned
             raise Error("-F takes a FASTA of two sequences, the reference's left and right flanks")
         for r in range(2):
             flanks.append(upper(given.seq(r)))
+    var costs: Costs
+    var fb: Optional[Costs] = None
+    if options.ref_custom_scoring:
+        costs = costs_from_scores(
+            options.ref_match,
+            options.ref_mismatch,
+            options.ref_open1,
+            options.ref_extend1,
+            options.ref_open2,
+            options.ref_extend2,
+        )
+    elif options.ref_preset == "pgrealign":
+        costs = pgrealign_costs()
+    else:
+        costs = asm5_costs()
+        if not options.ref_no_fallback:
+            fb = pgrealign_costs()
     var bytes = on_reference(
         records.seqs,
-        Costs.two_piece(40, 78, 7, 162, 3),
+        costs,
         run_threads,
-        Costs.two_piece(24, 16, 12, 96, 5),
+        fb,
         flanks,
+        max_exact_cells=options.ref_max_exact_cells,
     )
     var rows = List[String]()
     var shown = List[Int]()
@@ -275,7 +317,13 @@ def _write_clustered_fasta(
                     return
                 try:
                     cons_p[unsafe_offset=k] = _consensus(
-                        aligned, rows, clusters[k], seqs, options, sub_threads, graph_order
+                        aligned,
+                        rows,
+                        clusters[k],
+                        seqs,
+                        options,
+                        sub_threads,
+                        graph_order,
                     )
                 except:
                     failed_p[unsafe_offset=k] = True
@@ -283,10 +331,26 @@ def _write_clustered_fasta(
         spread(polish_cluster, workers, workers)
         for k in range(len(clusters)):
             if failed[k]:
-                cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
+                cons_list[k] = _consensus(
+                    aligned,
+                    rows,
+                    clusters[k],
+                    seqs,
+                    options,
+                    run_threads,
+                    graph_order,
+                )
     else:
         for k in range(len(clusters)):
-            cons_list[k] = _consensus(aligned, rows, clusters[k], seqs, options, run_threads, graph_order)
+            cons_list[k] = _consensus(
+                aligned,
+                rows,
+                clusters[k],
+                seqs,
+                options,
+                run_threads,
+                graph_order,
+            )
     for k in range(len(clusters)):
         var ids = String()
         for i in range(len(clusters[k])):
@@ -320,7 +384,12 @@ def _write_gfa_output(
     write_gfa(aligned.graph, aligned.shown, consensus_path, text)
 
 
-def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_threads: Int) raises -> String:
+def _write(
+    var aligned: Aligned,
+    seqs: List[List[UInt8]],
+    options: Options,
+    run_threads: Int,
+) raises -> String:
     """The outputs `-r` asks for: consensus FASTA (one per cluster with `-d`), MSA FASTA, GFA."""
     var result = options.result
     var text = String()
@@ -348,10 +417,22 @@ def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_
     if (result == 0 or result == 2) and len(aligned.polished) > 0:
         # The library's consensus: one sequence, or the two sides of an assembly that could not be joined.
         if len(aligned.polished) == 1:
-            text.write(">Consensus_sequence\n", StringSpan(unsafe_from_utf8=Span(aligned.polished[0])), "\n")
+            text.write(
+                ">Consensus_sequence\n",
+                StringSpan(unsafe_from_utf8=Span(aligned.polished[0])),
+                "\n",
+            )
         else:
-            text.write(">Consensus_sequence_left\n", StringSpan(unsafe_from_utf8=Span(aligned.polished[0])), "\n")
-            text.write(">Consensus_sequence_right\n", StringSpan(unsafe_from_utf8=Span(aligned.polished[1])), "\n")
+            text.write(
+                ">Consensus_sequence_left\n",
+                StringSpan(unsafe_from_utf8=Span(aligned.polished[0])),
+                "\n",
+            )
+            text.write(
+                ">Consensus_sequence_right\n",
+                StringSpan(unsafe_from_utf8=Span(aligned.polished[1])),
+                "\n",
+            )
     elif result == 0 or result == 2:
         var clusters = cluster_rows(
             rows, options.max_consensus, options.min_freq, run_threads
@@ -359,11 +440,28 @@ def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_
         if len(clusters) <= 1:
             text.write(
                 ">Consensus_sequence\n",
-                _consensus(aligned, rows, everyone, seqs, options, run_threads, graph_order),
+                _consensus(
+                    aligned,
+                    rows,
+                    everyone,
+                    seqs,
+                    options,
+                    run_threads,
+                    graph_order,
+                ),
                 "\n",
             )
         else:
-            _write_clustered_fasta(aligned, rows, clusters, seqs, options, run_threads, graph_order, text)
+            _write_clustered_fasta(
+                aligned,
+                rows,
+                clusters,
+                seqs,
+                options,
+                run_threads,
+                graph_order,
+                text,
+            )
     if result == 1 or result == 2:
         for k in range(len(aligned.shown)):
             text.write(">", aligned.graph.names[aligned.shown[k]], "\n", rows[k], "\n")
@@ -372,7 +470,12 @@ def _write(var aligned: Aligned, seqs: List[List[UInt8]], options: Options, run_
     return text^
 
 
-def _run(mut scratch: ConsensusScratch, input: String, options: Options, run_threads: Int) raises -> String:
+def _run(
+    mut scratch: ConsensusScratch,
+    input: String,
+    options: Options,
+    run_threads: Int,
+) raises -> String:
     """One file through the command `options` names, as its outputs."""
     var t0 = perf_counter_ns()
     var records = Records(input, parse_headers=not options.reference)
@@ -455,7 +558,7 @@ def _main() raises:
 
         def run_file(
             slot: Int,
-        ) {mut taken, imm n_paths, imm paths, imm options, imm sub_threads, imm outputs_p, imm failed_p}:
+        ) {mut taken, imm n_paths, imm paths, imm options, imm sub_threads, imm outputs_p, imm failed_p,}:
             var local_scratch = ConsensusScratch()
             while True:
                 var idx = Int(taken.fetch_add(1))

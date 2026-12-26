@@ -574,4 +574,80 @@ inline std::vector<std::string> refMsa(std::initializer_list<std::string_view> s
     return detail::refMsaImpl(sequences, lp, leftFlank.size(), rp, rightFlank.size(), options);
 }
 
+struct RefOptions {
+    plegma_ref_options values;
+
+    RefOptions() { plegma_ref_options_init(&values); }
+    RefOptions& preset(std::int32_t value) {
+        values.preset = value;
+        return *this;
+    }
+    RefOptions& scores(std::int32_t match, std::int32_t mismatch, std::int32_t open1, std::int32_t extend1,
+                       std::int32_t open2 = 0, std::int32_t extend2 = 0) {
+        values.match = match;
+        values.mismatch = mismatch;
+        values.gap_open1 = open1;
+        values.gap_extend1 = extend1;
+        values.gap_open2 = open2;
+        values.gap_extend2 = extend2;
+        return *this;
+    }
+    RefOptions& fallback(bool enable) {
+        values.fallback = enable ? 1 : 0;
+        return *this;
+    }
+    RefOptions& fragmentGlobal(bool enable) {
+        values.fragment_global = enable ? 1 : 0;
+        return *this;
+    }
+    RefOptions& threads(std::int32_t value) {
+        values.threads = value;
+        return *this;
+    }
+    RefOptions& maxMemory(std::size_t bytes) {
+        values.max_memory = bytes;
+        return *this;
+    }
+    RefOptions& maxExactCells(std::size_t cells) {
+        values.max_exact_cells = cells;
+        return *this;
+    }
+};
+
+inline std::vector<std::string> refMsaEx(const std::vector<std::string>& sequences,
+                                         const std::vector<std::string>& fragments = {},
+                                         const std::vector<std::int32_t>& fragmentSides = {},
+                                         std::string_view leftFlank = {}, std::string_view rightFlank = {},
+                                         const RefOptions& options = RefOptions())
+{
+    std::vector<const std::uint8_t*> ptrs;
+    std::vector<std::size_t> lens;
+    ptrs.reserve(sequences.size());
+    lens.reserve(sequences.size());
+    for (const auto& seq : sequences) {
+        ptrs.push_back(reinterpret_cast<const std::uint8_t*>(seq.data()));
+        lens.push_back(seq.size());
+    }
+    std::vector<const std::uint8_t*> fptrs;
+    std::vector<std::size_t> flens;
+    fptrs.reserve(fragments.size());
+    flens.reserve(fragments.size());
+    for (const auto& frag : fragments) {
+        fptrs.push_back(reinterpret_cast<const std::uint8_t*>(frag.data()));
+        flens.push_back(frag.size());
+    }
+    static const std::uint8_t empty = 0;
+    const bool hasFlanks = !leftFlank.empty() || !rightFlank.empty() || (leftFlank.data() && rightFlank.data());
+    const std::uint8_t* lp = hasFlanks ? (leftFlank.data() ? reinterpret_cast<const std::uint8_t*>(leftFlank.data()) : &empty) : nullptr;
+    const std::uint8_t* rp = hasFlanks ? (rightFlank.data() ? reinterpret_cast<const std::uint8_t*>(rightFlank.data()) : &empty) : nullptr;
+    return detail::parts(plegma_ref_msa_ex(
+        sequences.size(), ptrs.data(), lens.data(), fragments.size(),
+        fragments.empty() ? nullptr : fptrs.data(),
+        fragments.empty() ? nullptr : flens.data(),
+        fragmentSides.empty() ? nullptr : fragmentSides.data(),
+        lp, hasFlanks ? leftFlank.size() : 0,
+        rp, hasFlanks ? rightFlank.size() : 0,
+        &options.values));
+}
+
 }  // namespace plegma

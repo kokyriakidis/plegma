@@ -328,5 +328,31 @@ class CliTest(unittest.TestCase):
             self.assertEqual(ref_out_path.read_text(encoding="utf-8"), ref_stdout)
 
 
+    def test_ref_preset_scores_and_max_cells(self):
+        with tempfile.TemporaryDirectory() as td:
+            fa = write_fasta(
+                Path(td) / "in.fa",
+                [
+                    ("ref", "ACGTACGTACGTACGTACGTACGT"),
+                    ("alt", "ACGTACGTAAAACGTACGTACGT"),
+                ],
+            )
+            c1, out1, e1 = run_cli("ref", "--preset", "pgrealign", "-r", "1", fa)
+            self.assertEqual(c1, 0, e1)
+            c2, out2, e2 = run_cli("ref", "-M", "8", "-X", "16", "-O", "16,96", "-E", "8,1", "-r", "1", fa)
+            self.assertEqual(c2, 0, e2)
+            self.assertEqual(out1, out2)
+            c3, out3, e3 = run_cli("ref", "--preset", "asm5", "--no-fallback", "--max-cells", "100", "-r", "1", fa)
+            self.assertEqual(c3, 0, e3)
+            self.assertIn(">ref", out3)
+            # Invalid preset / cross-command flags refused.
+            c4, out4, e4 = run_cli("ref", "--preset", "bogus", fa)
+            self.assertNotEqual(c4, 0)
+            self.assertEqual(out4, "")
+            c5, out5, e5 = run_cli("poa", "--preset", "pgrealign", fa)
+            self.assertNotEqual(c5, 0)
+            self.assertEqual(out5, "")
+
+
 if __name__ == "__main__":
     unittest.main()

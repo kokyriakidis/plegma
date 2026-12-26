@@ -7,6 +7,7 @@ null model with the message written into the caller's buffer. A model is read-on
 one; every call is re-entrant.
 """
 
+from std.sys import size_of
 from std.atomic import Atomic
 from std.memory import Layout, alloc
 
@@ -21,7 +22,17 @@ from plegma.homopolymer import STRAND_UNKNOWN, HomopolymerModel
 from plegma.kernel import BOTH
 from plegma.phased import phased_consensus
 from plegma.poa import Poa, poa, poa_with_scratch
-from plegma.reference import on_reference
+from plegma.reference import (
+    FRAG_INTERNAL,
+    FRAG_LEFT,
+    FRAG_RIGHT,
+    REFERENCE_MEMORY,
+    asm5_costs,
+    costs_from_scores,
+    on_reference,
+    on_reference_with_fragments,
+    pgrealign_costs,
+)
 from plegma.version import VERSION
 
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
@@ -35,7 +46,8 @@ comptime _VERSION = VERSION + "\x00"
 struct Result(Movable):
     """A consensus call's outcome: its sequences (`parts`), or the message of what failed (`error`, NUL-ended); of a
     clustered call also each part's reads (`members`) and each read's alignment (`cigars`, NUL-ended, and
-    `placements`: cluster, cost and the four span ends, as plegma_placement holds them)."""
+    `placements`: cluster, cost and the four span ends, as plegma_placement holds them).
+    """
 
     var parts: List[List[UInt8]]
     var error: List[UInt8]
@@ -80,7 +92,11 @@ def _c_string_length(pointer: Bytes) -> Int:
     return n
 
 
-def _write_error(message: String, error: Optional[Pointer[UInt8, MutUntrackedOrigin]], error_size: Int):
+def _write_error(
+    message: String,
+    error: Optional[Pointer[UInt8, MutUntrackedOrigin]],
+    error_size: Int,
+):
     """`message` into the caller's buffer, cut to fit, NUL-ended (nothing without a buffer)."""
     if not error or error_size <= 0:
         return
@@ -209,7 +225,8 @@ def plegma_version() abi("C") -> Pointer[UInt8, ImmStaticOrigin]:
 def plegma_options_init(settings: Settings) abi("C"):
     """`settings` filled with the defaults of its first 64 bytes (nothing for a null pointer). Only a binary built
     against plegma.h before `batch_size` and `threads` calls this symbol (the header now maps the name onto
-    `plegma_options_init_sized` with the caller's size), and its struct has those 64 bytes."""
+    `plegma_options_init_sized` with the caller's size), and its struct has those 64 bytes.
+    """
     if not settings:
         return
     _options_init_sized(settings.value(), _LEGACY_OPTIONS_SIZE)
@@ -340,7 +357,9 @@ comptime _TOO_MANY = 1 << 40
 uninitialised one), refused before anything is allocated for it."""
 
 
-def _load_reads[upper: Bool](count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]]) raises:
+def _load_reads[
+    upper: Bool
+](count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]],) raises:
     if count < 0 or count >= _TOO_MANY:
         raise Error(t"count {count}: must be 0 or more, and fewer than {_TOO_MANY}")
     if count > 0 and (not sequences or not lengths):
@@ -398,7 +417,14 @@ def _consensus(
     var options = _settings(settings.value()) if settings else ConsensusOptions()
     if scratch:
         if model:
-            return consensus(scratch.value()[], seqs^, anchor_of, strand_of, options, model.value()[])
+            return consensus(
+                scratch.value()[],
+                seqs^,
+                anchor_of,
+                strand_of,
+                options,
+                model.value()[],
+            )
         return consensus(scratch.value()[], seqs^, anchor_of, strand_of, options)
     if model:
         return consensus(seqs^, anchor_of, strand_of, options, model.value()[])
@@ -428,12 +454,35 @@ def _clustered(
     if scratch:
         if model:
             got = clustered_consensus(
-                scratch.value()[], seqs^, anchor_of, strand_of, max_clusters, min_freq, options, model.value()[]
+                scratch.value()[],
+                seqs^,
+                anchor_of,
+                strand_of,
+                max_clusters,
+                min_freq,
+                options,
+                model.value()[],
             )
         else:
-            got = clustered_consensus(scratch.value()[], seqs^, anchor_of, strand_of, max_clusters, min_freq, options)
+            got = clustered_consensus(
+                scratch.value()[],
+                seqs^,
+                anchor_of,
+                strand_of,
+                max_clusters,
+                min_freq,
+                options,
+            )
     elif model:
-        got = clustered_consensus(seqs^, anchor_of, strand_of, max_clusters, min_freq, options, model.value()[])
+        got = clustered_consensus(
+            seqs^,
+            anchor_of,
+            strand_of,
+            max_clusters,
+            min_freq,
+            options,
+            model.value()[],
+        )
     else:
         got = clustered_consensus(seqs^, anchor_of, strand_of, max_clusters, min_freq, options)
     _held(got^, result)
@@ -452,7 +501,16 @@ def plegma_consensus_with_scratch(
 ) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
     var result = Result()
     try:
-        result.parts = _consensus(scratch, count, sequences, lengths, anchors, strands, model, settings)
+        result.parts = _consensus(
+            scratch,
+            count,
+            sequences,
+            lengths,
+            anchors,
+            strands,
+            model,
+            settings,
+        )
     except e:
         result.parts.clear()
         result.error = List[UInt8](String(e).as_bytes())
@@ -521,7 +579,16 @@ def plegma_clustered_consensus(
     min_freq: Float32,
 ) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
     return plegma_clustered_consensus_with_scratch(
-        None, count, sequences, lengths, anchors, strands, model, settings, max_clusters, min_freq
+        None,
+        count,
+        sequences,
+        lengths,
+        anchors,
+        strands,
+        model,
+        settings,
+        max_clusters,
+        min_freq,
     )
 
 
@@ -551,7 +618,15 @@ def _phased(
     var got: Clustered
     if scratch:
         if model:
-            got = phased_consensus(scratch.value()[], seqs^, haps, anchor_of, strand_of, options, model.value()[])
+            got = phased_consensus(
+                scratch.value()[],
+                seqs^,
+                haps,
+                anchor_of,
+                strand_of,
+                options,
+                model.value()[],
+            )
         else:
             got = phased_consensus(scratch.value()[], seqs^, haps, anchor_of, strand_of, options)
     elif model:
@@ -599,7 +674,18 @@ def plegma_phased_consensus_with_scratch(
 ) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
     var result = Result()
     try:
-        _phased(scratch, count, sequences, lengths, anchors, strands, haplotypes, model, settings, result)
+        _phased(
+            scratch,
+            count,
+            sequences,
+            lengths,
+            anchors,
+            strands,
+            haplotypes,
+            model,
+            settings,
+            result,
+        )
     except e:
         result = Result()
         result.error = List[UInt8](String(e).as_bytes())
@@ -619,7 +705,15 @@ def plegma_phased_consensus(
     settings: Settings,
 ) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
     return plegma_phased_consensus_with_scratch(
-        None, count, sequences, lengths, anchors, strands, haplotypes, model, settings
+        None,
+        count,
+        sequences,
+        lengths,
+        anchors,
+        strands,
+        haplotypes,
+        model,
+        settings,
     )
 
 
@@ -736,18 +830,38 @@ def _run_batch(
                 )
                 if kind == 0:
                     if model:
-                        result.parts = consensus(scratch, seqs^, anchor_of, strand_of, sub_options, model.value()[])
+                        result.parts = consensus(
+                            scratch,
+                            seqs^,
+                            anchor_of,
+                            strand_of,
+                            sub_options,
+                            model.value()[],
+                        )
                     else:
                         result.parts = consensus(scratch, seqs^, anchor_of, strand_of, sub_options)
                 elif kind == 1:
                     var got: Clustered
                     if model:
                         got = clustered_consensus(
-                            scratch, seqs^, anchor_of, strand_of, max_clusters, min_freq, sub_options, model.value()[]
+                            scratch,
+                            seqs^,
+                            anchor_of,
+                            strand_of,
+                            max_clusters,
+                            min_freq,
+                            sub_options,
+                            model.value()[],
                         )
                     else:
                         got = clustered_consensus(
-                            scratch, seqs^, anchor_of, strand_of, max_clusters, min_freq, sub_options
+                            scratch,
+                            seqs^,
+                            anchor_of,
+                            strand_of,
+                            max_clusters,
+                            min_freq,
+                            sub_options,
                         )
                     _held(got^, result)
                 else:
@@ -758,9 +872,24 @@ def _run_batch(
                         haps.append(Int(locus.haplotypes.value()[unsafe_offset=r]))
                     var got: Clustered
                     if model:
-                        got = phased_consensus(scratch, seqs^, haps, anchor_of, strand_of, sub_options, model.value()[])
+                        got = phased_consensus(
+                            scratch,
+                            seqs^,
+                            haps,
+                            anchor_of,
+                            strand_of,
+                            sub_options,
+                            model.value()[],
+                        )
                     else:
-                        got = phased_consensus(scratch, seqs^, haps, anchor_of, strand_of, sub_options)
+                        got = phased_consensus(
+                            scratch,
+                            seqs^,
+                            haps,
+                            anchor_of,
+                            strand_of,
+                            sub_options,
+                        )
                     _held(got^, result)
             except e:
                 result = Result()
@@ -792,7 +921,16 @@ def plegma_clustered_consensus_batch(
     min_freq: Float32,
     results: ResultOut,
 ) abi("C"):
-    _run_batch(1, batch_size, loci, model, settings, Int(max_clusters), _decimal(min_freq), results)
+    _run_batch(
+        1,
+        batch_size,
+        loci,
+        model,
+        settings,
+        Int(max_clusters),
+        _decimal(min_freq),
+        results,
+    )
 
 
 @export
@@ -865,7 +1003,9 @@ def plegma_result_parts(result: Optional[Pointer[Result, MutUntrackedOrigin]]) a
 
 @export
 def plegma_result_sequence(
-    result: Optional[Pointer[Result, MutUntrackedOrigin]], part: Int, length: Optional[Pointer[Int, MutUntrackedOrigin]]
+    result: Optional[Pointer[Result, MutUntrackedOrigin]],
+    part: Int,
+    length: Optional[Pointer[Int, MutUntrackedOrigin]],
 ) abi("C") -> Optional[Pointer[UInt8, MutUntrackedOrigin]]:
     if not result or part < 0 or part >= len(result.value()[].parts):
         if length:
@@ -903,7 +1043,12 @@ def _upper_letter(c: UInt8) -> UInt8:
     return c - 32 if c >= 0x61 and c <= 0x7A else c
 
 
-def _raw_reads(count: Int, sequences: Sequences, lengths: Lengths, mut seqs: List[List[UInt8]]) raises:
+def _raw_reads(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    mut seqs: List[List[UInt8]],
+) raises:
     _load_reads[True](count, sequences, lengths, seqs)
 
 
@@ -1062,11 +1207,184 @@ def plegma_ref_msa(
             flanks.append(_flank(right_flank, right_flank_length, "right"))
         result.parts = on_reference(
             seqs,
-            Costs.two_piece(40, 78, 7, 162, 3),
+            asm5_costs(),
             options.poa.threads,
-            Costs.two_piece(24, 16, 12, 96, 5),
+            pgrealign_costs(),
             flanks,
         )
+    except e:
+        result.parts.clear()
+        result.error = List[UInt8](String(e).as_bytes())
+        result.error.append(0)
+    return _box(result^)
+
+
+@fieldwise_init
+struct RefOptions(ImplicitlyCopyable, TrivialRegisterPassable):
+    """Matches `plegma_ref_options` in `capi/plegma.h` field for field."""
+
+    var size: UInt32
+    var preset: Int32
+    var match_score: Int32
+    var mismatch: Int32
+    var gap_open1: Int32
+    var gap_extend1: Int32
+    var gap_open2: Int32
+    var gap_extend2: Int32
+    var fallback: Int32
+    var fragment_global: Int32
+    var threads: Int32
+    var reserved: Int32
+    var max_memory: Int
+    var max_exact_cells: Int
+
+
+@export
+def plegma_ref_options_init(options: Optional[Pointer[RefOptions, MutUntrackedOrigin]]) abi("C"):
+    if not options:
+        return
+    options.value()[] = RefOptions(
+        size=UInt32(size_of[RefOptions]()),
+        preset=0,
+        match_score=0,
+        mismatch=0,
+        gap_open1=0,
+        gap_extend1=0,
+        gap_open2=0,
+        gap_extend2=0,
+        fallback=1,
+        fragment_global=1,
+        threads=1,
+        reserved=0,
+        max_memory=0,
+        max_exact_cells=0,
+    )
+
+
+def _read_ref_options(ptr: Optional[Pointer[RefOptions, MutUntrackedOrigin]]) -> RefOptions:
+    var out = RefOptions(
+        size=UInt32(size_of[RefOptions]()),
+        preset=0,
+        match_score=0,
+        mismatch=0,
+        gap_open1=0,
+        gap_extend1=0,
+        gap_open2=0,
+        gap_extend2=0,
+        fallback=1,
+        fragment_global=1,
+        threads=1,
+        reserved=0,
+        max_memory=0,
+        max_exact_cells=0,
+    )
+    if not ptr:
+        return out
+    var raw = ptr.value().unsafe_bitcast[UInt8]()
+    var dst = Pointer(to=out).unsafe_bitcast[UInt8]()
+    var given = Int(ptr.value()[].size)
+    var n = min(given, size_of[RefOptions]()) if given > 0 else size_of[RefOptions]()
+    for i in range(n):
+        dst[unsafe_offset=i] = raw[unsafe_offset=i]
+    return out
+
+
+@export
+def plegma_ref_msa_ex(
+    count: Int,
+    sequences: Sequences,
+    lengths: Lengths,
+    fragment_count: Int,
+    fragments: Sequences,
+    fragment_lengths: Lengths,
+    fragment_sides: Values,
+    left_flank: Optional[Pointer[UInt8, MutUntrackedOrigin]],
+    left_flank_length: Int,
+    right_flank: Optional[Pointer[UInt8, MutUntrackedOrigin]],
+    right_flank_length: Int,
+    options: Optional[Pointer[RefOptions, MutUntrackedOrigin]],
+) abi("C") -> Pointer[Result, MutUntrackedOrigin]:
+    var result = Result()
+    try:
+        var seqs = List[List[UInt8]]()
+        _raw_reads(count, sequences, lengths, seqs)
+        var frags = List[List[UInt8]]()
+        var sides = List[Int]()
+        if fragment_count < 0 or fragment_count >= _TOO_MANY:
+            raise Error(t"plegma_ref_msa_ex: fragment_count {fragment_count} out of range")
+        if fragment_count > 0:
+            _raw_reads(fragment_count, fragments, fragment_lengths, frags)
+            if not fragment_sides:
+                raise Error("plegma_ref_msa_ex: fragment_sides is NULL")
+            var sp = fragment_sides.value()
+            for k in range(fragment_count):
+                var s = Int(sp[unsafe_offset=k])
+                if s != FRAG_LEFT and s != FRAG_RIGHT and s != FRAG_INTERNAL:
+                    raise Error(t"plegma_ref_msa_ex: invalid fragment side {s} at index {k}")
+                sides.append(s)
+        var opts = _read_ref_options(options)
+        if opts.threads < 1:
+            raise Error(t"plegma_ref_msa_ex: threads {opts.threads}, must be at least 1")
+        var flanks = List[List[UInt8]]()
+        var has_left = True if (left_flank or left_flank_length != 0) else False
+        var has_right = True if (right_flank or right_flank_length != 0) else False
+        if has_left != has_right:
+            raise Error("plegma_ref_msa_ex: both left_flank and right_flank must be given, or neither")
+        if has_left:
+            flanks.append(_flank(left_flank, left_flank_length, "left"))
+            flanks.append(_flank(right_flank, right_flank_length, "right"))
+        var costs: Costs
+        var fb: Optional[Costs] = None
+        if opts.mismatch > 0:
+            costs = costs_from_scores(
+                Int(opts.match_score),
+                Int(opts.mismatch),
+                Int(opts.gap_open1),
+                Int(opts.gap_extend1),
+                Int(opts.gap_open2),
+                Int(opts.gap_extend2),
+            )
+            if opts.fallback != 0 and opts.preset == 0:
+                fb = pgrealign_costs()
+        elif opts.preset == 1:
+            costs = pgrealign_costs()
+        elif opts.preset == 0:
+            costs = asm5_costs()
+            if opts.fallback != 0:
+                fb = pgrealign_costs()
+        else:
+            raise Error(t"plegma_ref_msa_ex: unknown preset {opts.preset}")
+        var max_mem = opts.max_memory if opts.max_memory > 0 else REFERENCE_MEMORY
+        var max_cells = max(0, opts.max_exact_cells)
+        if fragment_count == 0:
+            result.parts = on_reference(
+                seqs,
+                costs,
+                Int(opts.threads),
+                fb,
+                flanks,
+                max_memory=max_mem,
+                max_exact_cells=max_cells,
+            )
+        else:
+            var out = on_reference_with_fragments(
+                seqs,
+                frags,
+                sides,
+                costs,
+                Int(opts.threads),
+                fb,
+                flanks,
+                fragment_global=(opts.fragment_global != 0),
+                max_memory=max_mem,
+                max_exact_cells=max_cells,
+            )
+            var total = len(out[0]) + len(out[1])
+            result.parts = List[List[UInt8]](capacity=total)
+            for i in range(len(out[0])):
+                result.parts.append(out[0][i].copy())
+            for i in range(len(out[1])):
+                result.parts.append(out[1][i].copy())
     except e:
         result.parts.clear()
         result.error = List[UInt8](String(e).as_bytes())

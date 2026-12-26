@@ -14,7 +14,15 @@ from karan.common import spread, thread_count
 
 from .chain import BW, MAX_GAP, MIN_CHAIN_SCORE, primary_chain
 from .cigar import append_pairing_from_cigar
-from .seeds import IGNORE, K, LONG_JOIN, POSITION_BITS, ReferenceIndex, Seed, TANDEM
+from .seeds import (
+    IGNORE,
+    K,
+    LONG_JOIN,
+    POSITION_BITS,
+    ReferenceIndex,
+    Seed,
+    TANDEM,
+)
 from .trace import PINS, Trace
 
 comptime MIN_KSW_LEN = 200
@@ -173,7 +181,10 @@ def _pins_from_chain(chain: List[Seed], ref_len: Int, query_len: Int) -> Pins:
     var out = Pins()
     var trace = Trace()
     if trace.on(PINS):
-        trace.line(PINS, t"chain of {len(chain)} seeds, {ref_len} x {query_len} letters")
+        trace.line(
+            PINS,
+            t"chain of {len(chain)} seeds, {ref_len} x {query_len} letters",
+        )
     if len(chain) == 0:
         return out^
     var kept = _fix_bad_ends(chain, BW, MIN_CHAIN_SCORE * 2)
@@ -211,17 +222,24 @@ def pins_with_index(index: ReferenceIndex, query: List[UInt8]) -> Pins:
     """`pins` against a pre-built `ReferenceIndex`."""
     var trace = Trace()
     if index.length >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
-        trace.line(PINS, t"no pins: {index.length} x {len(query)} letters, past 2^{POSITION_BITS}")
+        trace.line(
+            PINS,
+            t"no pins: {index.length} x {len(query)} letters, past 2^{POSITION_BITS}",
+        )
         return Pins()
     return _pins_from_chain(primary_chain(index, query), index.length, len(query))
 
 
 def pins(reference: List[UInt8], query: List[UInt8]) -> Pins:
     """mm_align1's pins for `query` against `reference`: the middles of the primary chain's kept seeds where both
-    sequences advanced MIN_KSW_LEN letters or more since the last pin (or a long join), the last seed's always."""
+    sequences advanced MIN_KSW_LEN letters or more since the last pin (or a long join), the last seed's always.
+    """
     var trace = Trace()
     if len(reference) >= 1 << POSITION_BITS or len(query) >= 1 << POSITION_BITS:
-        trace.line(PINS, t"no pins: {len(reference)} x {len(query)} letters, past 2^{POSITION_BITS}")
+        trace.line(
+            PINS,
+            t"no pins: {len(reference)} x {len(query)} letters, past 2^{POSITION_BITS}",
+        )
         return Pins()
     return _pins_from_chain(primary_chain(reference, query), len(reference), len(query))
 
@@ -250,20 +268,55 @@ def _crop_context_pins(found: Pins, left_len: Int, ref_len: Int, query_len: Int)
     return out^
 
 
-def pins_in_context(reference: List[UInt8], query: List[UInt8], left: List[UInt8], right: List[UInt8]) -> Pins:
+def pins_in_context(
+    reference: List[UInt8],
+    query: List[UInt8],
+    left: List[UInt8],
+    right: List[UInt8],
+) -> Pins:
     """The pins of `left + reference + right` against `left + query + right` (the flanks context for the seeds and the
-    chain only) that fall inside `reference` and `query`, in their own coordinates, each past the last on both."""
+    chain only) that fall inside `reference` and `query`, in their own coordinates, each past the last on both.
+    """
     var whole_ref = _concat3(left, reference, right)
     var whole_query = _concat3(left, query, right)
     return _crop_context_pins(pins(whole_ref, whole_query), len(left), len(reference), len(query))
 
 
 def pins_in_context_with_index(
-    ref_index: ReferenceIndex, ref_len: Int, query: List[UInt8], left: List[UInt8], right: List[UInt8]
+    ref_index: ReferenceIndex,
+    ref_len: Int,
+    query: List[UInt8],
+    left: List[UInt8],
+    right: List[UInt8],
 ) -> Pins:
     """`pins_in_context` using a pre-built `ReferenceIndex` of `left + reference + right`."""
     var whole_query = _concat3(left, query, right)
     return _crop_context_pins(pins_with_index(ref_index, whole_query), len(left), ref_len, len(query))
+
+
+def align_window_relative(
+    mut aligner: Aligner,
+    reference: List[UInt8],
+    query: List[UInt8],
+    r0: Int,
+    r1: Int,
+    q0: Int,
+    q1: Int,
+    costs: Costs,
+    max_memory: Int = PIN_MEMORY,
+) raises -> List[Int]:
+    """Aligns `query[q0:q1]` to `reference[r0:r1]` globally (gaps left) and returns pairings relative to `r0`."""
+    var out = List[Int](capacity=q1 - q0)
+    var aligned = aligner.align(
+        Span(reference)[r0:r1],
+        Span(query)[q0:q1],
+        costs,
+        Mode.GLOBAL,
+        ties=Ties.LEFT,
+        max_memory=max_memory,
+    )
+    append_pairing_from_cigar(aligned.cigar, 0, out)
+    return out^
 
 
 def _append_window_pairing(
@@ -283,8 +336,17 @@ def _append_window_pairing(
         for _ in range(q0, q1):
             out.append(-1)
         return
+    if r1 - r0 == q1 - q0 and Span(reference)[r0:r1] == Span(query)[q0:q1]:
+        for i in range(r0, r1):
+            out.append(i)
+        return
     var aligned = aligner.align(
-        Span(reference)[r0:r1], Span(query)[q0:q1], costs, Mode.GLOBAL, ties=Ties.LEFT, max_memory=PIN_MEMORY
+        Span(reference)[r0:r1],
+        Span(query)[q0:q1],
+        costs,
+        Mode.GLOBAL,
+        ties=Ties.LEFT,
+        max_memory=PIN_MEMORY,
     )
     append_pairing_from_cigar(aligned.cigar, r0, out)
 
@@ -440,8 +502,8 @@ def pinned_pairing_with_index(
     var expected_len = len(left) + len(reference) + len(right)
     if ref_index.length != expected_len:
         raise Error(
-            t"pinned_pairing_with_index: ref_index length {ref_index.length} != left + reference + right"
-            t" ({expected_len})"
+            t"pinned_pairing_with_index: ref_index length {ref_index.length} !="
+            t" left + reference + right ({expected_len})"
         )
     var found = pins_in_context_with_index(ref_index, len(reference), query, left, right)
     return _align_pinned_windows(aligner, reference, query, found, len(right) > 0, costs, threads)
@@ -452,13 +514,12 @@ comptime _I = 1
 comptime _D = 2
 
 
-def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8], right_flank: Bool) -> List[Int]:
-    """`pairing` with every insertion and deletion shifted left through the matched run before it while the letters
-    allow, as minimap2's mm_fix_cigar does to an alignment last (its first loop, one pass, each indel between two
-    match runs; the windows' own alignments leave a gap left only within the window, so a gap minimap2 writes left
-    of a pin was written right of it). The right flank (`right_flank`) stands for a matched run after the sequence,
-    so an indel at its end may shift too; none shifts into the left flank, which no row holds (a gap minimap2 shifts
-    into it is the same letters gapped at the sequence's start)."""
+def _left_aligned_pass(
+    pairing: List[Int],
+    reference: List[UInt8],
+    query: List[UInt8],
+    right_flank: Bool,
+) -> Tuple[List[Int], Bool]:
     var ops = List[Int]()
     var counts = List[Int]()
 
@@ -481,6 +542,7 @@ def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8]
         push(_M, 1)
         next_ref = p + 1
     push(_D, len(reference) - next_ref)
+    var moved = False
     var toff = 0
     var qoff = 0
     for k in range(len(ops)):
@@ -501,6 +563,7 @@ def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8]
                     break
                 l += 1
             if l > 0:
+                moved = True
                 counts[k - 1] -= l
                 if k + 1 < len(ops):
                     counts[k + 1] += l
@@ -513,6 +576,8 @@ def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8]
             qoff += n
         else:
             toff += n
+    if not moved:
+        return (pairing.copy(), False)
     var out = List[Int](capacity=len(pairing))
     var i = 0
     for k in range(len(ops)):
@@ -526,4 +591,36 @@ def _left_aligned(pairing: List[Int], reference: List[UInt8], query: List[UInt8]
                     out.append(-1)
             case _:
                 i += counts[k]
-    return out^
+    return (out^, True)
+
+
+def left_normalise_pairing(
+    pairing: List[Int],
+    reference: List[UInt8],
+    query: List[UInt8],
+    allow_trailing: Bool = True,
+) -> List[Int]:
+    """Shifts every insertion and deletion in `pairing` left until convergence (matching `pgrealign`'s
+    `left_normalise_pair`). With `allow_trailing=False`, gaps at the very end stay put.
+    """
+    var cur = pairing.copy()
+    while True:
+        var res = _left_aligned_pass(cur, reference, query, allow_trailing)
+        if not res[1]:
+            return cur^
+        cur = res[0].copy()
+
+
+def _left_aligned(
+    pairing: List[Int],
+    reference: List[UInt8],
+    query: List[UInt8],
+    right_flank: Bool,
+) -> List[Int]:
+    """`pairing` with every insertion and deletion shifted left through the matched run before it while the letters
+    allow, as minimap2's mm_fix_cigar does to an alignment last (its first loop, one pass, each indel between two
+    match runs; the windows' own alignments leave a gap left only within the window, so a gap minimap2 writes left
+    of a pin was written right of it). The right flank (`right_flank`) stands for a matched run after the sequence,
+    so an indel at its end may shift too; none shifts into the left flank, which no row holds (a gap minimap2 shifts
+    into it is the same letters gapped at the sequence's start)."""
+    return _left_aligned_pass(pairing, reference, query, right_flank)[0].copy()

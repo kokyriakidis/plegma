@@ -7,7 +7,17 @@ from karan import Aligner, Costs
 from sporos import read_fasta
 
 from plegma.pins import _left_aligned, pinned_pairing, pins_in_context
-from plegma.reference import on_reference
+from plegma.pins import left_normalise_pairing
+from plegma.reference import (
+    FRAG_INTERNAL,
+    FRAG_LEFT,
+    FRAG_RIGHT,
+    asm5_costs,
+    costs_from_scores,
+    on_reference,
+    on_reference_with_fragments,
+    pgrealign_costs,
+)
 
 
 def _random(length: Int) -> List[UInt8]:
@@ -43,7 +53,13 @@ def _ungapped(row: List[UInt8]) -> List[UInt8]:
     return out^
 
 
-def _array(left: List[UInt8], unit: List[UInt8], copies: Int, right: List[UInt8], rate: Float64) -> List[UInt8]:
+def _array(
+    left: List[UInt8],
+    unit: List[UInt8],
+    copies: Int,
+    right: List[UInt8],
+    rate: Float64,
+) -> List[UInt8]:
     var out = left.copy()
     for _ in range(copies):
         out.extend(_mutated(unit, rate))
@@ -174,7 +190,14 @@ def test_pinned_alignment_spells_and_pins_identical_sequences_on_the_diagonal() 
     flanks.append(right.copy())
     var aligner = Aligner()
     for k in range(1, len(seqs)):
-        var pairing = pinned_pairing(aligner, seqs[0], seqs[k], left, right, Costs.two_piece(40, 78, 7, 162, 3))
+        var pairing = pinned_pairing(
+            aligner,
+            seqs[0],
+            seqs[k],
+            left,
+            right,
+            Costs.two_piece(40, 78, 7, 162, 3),
+        )
         assert_equal(len(pairing), len(seqs[k]))
         var last = -1
         for j in range(len(pairing)):
@@ -258,12 +281,16 @@ def test_pinned_gaps_shift_left_as_minimap2_writes_them() raises:
     for r in range(len(flanking)):
         flanks.append(List[UInt8](flanking.seq(r)))
     var rows = on_reference(seqs, Costs.two_piece(40, 78, 7, 162, 3), 1, None, flanks)
-    assert_equal(_cigar(String(unsafe_from_utf8=rows[0]), String(unsafe_from_utf8=rows[1])), "517M78D465M")
+    assert_equal(
+        _cigar(String(unsafe_from_utf8=rows[0]), String(unsafe_from_utf8=rows[1])),
+        "517M78D465M",
+    )
 
 
 def test_left_aligned_shifts_each_gap_through_the_run_before_it() raises:
     """Mm_fix_cigar's first loop on a pairing: a deletion or an insertion between two matched runs moves left while
-    the letters allow; one at the sequence's end only with a right flank after it; none before the first match."""
+    the letters allow; one at the sequence's end only with a right flank after it; none before the first match.
+    """
     var reference = _b("GATTTTC")
     # GATTT_C against GATTTTC: the deletion of the last T moves to the first.
     var deleted: List[Int] = [0, 1, 2, 3, 4, 6]
@@ -277,6 +304,116 @@ def test_left_aligned_shifts_each_gap_through_the_run_before_it() raises:
     assert_true(_left_aligned(tail, reference, _b("GATTTT"), False) == [0, 1, 2, 3, 4, 5])
     var shifted: List[Int] = [0, 1, 2, 3, 4]
     assert_true(_left_aligned(shifted, _b("GATTTT"), _b("GATTT"), True) == [0, 1, 3, 4, 5])
+
+
+def test_costs_from_scores_matches_presets_and_rejects_invalid() raises:
+    assert_true(costs_from_scores(1, 19, 39, 3, 81, 1) == asm5_costs())
+    assert_true(costs_from_scores(8, 16, 16, 8, 96, 1) == pgrealign_costs())
+    var aff = costs_from_scores(2, 4, 6, 2)
+    assert_equal(aff.mismatch, 6)
+    assert_equal(aff.opening, 6)
+    assert_equal(aff.extension, 3)
+    assert_equal(aff.opening2, -1)
+    var bad = False
+    try:
+        _ = costs_from_scores(2, 0, 4, 2)
+    except:
+        bad = True
+    assert_true(bad)
+
+
+def test_left_normalise_pairing_converges_including_trailing_gap() raises:
+    var ref_seq = _b("GATTT")
+    var qry_seq = _b("GATT")
+    var trailing: List[Int] = [0, 1, 2, 3]
+    var normed = left_normalise_pairing(trailing, ref_seq, qry_seq, allow_trailing=True)
+    assert_true(normed == [0, 1, 3, 4])
+    # Fixed point: second call changes nothing.
+    assert_true(left_normalise_pairing(normed, ref_seq, qry_seq, allow_trailing=True) == normed)
+    # Multi-pass shift through adjacent deletions/insertions.
+    var r2 = _b("ACGTACACACGT")
+    var q2 = _b("ACGTACGT")
+    var raw2: List[Int] = [0, 1, 2, 3, 8, 9, 10, 11]
+    var n2 = left_normalise_pairing(raw2, r2, q2, allow_trailing=True)
+    assert_true(left_normalise_pairing(n2, r2, q2, allow_trailing=True) == n2)
+
+
+def test_on_reference_with_fragments_exact_and_unplaced_and_determinism() raises:
+    seed(91)
+    var left = _random(80)
+    var unit = _random(17)
+    var right = _random(80)
+    var a0 = _array(left, unit, 6, right, 0.0)
+    var a1 = _array(left, unit, 9, right, 0.0)
+    var a2 = _array(left, unit, 4, right, 0.0)
+    var alleles: List[List[UInt8]] = [a0.copy(), a1.copy(), a2.copy()]
+    # Exact left, right, internal fragments + unplaced left/internal/right fragments.
+    var f_left_exact = List[UInt8]()
+    for i in range(60):
+        f_left_exact.append(a1[i])
+    var f_right_exact = List[UInt8]()
+    for i in range(len(a2) - 55, len(a2)):
+        f_right_exact.append(a2[i])
+    var f_mid_exact = List[UInt8]()
+    for i in range(30, 120):
+        f_mid_exact.append(a0[i])
+    var f_left_unp = _mutated(f_left_exact, 0.03)
+    var f_right_unp = _mutated(f_right_exact, 0.03)
+    var f_mid_unp = _mutated(f_mid_exact, 0.03)
+    var frags: List[List[UInt8]] = [
+        f_left_exact.copy(),
+        f_right_exact.copy(),
+        f_mid_exact.copy(),
+        f_left_unp.copy(),
+        f_right_unp.copy(),
+        f_mid_unp.copy(),
+    ]
+    var sides: List[Int] = [
+        FRAG_LEFT,
+        FRAG_RIGHT,
+        FRAG_INTERNAL,
+        FRAG_LEFT,
+        FRAG_RIGHT,
+        FRAG_INTERNAL,
+    ]
+    var costs = pgrealign_costs()
+    var g1 = on_reference_with_fragments(alleles, frags, sides, costs, threads=1, fragment_global=True)
+    var g4 = on_reference_with_fragments(alleles, frags, sides, costs, threads=4, fragment_global=True)
+    assert_true(g1[0] == g4[0] and g1[1] == g4[1])
+    var w = len(g1[0][0])
+    for i in range(len(alleles)):
+        assert_equal(len(g1[0][i]), w)
+        assert_true(_ungapped(g1[0][i]) == alleles[i])
+    for i in range(len(frags)):
+        assert_equal(len(g1[1][i]), w)
+        assert_true(_ungapped(g1[1][i]) == frags[i])
+    # Semi-global fragment mode also preserves exact spelling and anchors without blowing up.
+    var sg = on_reference_with_fragments(alleles, frags, sides, costs, threads=2, fragment_global=False)
+    var ws = len(sg[0][0])
+    for i in range(len(alleles)):
+        assert_equal(len(sg[0][i]), ws)
+        assert_true(_ungapped(sg[0][i]) == alleles[i])
+    for i in range(len(frags)):
+        assert_equal(len(sg[1][i]), ws)
+        assert_true(_ungapped(sg[1][i]) == frags[i])
+
+
+def test_max_exact_cells_auto_self_pin_is_deterministic_and_spells() raises:
+    seed(101)
+    var left = _random(1500)
+    var right = _random(1500)
+    var unit = _random(31)
+    var seqs = List[List[UInt8]]()
+    seqs.append(_array(left, unit, 30, right, 0.01))
+    for copies in [22, 35, 28, 33]:
+        seqs.append(_array(left, unit, copies, right, 0.01))
+    var costs = pgrealign_costs()
+    var r1 = on_reference(seqs, costs, threads=1, max_exact_cells=1_000_000)
+    var r4 = on_reference(seqs, costs, threads=4, max_exact_cells=1_000_000)
+    assert_true(r1 == r4)
+    for k in range(len(seqs)):
+        assert_true(_ungapped(r1[k]) == seqs[k])
+        assert_equal(len(r1[k]), len(r1[0]))
 
 
 def main() raises:

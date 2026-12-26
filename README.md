@@ -106,7 +106,10 @@ The first sequence is the reference. Every other is aligned to it alone at minim
 left-normalized, its letters placed in the reference's columns, and insertions at the same place aligned to each
 other, so a copy-number change stays one event. With `-F` (a FASTA of the reference's left and right flanks) each
 alignment is pinned where minimap2 would pin it at dipcall's settings and is exact between the pins, so differences
-are written as dipcall-made truth sets write them. `-t` sets the number of threads.
+are written as dipcall-made truth sets write them. `--preset pgrealign` switches to pgrealign's scoring
+(`M=8, X=16, O=16,96, E=8,1`); `-M`, `-X`, `-O` and `-E` override the preset directly; `--no-fallback` disables
+asm5's divergent-sequence fallback; `--max-cells INT` auto-self-pins unpinned pairs exceeding `INT` DP cells.
+`-t` sets the number of threads.
 
 ### Errors and tracing
 

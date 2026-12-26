@@ -1,18 +1,35 @@
 """An MSA anchored on a reference: `on_reference`, each other sequence aligned to the first (CHM13's allele in a
 pangenome region) exactly, or pinned as minimap2 pins it (`pins.pinned_pairing_with_index`) with the reference's
 flanks, and its letters put in the reference letters' columns, so each sequence's alignment with the reference is
-its own, as a caller reporting variants against the reference needs."""
+its own, as a caller reporting variants against the reference needs.
+
+Pinned alignments deduplicate identical `(reference[r0:r1], query[q0:q1])` windows across all distinct sequences and
+align the unique windows largest-first across all worker threads with zero nested parallelism. When unpinned and
+`max_exact_cells > 0`, oversized pairs (`len(ref) * len(query) > max_exact_cells`) automatically use self-pinned
+deduplicated alignment with full left-normalization. `on_reference_with_fragments` places exact fragments directly
+inside matching alleles and merges unplaced fragments into the same insertion slots."""
 
 from std.atomic import Atomic
+from std.collections import Dict
 
 from karan import Aligner, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .cigar import GAP, pairing_from_cigar
 from .dedup import SeqDedup, seq_hash
-from .pins import ReferenceIndex, _concat3, pinned_pairing_with_index
+from .pins import (
+    PIN_MEMORY,
+    Pins,
+    ReferenceIndex,
+    _concat3,
+    _left_aligned,
+    align_window_relative,
+    left_normalise_pairing,
+    pinned_pairing_with_index,
+    pins_in_context_with_index,
+)
 from .seeds import POSITION_BITS
-from .trace import REFERENCE, Trace
+from .trace import PINS, REFERENCE, Trace
 
 comptime REFERENCE_MEMORY = 2 << 30
 """`on_reference`'s memory cap per pair (karan's default, 80 MB, refuses some divergent pairs of a few kb)."""
@@ -23,6 +40,65 @@ comptime REPLACED_LETTERS = 0.15
 comptime REPLACEMENT = 50
 """The least length of the deletion and the insertion, within as many letters of each other, by which `_replaces`
 finds an alignment that replaced a stretch."""
+
+comptime FRAG_LEFT = 0
+"""Fragment anchored at the region's left end (matched as a prefix of an allele, or `Mode.PREFIX`)."""
+comptime FRAG_RIGHT = 1
+"""Fragment anchored at the region's right end (matched as a suffix of an allele, or `Mode.SUFFIX`)."""
+comptime FRAG_INTERNAL = 2
+"""Internal fragment touching neither end (matched as a substring, or `Mode.INFIX`)."""
+
+comptime _LARGE_SLOT_LEN = 1024
+comptime _LARGE_SLOT_WORK = 500_000
+comptime _SELF_PIN_MIN_LEN = 4096
+comptime _SELF_PIN_MIN_CELLS = 2_000_000
+
+
+def asm5_costs() raises -> Costs:
+    """minimap2 `-x asm5` scores (M=1, X=19, O=39,81, E=3,1) expressed as `karan.Costs`."""
+    return Costs.two_piece(40, 78, 7, 162, 3)
+
+
+def pgrealign_costs() raises -> Costs:
+    """pgrealign default scores (M=8, X=16, O=16,96, E=8,1) expressed as `karan.Costs`."""
+    return Costs.two_piece(24, 16, 12, 96, 5)
+
+
+def costs_from_scores(
+    match_score: Int,
+    mismatch: Int,
+    open1: Int,
+    extend1: Int,
+    open2: Int = 0,
+    extend2: Int = 0,
+) raises -> Costs:
+    """Converts abPOA/minimap2 maximize scores (M, X, O1, E1, O2, E2) to exact equivalent `karan.Costs`."""
+    if match_score < 0 or mismatch <= 0 or open1 < 0 or extend1 <= 0 or open2 < 0 or extend2 < 0:
+        raise Error(
+            t"costs_from_scores: invalid scores M={match_score} X={mismatch}"
+            t" O=({open1},{open2}) E=({extend1},{extend2})"
+        )
+    var scale = 1 if (match_score % 2 == 0) else 2
+    var mm = scale * (match_score + mismatch)
+    var o1 = scale * open1
+    var e1 = (scale * match_score) // 2 + scale * extend1
+    var has_second = (open2 > 0 or extend2 > 0) and extend2 < extend1
+    if not has_second:
+        return Costs.affine(mm, o1, e1)
+    var o2 = scale * open2
+    var e2 = (scale * match_score) // 2 + scale * extend2
+    if o2 <= o1:
+        return Costs.affine(mm, o2, e2)
+    return Costs.two_piece(mm, o1, e1, o2, e2)
+
+
+def _match_reward_for_semi_global(costs: Costs) -> Int:
+    """Positive match reward matching `costs` for semi-global (`PREFIX`/`SUFFIX`/`INFIX`) alignment."""
+    var two = costs.pieces() == 2
+    var e_min = min(costs.extension, costs.extension2) if two else costs.extension
+    if e_min >= 2:
+        return max(1, 2 * (e_min - 1))
+    return 1
 
 
 def _dedup(seqs: List[List[UInt8]]) -> Tuple[List[Int], List[Int]]:
@@ -42,10 +118,14 @@ def on_reference(
     threads: Int = 1,
     fallback: Optional[Costs] = None,
     flanks: List[List[UInt8]] = List[List[UInt8]](),
+    max_memory: Int = REFERENCE_MEMORY,
+    max_exact_cells: Int = 0,
 ) raises -> List[List[UInt8]]:
     """The MSA of `seqs` anchored on the first, the reference: every other distinct sequence aligned to it exactly
     (or pinned with `flanks`) in parallel over `threads`, fallback re-aligned in parallel when triggered, and
-    multi-sequence insertion slots aligned in parallel."""
+    multi-sequence insertion slots aligned in parallel. When unpinned and `max_exact_cells > 0`, oversized pairs
+    automatically use self-pinned deduplicated alignment with full left-normalization.
+    """
     if threads < 1:
         raise Error(t"on_reference: threads {threads}, must be at least 1")
     if len(flanks) != 0 and len(flanks) != 2:
@@ -66,63 +146,482 @@ def on_reference(
             REFERENCE,
             t"{n} sequences ({len(distinct)} distinct), reference {len(seqs[0])} letters; {kind}, {threads} threads",
         )
-    var partner = _pairings(seqs, distinct, costs, threads, flanks)
+    var partner = _pairings(seqs, distinct, costs, threads, flanks, max_memory, max_exact_cells)
     if not pinned:
         if case .some(fb) = fallback:
-            _fall_back(seqs, distinct, partner, fb, threads)
-    var rows_of = _on_reference_columns(seqs, distinct, partner, costs, None if pinned else fallback, threads)
+            _fall_back(
+                seqs,
+                distinct,
+                partner,
+                fb,
+                threads,
+                max_memory,
+                max_exact_cells,
+            )
+    var rows_of = _on_reference_columns(
+        seqs,
+        distinct,
+        partner,
+        costs,
+        None if pinned else fallback,
+        threads,
+        max_memory,
+        max_exact_cells,
+    )
     var out = List[List[UInt8]](capacity=n)
     for k in range(n):
         out.append(rows_of[index_of[k]].copy())
     return out^
 
 
-def _pairings(
-    seqs: List[List[UInt8]], distinct: List[Int], costs: Costs, threads: Int, flanks: List[List[UInt8]]
-) raises -> List[List[Int]]:
-    """For each distinct sequence, the reference letter each of its letters pairs with (-1: inserted). When pinned,
-    builds the reference minimizer index once and shares it read-only across all worker threads."""
-    var partner = List[List[Int]](length=len(distinct), fill=List[Int]())
+@fieldwise_init
+struct _UniqueWindow(Copyable, Movable):
+    var d: Int
+    var r0: Int
+    var r1: Int
+    var q0: Int
+    var q1: Int
+
+
+@fieldwise_init
+struct _WindowRef(Copyable, Movable):
+    var r0: Int
+    var r1: Int
+    var q0: Int
+    var q1: Int
+    var uniq_id: Int
+    """`>= 0`: index into `unique_windows`; `-1`: pure insertion (`r0 == r1`); `-2`: exact byte match; `-3`: empty."""
+
+
+def _window_hash(ref_slice: Span[UInt8, _], q_slice: Span[UInt8, _]) -> UInt64:
+    var h1 = seq_hash(ref_slice, 1)
+    var h2 = seq_hash(q_slice, 2)
+    return h1 ^ (h2 * UInt64(0xBF58476D1CE4E5B9) + UInt64(0x9E3779B97F4A7C15) + (h1 << 6) + (h1 >> 2))
+
+
+def _pairings_pinned_subset(
+    seqs: List[List[UInt8]],
+    distinct: List[Int],
+    targets: List[Int],
+    costs: Costs,
+    threads: Int,
+    flanks: List[List[UInt8]],
+    max_memory: Int,
+    full_left_norm: Bool,
+    mut partner: List[List[Int]],
+) raises:
+    """Aligns `targets` (indices into `distinct`, >= 1) to `seqs[distinct[0]]` using minimap2 pins, cross-allele
+    exact window deduplication, and flat largest-first parallel scheduling, writing into `partner[d]`.
+    """
+    var n_targets = len(targets)
+    if n_targets == 0:
+        return
     ref reference = seqs[distinct[0]]
-    for i in range(len(reference)):
+    var ref_len = len(reference)
+    var has_flanks = len(flanks) == 2
+    var left_len = len(flanks[0]) if has_flanks else 0
+    var right_len = len(flanks[1]) if has_flanks else 0
+
+    for idx in range(n_targets):
+        var d = targets[idx]
+        var longest = left_len + max(ref_len, len(seqs[distinct[d]])) + right_len
+        if longest >= 1 << POSITION_BITS:
+            raise Error(t"pinned alignment: {longest} letters with the flanks, past the 2^{POSITION_BITS} pins reach")
+
+    var whole_ref = _concat3(flanks[0], reference, flanks[1]) if has_flanks else reference.copy()
+    var ref_index = ReferenceIndex(whole_ref)
+    var found = List[Pins](capacity=n_targets)
+    for _ in range(n_targets):
+        found.append(Pins())
+
+    var workers = thread_count(threads, n_targets)
+    if workers > 1 and n_targets >= 2:
+        var found_p = found.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+        var empty_flank = List[UInt8]()
+
+        def find_pins(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_targets,
+            imm targets,
+            imm seqs,
+            imm distinct,
+            imm ref_index,
+            imm ref_len,
+            imm has_flanks,
+            imm flanks,
+            imm empty_flank,
+            imm found_p,
+        }:
+            while True:
+                var idx = Int(taken.fetch_add(1))
+                if idx >= n_targets:
+                    return
+                var d = targets[idx]
+                if has_flanks:
+                    found_p[unsafe_offset=idx] = pins_in_context_with_index(
+                        ref_index,
+                        ref_len,
+                        seqs[distinct[d]],
+                        flanks[0],
+                        flanks[1],
+                    )
+                else:
+                    found_p[unsafe_offset=idx] = pins_in_context_with_index(
+                        ref_index,
+                        ref_len,
+                        seqs[distinct[d]],
+                        empty_flank,
+                        empty_flank,
+                    )
+
+        spread(find_pins, workers, workers)
+    else:
+        var empty_flank = List[UInt8]()
+        for idx in range(n_targets):
+            var d = targets[idx]
+            if has_flanks:
+                found[idx] = pins_in_context_with_index(ref_index, ref_len, seqs[distinct[d]], flanks[0], flanks[1])
+            else:
+                found[idx] = pins_in_context_with_index(
+                    ref_index,
+                    ref_len,
+                    seqs[distinct[d]],
+                    empty_flank,
+                    empty_flank,
+                )
+
+    # Deduplicate all non-trivial pinned windows across every target sequence.
+    var all_refs = List[List[_WindowRef]](length=n_targets, fill=List[_WindowRef]())
+    var unique_windows = List[_UniqueWindow]()
+    var buckets = Dict[UInt64, Int]()
+    var next_in_bucket = List[Int]()
+    var total_windows = 0
+    var exact_windows = 0
+    var ins_windows = 0
+    var ref_span = Span(reference)
+
+    for idx in range(n_targets):
+        var d = targets[idx]
+        ref q = seqs[distinct[d]]
+        var q_len = len(q)
+        var q_span = Span(q)
+        var n_pins = len(found[idx].r)
+        var n_win = n_pins + 1
+        var wlist = List[_WindowRef](capacity=n_win)
+        var r0 = 0
+        var q0 = 0
+        for m in range(n_win):
+            var r1 = found[idx].r[m] if m < n_pins else ref_len
+            var q1 = found[idx].q[m] if m < n_pins else q_len
+            total_windows += 1
+            if q1 == q0:
+                wlist.append(_WindowRef(r0, r1, q0, q1, -3))
+            elif r1 == r0:
+                ins_windows += 1
+                wlist.append(_WindowRef(r0, r1, q0, q1, -1))
+            elif r1 - r0 == q1 - q0 and ref_span[r0:r1] == q_span[q0:q1]:
+                exact_windows += 1
+                wlist.append(_WindowRef(r0, r1, q0, q1, -2))
+            else:
+                var rs = ref_span[r0:r1]
+                var qs = q_span[q0:q1]
+                var h = _window_hash(rs, qs)
+                var hit = buckets.get(h, -1)
+                var uid = -1
+                while hit >= 0:
+                    var uw_d = unique_windows[hit].d
+                    var uw_r0 = unique_windows[hit].r0
+                    var uw_r1 = unique_windows[hit].r1
+                    var uw_q0 = unique_windows[hit].q0
+                    var uw_q1 = unique_windows[hit].q1
+                    if (
+                        (uw_r1 - uw_r0 == r1 - r0)
+                        and (uw_q1 - uw_q0 == q1 - q0)
+                        and ref_span[uw_r0:uw_r1] == rs
+                        and Span(seqs[distinct[uw_d]])[uw_q0:uw_q1] == qs
+                    ):
+                        uid = hit
+                        break
+                    hit = next_in_bucket[hit]
+                if uid < 0:
+                    uid = len(unique_windows)
+                    next_in_bucket.append(buckets.get(h, -1))
+                    unique_windows.append(_UniqueWindow(d, r0, r1, q0, q1))
+                    buckets[h] = uid
+                wlist.append(_WindowRef(r0, r1, q0, q1, uid))
+            r0 = r1
+            q0 = q1
+        all_refs[idx] = wlist^
+
+    var trace = Trace()
+    if trace.on(PINS):
+        for idx in range(n_targets):
+            var text = String(t"{len(found[idx].r)} pins (reference,query):")
+            for m in range(len(found[idx].r)):
+                text.write(t" {found[idx].r[m]},{found[idx].q[m]}")
+            trace.line(PINS, text)
+    if trace.on(REFERENCE):
+        trace.line(
+            REFERENCE,
+            (
+                t"pinned windows: {total_windows} total ({exact_windows} exact,"
+                t" {ins_windows} ins, {len(unique_windows)} unique aligned)"
+            ),
+        )
+
+    # Align unique windows largest-first across all worker threads (flat, no nested spread).
+    var n_uniq = len(unique_windows)
+    var uniq_pairings = List[List[Int]](length=n_uniq, fill=List[Int]())
+    if n_uniq > 0:
+        var win_order = List[UInt64](capacity=n_uniq)
+        for u in range(n_uniq):
+            var cells = UInt64(unique_windows[u].r1 - unique_windows[u].r0) * UInt64(
+                unique_windows[u].q1 - unique_windows[u].q0
+            )
+            win_order.append((cells << 20) | UInt64(u))
+        sort(win_order)
+        win_order.reverse()
+        var w_workers = thread_count(threads, n_uniq)
+        var win_mem = min(PIN_MEMORY, max_memory)
+        if w_workers > 1 and n_uniq >= 2:
+            var out_p = uniq_pairings.unsafe_ptr()
+            var failed = List[Bool](length=n_uniq, fill=False)
+            var flags_p = failed.unsafe_ptr()
+            var taken = Atomic[Int64](0)
+
+            def run_unique_win(
+                slot: Int,
+            ) {
+                mut taken,
+                imm n_uniq,
+                imm win_order,
+                imm unique_windows,
+                imm seqs,
+                imm distinct,
+                imm costs,
+                imm win_mem,
+                imm out_p,
+                imm flags_p,
+            }:
+                var aligner = Aligner(warm=False)
+                while True:
+                    var k = Int(taken.fetch_add(1))
+                    if k >= n_uniq:
+                        return
+                    var u = Int(win_order[k] & 0xFFFFF)
+                    var uw = unique_windows[u].copy()
+                    try:
+                        out_p[unsafe_offset=u] = align_window_relative(
+                            aligner,
+                            seqs[distinct[0]],
+                            seqs[distinct[uw.d]],
+                            uw.r0,
+                            uw.r1,
+                            uw.q0,
+                            uw.q1,
+                            costs,
+                            win_mem,
+                        )
+                    except:
+                        flags_p[unsafe_offset=u] = True
+
+            spread(run_unique_win, w_workers, w_workers)
+            var any_failed = False
+            for u in range(n_uniq):
+                if failed[u]:
+                    any_failed = True
+                    break
+            if any_failed:
+                var aligner = Aligner(warm=False)
+                for u in range(n_uniq):
+                    if failed[u]:
+                        var uw = unique_windows[u].copy()
+                        uniq_pairings[u] = align_window_relative(
+                            aligner,
+                            reference,
+                            seqs[distinct[uw.d]],
+                            uw.r0,
+                            uw.r1,
+                            uw.q0,
+                            uw.q1,
+                            costs,
+                            win_mem,
+                        )
+        else:
+            var aligner = Aligner(warm=False)
+            for k in range(n_uniq):
+                var u = Int(win_order[k] & 0xFFFFF)
+                var uw = unique_windows[u].copy()
+                uniq_pairings[u] = align_window_relative(
+                    aligner,
+                    reference,
+                    seqs[distinct[uw.d]],
+                    uw.r0,
+                    uw.r1,
+                    uw.q0,
+                    uw.q1,
+                    costs,
+                    win_mem,
+                )
+
+    # Assemble each target's pairing and left-normalize.
+    var right_flank = right_len > 0
+    var a_workers = thread_count(threads, n_targets)
+    if a_workers > 1 and n_targets >= 2:
+        var partner_p = partner.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+
+        def assemble(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_targets,
+            imm targets,
+            imm seqs,
+            imm distinct,
+            imm all_refs,
+            imm uniq_pairings,
+            imm right_flank,
+            imm full_left_norm,
+            imm partner_p,
+        }:
+            while True:
+                var idx = Int(taken.fetch_add(1))
+                if idx >= n_targets:
+                    return
+                var d = targets[idx]
+                var q_len = len(seqs[distinct[d]])
+                var raw = List[Int](capacity=q_len)
+                for m in range(len(all_refs[idx])):
+                    var wr = all_refs[idx][m].copy()
+                    if wr.uniq_id == -3:
+                        continue
+                    elif wr.uniq_id == -1:
+                        for _ in range(wr.q0, wr.q1):
+                            raw.append(-1)
+                    elif wr.uniq_id == -2:
+                        for r_pos in range(wr.r0, wr.r1):
+                            raw.append(r_pos)
+                    else:
+                        ref rel = uniq_pairings[wr.uniq_id]
+                        for j in range(len(rel)):
+                            var v = rel[j]
+                            raw.append(wr.r0 + v if v >= 0 else -1)
+                if full_left_norm:
+                    partner_p[unsafe_offset=d] = left_normalise_pairing(
+                        raw,
+                        seqs[distinct[0]],
+                        seqs[distinct[d]],
+                        allow_trailing=True,
+                    )
+                else:
+                    partner_p[unsafe_offset=d] = _left_aligned(raw, seqs[distinct[0]], seqs[distinct[d]], right_flank)
+
+        spread(assemble, a_workers, a_workers)
+    else:
+        for idx in range(n_targets):
+            var d = targets[idx]
+            var q_len = len(seqs[distinct[d]])
+            var raw = List[Int](capacity=q_len)
+            for m in range(len(all_refs[idx])):
+                var wr = all_refs[idx][m].copy()
+                if wr.uniq_id == -3:
+                    continue
+                elif wr.uniq_id == -1:
+                    for _ in range(wr.q0, wr.q1):
+                        raw.append(-1)
+                elif wr.uniq_id == -2:
+                    for r_pos in range(wr.r0, wr.r1):
+                        raw.append(r_pos)
+                else:
+                    ref rel = uniq_pairings[wr.uniq_id]
+                    for j in range(len(rel)):
+                        var v = rel[j]
+                        raw.append(wr.r0 + v if v >= 0 else -1)
+            if full_left_norm:
+                partner[d] = left_normalise_pairing(raw, reference, seqs[distinct[d]], allow_trailing=True)
+            else:
+                partner[d] = _left_aligned(raw, reference, seqs[distinct[d]], right_flank)
+
+
+def _pairings(
+    seqs: List[List[UInt8]],
+    distinct: List[Int],
+    costs: Costs,
+    threads: Int,
+    flanks: List[List[UInt8]],
+    max_memory: Int = REFERENCE_MEMORY,
+    max_exact_cells: Int = 0,
+) raises -> List[List[Int]]:
+    """For each distinct sequence, the reference letter each of its letters pairs with (-1: inserted)."""
+    var n_dist = len(distinct)
+    var partner = List[List[Int]](length=n_dist, fill=List[Int]())
+    ref reference = seqs[distinct[0]]
+    var ref_len = len(reference)
+    for i in range(ref_len):
         partner[0].append(i)
-    if len(distinct) <= 1:
+    if n_dist <= 1:
         return partner^
-    var order = List[UInt64](capacity=len(distinct) - 1)
-    for d in range(1, len(distinct)):
-        order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
-    sort(order)
-    order.reverse()
+
     var pinned = len(flanks) == 2
     if pinned:
-        # Check reach up front before indexing so oversized sequences fail immediately with the exact error.
-        for d in range(1, len(distinct)):
-            var longest = len(flanks[0]) + max(len(reference), len(seqs[distinct[d]])) + len(flanks[1])
-            if longest >= 1 << POSITION_BITS:
-                raise Error(
-                    t"pinned alignment: {longest} letters with the flanks, past the 2^{POSITION_BITS} pins reach"
-                )
-        var whole_ref = _concat3(flanks[0], reference, flanks[1])
-        var ref_index = ReferenceIndex(whole_ref)
+        var all_targets = List[Int](capacity=n_dist - 1)
+        for d in range(1, n_dist):
+            all_targets.append(d)
+        _pairings_pinned_subset(
+            seqs,
+            distinct,
+            all_targets,
+            costs,
+            threads,
+            flanks,
+            max_memory,
+            full_left_norm=False,
+            partner=partner,
+        )
+        return partner^
+
+    var exact_targets = List[Int]()
+    var big_targets = List[Int]()
+    for d in range(1, n_dist):
+        var q_len = len(seqs[distinct[d]])
+        if max_exact_cells > 0 and ref_len * q_len > max_exact_cells and max(ref_len, q_len) < (1 << POSITION_BITS):
+            big_targets.append(d)
+        else:
+            exact_targets.append(d)
+
+    if len(big_targets) > 0:
+        var empty_flanks = List[List[UInt8]]()
+        _pairings_pinned_subset(
+            seqs,
+            distinct,
+            big_targets,
+            costs,
+            threads,
+            empty_flanks,
+            max_memory,
+            full_left_norm=True,
+            partner=partner,
+        )
+
+    if len(exact_targets) > 0:
+        var order = List[UInt64](capacity=len(exact_targets))
+        for d in exact_targets:
+            order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
+        sort(order)
+        order.reverse()
         var workers = thread_count(threads, len(order))
-        if workers <= 1:
-            # Single sequence or single thread: let `pinned_pairing_with_index` parallelize its windows directly.
-            var aligner = Aligner(warm=False)
-            for k in range(len(order)):
-                var d = Int(order[k] & 0xFFFFFFFF)
-                partner[d] = pinned_pairing_with_index(
-                    aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs, threads
-                )
-            return partner^
-        # Multiple distinct sequences: keep inner_threads = 1 to avoid nested `spread` oversubscription/deadlock.
         var out = partner.unsafe_ptr()
-        var failed = List[Bool](length=len(distinct), fill=False)
+        var failed = List[Bool](length=n_dist, fill=False)
         var flags = failed.unsafe_ptr()
         var taken = Atomic[Int64](0)
 
-        def pair_pinned(
+        def pair_exact(
             slot: Int,
-        ) {mut taken, imm order, imm seqs, imm distinct, imm ref_index, imm flanks, imm costs, imm out, imm flags,}:
+        ) {mut taken, imm order, imm seqs, imm distinct, imm costs, imm max_memory, imm out, imm flags,}:
             var aligner = Aligner(warm=False)
             while True:
                 var k = Int(taken.fetch_add(1))
@@ -130,139 +629,149 @@ def _pairings(
                     return
                 var d = Int(order[k] & 0xFFFFFFFF)
                 try:
-                    out[unsafe_offset=d] = pinned_pairing_with_index(
+                    out[unsafe_offset=d] = _onto(
                         aligner,
-                        ref_index,
                         seqs[distinct[0]],
                         seqs[distinct[d]],
-                        flanks[0],
-                        flanks[1],
                         costs,
-                        1,
+                        max_memory,
                     )
                 except:
                     flags[unsafe_offset=d] = True
 
-        spread(pair_pinned, workers, workers)
+        spread(pair_exact, workers, workers)
         var any_failed = False
-        for d in range(1, len(distinct)):
+        for d in exact_targets:
             if failed[d]:
                 any_failed = True
                 break
         if any_failed:
             var aligner = Aligner(warm=False)
-            for d in range(1, len(distinct)):
+            for d in exact_targets:
                 if failed[d]:
-                    partner[d] = pinned_pairing_with_index(
-                        aligner, ref_index, reference, seqs[distinct[d]], flanks[0], flanks[1], costs
-                    )
-        return partner^
+                    partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs, max_memory)
 
-    var workers = thread_count(threads, len(order))
-    var out = partner.unsafe_ptr()
-    var failed = List[Bool](length=len(distinct), fill=False)
-    var flags = failed.unsafe_ptr()
-    var taken = Atomic[Int64](0)
-
-    def pair_exact(
-        slot: Int,
-    ) {mut taken, imm order, imm seqs, imm distinct, imm costs, imm out, imm flags}:
-        var aligner = Aligner(warm=False)
-        while True:
-            var k = Int(taken.fetch_add(1))
-            if k >= len(order):
-                return
-            var d = Int(order[k] & 0xFFFFFFFF)
-            try:
-                out[unsafe_offset=d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], costs)
-            except:
-                flags[unsafe_offset=d] = True
-
-    spread(pair_exact, workers, workers)
-    var any_failed = False
-    for d in range(1, len(distinct)):
-        if failed[d]:
-            any_failed = True
-            break
-    if any_failed:
-        var aligner = Aligner(warm=False)
-        for d in range(1, len(distinct)):
-            if failed[d]:
-                partner[d] = _onto(aligner, reference, seqs[distinct[d]], costs)
     return partner^
 
 
 def _fall_back(
-    seqs: List[List[UInt8]], distinct: List[Int], mut partner: List[List[Int]], fallback: Costs, threads: Int = 1
+    seqs: List[List[UInt8]],
+    distinct: List[Int],
+    mut partner: List[List[Int]],
+    fallback: Costs,
+    threads: Int = 1,
+    max_memory: Int = REFERENCE_MEMORY,
+    max_exact_cells: Int = 0,
 ) raises:
     """`on_reference`'s fallback, re-aligning replaced sequences in parallel over `threads`."""
     var replaced = List[Int]()
     var inserted = 0
     var letters = 0
+    var ref_len = len(seqs[distinct[0]])
     for d in range(1, len(distinct)):
         letters += len(seqs[distinct[d]])
-        if _replaces(partner[d], len(seqs[distinct[0]])):
+        if _replaces(partner[d], ref_len):
             replaced.append(d)
             inserted += _long_inserted(partner[d])
     if len(distinct) <= 1:
         return
     var most = Float64(len(replaced)) >= REPLACED_SEQUENCES * Float64(len(distinct) - 1)
     var trace = Trace()
-    if not most or Float64(inserted) < REPLACED_LETTERS * Float64(letters):
-        if trace.on(REFERENCE) and len(replaced) > 0:
+    if trace.on(REFERENCE):
+        if most or Float64(inserted) >= REPLACED_LETTERS * Float64(letters):
             trace.line(
                 REFERENCE,
                 (
-                    t"no fallback: {len(replaced)} of {len(distinct) - 1} replace a stretch, inserting {inserted} of"
-                    t" {letters} letters"
+                    t"fallback costs for {len(replaced)} of"
+                    t" {len(distinct) - 1} (stretches replaced, {inserted} of"
+                    t" {letters} letters inserted)"
                 ),
             )
+        else:
+            trace.line(
+                REFERENCE,
+                (
+                    t"no fallback: {len(replaced)} of"
+                    t" {len(distinct) - 1} replace a stretch, inserting"
+                    t" {inserted} of {letters} letters"
+                ),
+            )
+    if not (most or Float64(inserted) >= REPLACED_LETTERS * Float64(letters)):
         return
-    if trace.on(REFERENCE):
-        trace.line(
-            REFERENCE,
-            (
-                t"fallback costs for {len(replaced)} of {len(distinct) - 1} (stretches replaced, {inserted} of"
-                t" {letters} letters inserted)"
-            ),
+
+    var exact_targets = List[Int]()
+    var big_targets = List[Int]()
+    for d in replaced:
+        var q_len = len(seqs[distinct[d]])
+        if max_exact_cells > 0 and ref_len * q_len > max_exact_cells and max(ref_len, q_len) < (1 << POSITION_BITS):
+            big_targets.append(d)
+        else:
+            exact_targets.append(d)
+
+    if len(big_targets) > 0:
+        var empty_flanks = List[List[UInt8]]()
+        _pairings_pinned_subset(
+            seqs,
+            distinct,
+            big_targets,
+            fallback,
+            threads,
+            empty_flanks,
+            max_memory,
+            full_left_norm=True,
+            partner=partner,
         )
-    var workers = thread_count(threads, len(replaced))
-    var run_workers = workers if workers > 1 and len(replaced) >= 2 else 1
-    var order = List[UInt64](capacity=len(replaced))
-    for d in replaced:
-        order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
-    sort(order)
-    order.reverse()
-    var out = partner.unsafe_ptr()
-    var failed = List[Bool](length=len(distinct), fill=False)
-    var flags = failed.unsafe_ptr()
-    var taken = Atomic[Int64](0)
 
-    def fallback_worker(
-        slot: Int,
-    ) {mut taken, imm order, imm seqs, imm distinct, imm fallback, imm out, imm flags}:
-        var aligner = Aligner(warm=False)
-        while True:
-            var k = Int(taken.fetch_add(1))
-            if k >= len(order):
-                return
-            var d = Int(order[k] & 0xFFFFFFFF)
-            try:
-                out[unsafe_offset=d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
-            except:
-                flags[unsafe_offset=d] = True
+    if len(exact_targets) > 0:
+        var workers = thread_count(threads, len(exact_targets))
+        var run_workers = workers if workers > 1 and len(exact_targets) >= 2 else 1
+        var order = List[UInt64](capacity=len(exact_targets))
+        for d in exact_targets:
+            order.append((UInt64(len(seqs[distinct[d]])) << 32) | UInt64(d))
+        sort(order)
+        order.reverse()
+        var out = partner.unsafe_ptr()
+        var failed = List[Bool](length=len(distinct), fill=False)
+        var flags = failed.unsafe_ptr()
+        var taken = Atomic[Int64](0)
 
-    spread(fallback_worker, run_workers, run_workers)
-    var any_failed = False
-    for d in replaced:
-        if failed[d]:
-            any_failed = True
-            break
-    if any_failed:
-        var aligner = Aligner(warm=False)
-        for d in replaced:
+        def fallback_worker(
+            slot: Int,
+        ) {mut taken, imm order, imm seqs, imm distinct, imm fallback, imm max_memory, imm out, imm flags,}:
+            var aligner = Aligner(warm=False)
+            while True:
+                var k = Int(taken.fetch_add(1))
+                if k >= len(order):
+                    return
+                var d = Int(order[k] & 0xFFFFFFFF)
+                try:
+                    out[unsafe_offset=d] = _onto(
+                        aligner,
+                        seqs[distinct[0]],
+                        seqs[distinct[d]],
+                        fallback,
+                        max_memory,
+                    )
+                except:
+                    flags[unsafe_offset=d] = True
+
+        spread(fallback_worker, run_workers, run_workers)
+        var any_failed = False
+        for d in exact_targets:
             if failed[d]:
-                partner[d] = _onto(aligner, seqs[distinct[0]], seqs[distinct[d]], fallback)
+                any_failed = True
+                break
+        if any_failed:
+            var aligner = Aligner(warm=False)
+            for d in exact_targets:
+                if failed[d]:
+                    partner[d] = _onto(
+                        aligner,
+                        seqs[distinct[0]],
+                        seqs[distinct[d]],
+                        fallback,
+                        max_memory,
+                    )
 
 
 def _replaces(p: List[Int], reference_length: Int) -> Bool:
@@ -314,12 +823,27 @@ struct _SlotJob(Copyable, Movable):
     var members: List[Int]
     var ordered: List[List[UInt8]]
     var at: List[Int]
+    var max_len: Int
+    var second_len: Int
+    var work: Int
 
-    def __init__(out self, place: Int, var members: List[Int], var ordered: List[List[UInt8]], var at: List[Int]):
+    def __init__(
+        out self,
+        place: Int,
+        var members: List[Int],
+        var ordered: List[List[UInt8]],
+        var at: List[Int],
+        max_len: Int,
+        second_len: Int,
+        work: Int,
+    ):
         self.place = place
         self.members = members^
         self.ordered = ordered^
         self.at = at^
+        self.max_len = max_len
+        self.second_len = second_len
+        self.work = work
 
 
 def _collect_slot_jobs(
@@ -360,9 +884,17 @@ def _collect_slot_jobs(
         if not differ:
             continue
         var longest = 0
-        for k in range(1, len(pieces)):
-            if len(pieces[k]) > len(pieces[longest]):
+        var second = 0
+        var sum_len = 0
+        for k in range(len(pieces)):
+            var lk = len(pieces[k])
+            sum_len += lk
+            if lk > len(pieces[longest]):
+                second = len(pieces[longest])
                 longest = k
+            elif k != longest and lk > second:
+                second = lk
+        var max_len = len(pieces[longest])
         var ordered = List[List[UInt8]](capacity=len(pieces))
         var at = List[Int](capacity=len(pieces))
         ordered.append(pieces[longest].copy())
@@ -371,8 +903,52 @@ def _collect_slot_jobs(
             if k != longest:
                 ordered.append(pieces[k].copy())
                 at.append(k)
-        jobs.append(_SlotJob(place, members^, ordered^, at^))
+        jobs.append(
+            _SlotJob(
+                place,
+                members^,
+                ordered^,
+                at^,
+                max_len,
+                second,
+                sum_len * max_len,
+            )
+        )
     return jobs^
+
+
+def _align_slot_job(
+    job: _SlotJob,
+    costs: Costs,
+    fallback: Optional[Costs],
+    threads: Int,
+    max_memory: Int,
+    max_exact_cells: Int,
+) raises -> List[List[UInt8]]:
+    # Self-pin giant insertion slots to avoid O(N*M) stalls while keeping short slots exact.
+    if (
+        job.max_len >= _SELF_PIN_MIN_LEN
+        and job.max_len * job.second_len > _SELF_PIN_MIN_CELLS
+        and job.max_len < (1 << POSITION_BITS)
+    ):
+        var empty = List[UInt8]()
+        var flanks: List[List[UInt8]] = [empty.copy(), empty.copy()]
+        return on_reference(
+            job.ordered,
+            costs,
+            threads,
+            fallback=fallback,
+            flanks=flanks,
+            max_memory=max_memory,
+        )
+    return on_reference(
+        job.ordered,
+        costs,
+        threads,
+        fallback=fallback,
+        max_memory=max_memory,
+        max_exact_cells=max_exact_cells,
+    )
 
 
 def _apply_slot_sub(
@@ -402,9 +978,12 @@ def _on_reference_columns(
     costs: Costs,
     fallback: Optional[Costs] = None,
     threads: Int = 1,
+    max_memory: Int = REFERENCE_MEMORY,
+    max_exact_cells: Int = 0,
 ) raises -> List[List[UInt8]]:
     """The rows of the distinct sequences whose letters `partner` pairs with reference letters (-1: inserted):
-    multi-sequence differing insertion slots are sub-aligned in parallel over `threads`."""
+    large insertion slots run with all `threads`, small slots run in parallel over `threads`.
+    """
     ref c = seqs[distinct[0]]
     var width = len(c)
     var slot = List[List[Int]](capacity=len(distinct))
@@ -446,36 +1025,106 @@ def _on_reference_columns(
 
     var jobs = _collect_slot_jobs(seqs, distinct, partner, slot, slot_width, active_row, starts, width)
     var n_jobs = len(jobs)
-    var slot_workers = thread_count(threads, n_jobs)
-    if slot_workers > 1 and n_jobs >= 2:
-        var sub_threads = 1
-        var subs = List[List[List[UInt8]]](length=n_jobs, fill=List[List[UInt8]]())
-        var failed = List[Bool](length=n_jobs, fill=False)
-        var subs_p = subs.unsafe_ptr()
-        var failed_p = failed.unsafe_ptr()
-        var taken = Atomic[Int64](0)
-
-        def run_slot(
-            slot_i: Int,
-        ) {mut taken, imm n_jobs, imm jobs, imm costs, imm fallback, imm sub_threads, imm subs_p, imm failed_p}:
-            while True:
-                var idx = Int(taken.fetch_add(1))
-                if idx >= n_jobs:
-                    return
-                try:
-                    subs_p[unsafe_offset=idx] = on_reference(jobs[idx].ordered, costs, sub_threads, fallback=fallback)
-                except:
-                    failed_p[unsafe_offset=idx] = True
-
-        spread(run_slot, slot_workers, slot_workers)
+    if n_jobs > 0:
+        var large = List[Int]()
+        var small = List[Int]()
         for idx in range(n_jobs):
-            if failed[idx]:
-                subs[idx] = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
-            _apply_slot_sub(jobs[idx], subs[idx], active_row, starts, n_distinct, slot_width, place_in)
-    else:
-        for idx in range(n_jobs):
-            var sub = on_reference(jobs[idx].ordered, costs, threads, fallback=fallback)
-            _apply_slot_sub(jobs[idx], sub, active_row, starts, n_distinct, slot_width, place_in)
+            if jobs[idx].max_len >= _LARGE_SLOT_LEN or jobs[idx].work >= _LARGE_SLOT_WORK:
+                large.append(idx)
+            else:
+                small.append(idx)
+        for idx in large:
+            var sub = _align_slot_job(jobs[idx], costs, fallback, threads, max_memory, max_exact_cells)
+            _apply_slot_sub(
+                jobs[idx],
+                sub,
+                active_row,
+                starts,
+                n_distinct,
+                slot_width,
+                place_in,
+            )
+        var n_small = len(small)
+        var slot_workers = thread_count(threads, n_small)
+        if slot_workers > 1 and n_small >= 2:
+            var subs = List[List[List[UInt8]]](length=n_small, fill=List[List[UInt8]]())
+            var failed = List[Bool](length=n_small, fill=False)
+            var subs_p = subs.unsafe_ptr()
+            var failed_p = failed.unsafe_ptr()
+            var taken = Atomic[Int64](0)
+
+            def run_slot(
+                slot_i: Int,
+            ) {
+                mut taken,
+                imm n_small,
+                imm small,
+                imm jobs,
+                imm costs,
+                imm fallback,
+                imm max_memory,
+                imm max_exact_cells,
+                imm subs_p,
+                imm failed_p,
+            }:
+                while True:
+                    var s_idx = Int(taken.fetch_add(1))
+                    if s_idx >= n_small:
+                        return
+                    var idx = small[s_idx]
+                    try:
+                        subs_p[unsafe_offset=s_idx] = _align_slot_job(
+                            jobs[idx],
+                            costs,
+                            fallback,
+                            1,
+                            max_memory,
+                            max_exact_cells,
+                        )
+                    except:
+                        failed_p[unsafe_offset=s_idx] = True
+
+            spread(run_slot, slot_workers, slot_workers)
+            for s_idx in range(n_small):
+                var idx = small[s_idx]
+                if failed[s_idx]:
+                    subs[s_idx] = _align_slot_job(
+                        jobs[idx],
+                        costs,
+                        fallback,
+                        threads,
+                        max_memory,
+                        max_exact_cells,
+                    )
+                _apply_slot_sub(
+                    jobs[idx],
+                    subs[s_idx],
+                    active_row,
+                    starts,
+                    n_distinct,
+                    slot_width,
+                    place_in,
+                )
+        else:
+            for s_idx in range(n_small):
+                var idx = small[s_idx]
+                var sub = _align_slot_job(
+                    jobs[idx],
+                    costs,
+                    fallback,
+                    threads,
+                    max_memory,
+                    max_exact_cells,
+                )
+                _apply_slot_sub(
+                    jobs[idx],
+                    sub,
+                    active_row,
+                    starts,
+                    n_distinct,
+                    slot_width,
+                    place_in,
+                )
 
     var column_of_letter = List[Int](length=width, fill=0)
     var slot_start = List[Int](length=width + 1, fill=0)
@@ -500,7 +1149,406 @@ def _on_reference_columns(
     return rows_of^
 
 
-def _onto(mut aligner: Aligner, c: List[UInt8], q: List[UInt8], costs: Costs) raises -> List[Int]:
-    """For each letter of `q`, the letter of `c` its exact alignment to `c` pairs it with (-1: inserted)."""
-    var found = aligner.align(Span(c), Span(q), costs, Mode.GLOBAL, ties=Ties.LEFT, max_memory=REFERENCE_MEMORY)
-    return pairing_from_cigar(found.cigar, len(q))
+def _onto(
+    mut aligner: Aligner,
+    c: List[UInt8],
+    q: List[UInt8],
+    costs: Costs,
+    max_memory: Int = REFERENCE_MEMORY,
+) raises -> List[Int]:
+    """For each letter of `q`, the letter of `c` its exact alignment to `c` pairs it with (-1: inserted), fully
+    left-normalized. Falls back to self-pinning if `aligner.align` exceeds `max_memory`.
+    """
+    if len(q) == 0:
+        return List[Int]()
+    if len(c) == 0:
+        return List[Int](length=len(q), fill=-1)
+    if len(c) == len(q) and Span(c) == Span(q):
+        var out = List[Int](capacity=len(q))
+        for i in range(len(q)):
+            out.append(i)
+        return out^
+    var raw: List[Int]
+    try:
+        var found = aligner.align(
+            Span(c),
+            Span(q),
+            costs,
+            Mode.GLOBAL,
+            ties=Ties.LEFT,
+            max_memory=max_memory,
+        )
+        raw = pairing_from_cigar(found.cigar, len(q))
+    except e:
+        var msg = String(e)
+        if ("memory" in msg or "bytes" in msg) and max(len(c), len(q)) < (1 << POSITION_BITS):
+            var empty = List[UInt8]()
+            var ref_idx = ReferenceIndex(c)
+            raw = pinned_pairing_with_index(aligner, ref_idx, c, q, empty, empty, costs, 1)
+        else:
+            raise e
+    return left_normalise_pairing(raw, c, q, allow_trailing=True)
+
+
+def _find_subseq(haystack: Span[UInt8, _], needle: Span[UInt8, _], side: Int) -> Int:
+    """Exact fragment placement matching `pgrealign/star.py::place_fragment`."""
+    var n = len(haystack)
+    var m = len(needle)
+    if m > n:
+        return -1
+    if m == 0:
+        return 0 if side != FRAG_RIGHT else n
+    if side == FRAG_LEFT:
+        return 0 if haystack[0:m] == needle else -1
+    if side == FRAG_RIGHT:
+        return (n - m) if haystack[n - m : n] == needle else -1
+    var first = needle[0]
+    var limit = n - m + 1
+    for i in range(limit):
+        if haystack[i] == first and haystack[i : i + m] == needle:
+            return i
+    return -1
+
+
+def _onto_fragment_semiglobal(
+    mut aligner: Aligner,
+    c: List[UInt8],
+    q: List[UInt8],
+    side: Int,
+    costs: Costs,
+    max_memory: Int,
+) raises -> List[Int]:
+    """Aligns one unplaced fragment to the reference semi-globally with a positive match reward."""
+    if len(q) == 0:
+        return List[Int]()
+    if len(c) == 0:
+        return List[Int](length=len(q), fill=-1)
+    var reward = _match_reward_for_semi_global(costs)
+    var base_mode = Mode.INFIX
+    if side == FRAG_LEFT:
+        base_mode = Mode.PREFIX
+    elif side == FRAG_RIGHT:
+        base_mode = Mode.SUFFIX
+    var mode = base_mode.with_match_score(reward)
+    var raw: List[Int]
+    try:
+        var found = aligner.align(Span(c), Span(q), costs, mode, ties=Ties.LEFT, max_memory=max_memory)
+        raw = pairing_from_cigar(found.cigar, len(q))
+    except e:
+        var msg = String(e)
+        if ("memory" in msg or "bytes" in msg) and max(len(c), len(q)) < (1 << POSITION_BITS):
+            var empty = List[UInt8]()
+            var ref_idx = ReferenceIndex(c)
+            raw = pinned_pairing_with_index(aligner, ref_idx, c, q, empty, empty, costs, 1)
+        else:
+            raise e
+    return left_normalise_pairing(raw, c, q, allow_trailing=False)
+
+
+def _slice_fragment_row(allele_row: List[UInt8], offset: Int, frag_len: Int) -> List[UInt8]:
+    """Extracts a fragment's row from a containing allele's aligned row."""
+    var out = List[UInt8](length=len(allele_row), fill=GAP)
+    var end = offset + frag_len
+    var k = 0
+    for c in range(len(allele_row)):
+        var ch = allele_row[c]
+        if ch != GAP:
+            if k >= offset and k < end:
+                out[c] = ch
+            k += 1
+    return out^
+
+
+def _drop_all_gap_columns(mut allele_rows: List[List[UInt8]], mut frag_rows: List[List[UInt8]]):
+    var n_a = len(allele_rows)
+    var n_f = len(frag_rows)
+    if n_a == 0 and n_f == 0:
+        return
+    var width = len(allele_rows[0]) if n_a > 0 else len(frag_rows[0])
+    var keep = List[Int](capacity=width)
+    for col in range(width):
+        var any_base = False
+        for i in range(n_a):
+            if allele_rows[i][col] != GAP:
+                any_base = True
+                break
+        if not any_base:
+            for i in range(n_f):
+                if frag_rows[i][col] != GAP:
+                    any_base = True
+                    break
+        if any_base:
+            keep.append(col)
+    if len(keep) == width:
+        return
+    for i in range(n_a):
+        var compact = List[UInt8](capacity=len(keep))
+        for col in keep:
+            compact.append(allele_rows[i][col])
+        allele_rows[i] = compact^
+    for i in range(n_f):
+        var compact = List[UInt8](capacity=len(keep))
+        for col in keep:
+            compact.append(frag_rows[i][col])
+        frag_rows[i] = compact^
+
+
+def on_reference_with_fragments(
+    alleles: List[List[UInt8]],
+    fragments: List[List[UInt8]],
+    fragment_sides: List[Int],
+    costs: Costs,
+    threads: Int = 1,
+    fallback: Optional[Costs] = None,
+    flanks: List[List[UInt8]] = List[List[UInt8]](),
+    fragment_global: Bool = True,
+    max_memory: Int = REFERENCE_MEMORY,
+    max_exact_cells: Int = 0,
+) raises -> Tuple[List[List[UInt8]], List[List[UInt8]]]:
+    """Reference-anchored MSA of `alleles` (reference first) together with `fragments` (`FRAG_LEFT`, `FRAG_RIGHT`,
+    `FRAG_INTERNAL`). Exact fragments inherit the matching allele's merged row; unplaced fragments are aligned to
+    `alleles[0]` (globally with shared window dedup by default, matching `pgrealign/star.py`, or semi-globally with
+    positive match reward when `fragment_global=False`) and merged into the same insertion slots.
+    """
+    if threads < 1:
+        raise Error(t"on_reference_with_fragments: threads {threads}, must be at least 1")
+    if len(flanks) != 0 and len(flanks) != 2:
+        raise Error(t"on_reference_with_fragments: expected 0 or 2 flanks, got {len(flanks)}")
+    if len(fragments) != len(fragment_sides):
+        raise Error(t"on_reference_with_fragments: {len(fragments)} fragments for {len(fragment_sides)} fragment_sides")
+    for s in fragment_sides:
+        if s != FRAG_LEFT and s != FRAG_RIGHT and s != FRAG_INTERNAL:
+            raise Error(t"on_reference_with_fragments: invalid fragment side {s}")
+    var n_a = len(alleles)
+    var n_f = len(fragments)
+    if n_f == 0:
+        var a_rows = on_reference(
+            alleles,
+            costs,
+            threads,
+            fallback,
+            flanks,
+            max_memory,
+            max_exact_cells,
+        )
+        return (a_rows^, List[List[UInt8]]())
+    if n_a == 0:
+        raise Error("on_reference_with_fragments: at least one allele is required when fragments are present")
+
+    var a_dedup = _dedup(alleles)
+    ref a_distinct = a_dedup[0]
+    ref a_index_of = a_dedup[1]
+    var n_a_dist = len(a_distinct)
+
+    # Deduplicate fragments by (seq, side).
+    var f_table = SeqDedup()
+    var f_index_of = List[Int](capacity=n_f)
+    for k in range(n_f):
+        f_index_of.append(
+            f_table.get_or_add_slot(
+                seq_hash(Span(fragments[k]), fragment_sides[k]),
+                k,
+                fragments,
+                fragment_sides[k],
+            )
+        )
+    var f_distinct = List[Int]()
+    swap(f_distinct, f_table.rep_id)
+    var n_f_dist = len(f_distinct)
+
+    # Exact fragment placement against alleles in input order (matching pgrealign/star.py).
+    var placed_allele = List[Int](length=n_f_dist, fill=-1)
+    var placed_offset = List[Int](length=n_f_dist, fill=-1)
+    var unplaced_f = List[Int]()
+    for fd in range(n_f_dist):
+        var fi = f_distinct[fd]
+        var f_span = Span(fragments[fi])
+        var side = fragment_sides[fi]
+        var matched = False
+        for a in range(n_a):
+            var pos = _find_subseq(Span(alleles[a]), f_span, side)
+            if pos >= 0:
+                placed_allele[fd] = a
+                placed_offset[fd] = pos
+                matched = True
+                break
+        if not matched:
+            unplaced_f.append(fd)
+
+    var n_unp = len(unplaced_f)
+    var combined = List[List[UInt8]](capacity=n_a_dist + n_unp)
+    var combined_distinct = List[Int](capacity=n_a_dist + n_unp)
+    for d in range(n_a_dist):
+        combined.append(alleles[a_distinct[d]].copy())
+        combined_distinct.append(d)
+    for u in range(n_unp):
+        var fd = unplaced_f[u]
+        combined.append(fragments[f_distinct[fd]].copy())
+        combined_distinct.append(n_a_dist + u)
+
+    var pinned = len(flanks) == 2
+    var partner: List[List[Int]]
+    if fragment_global:
+        # Route alleles + unplaced fragments through the exact same pairing/dedup/fallback path!
+        partner = _pairings(
+            combined,
+            combined_distinct,
+            costs,
+            threads,
+            flanks,
+            max_memory,
+            max_exact_cells,
+        )
+        if not pinned:
+            if case .some(fb) = fallback:
+                _fall_back(
+                    combined,
+                    combined_distinct,
+                    partner,
+                    fb,
+                    threads,
+                    max_memory,
+                    max_exact_cells,
+                )
+    else:
+        var allele_only_seqs = List[List[UInt8]](capacity=n_a_dist)
+        var allele_only_dist = List[Int](capacity=n_a_dist)
+        for d in range(n_a_dist):
+            allele_only_seqs.append(combined[d].copy())
+            allele_only_dist.append(d)
+        var a_partner = _pairings(
+            allele_only_seqs,
+            allele_only_dist,
+            costs,
+            threads,
+            flanks,
+            max_memory,
+            max_exact_cells,
+        )
+        if not pinned:
+            if case .some(fb) = fallback:
+                _fall_back(
+                    allele_only_seqs,
+                    allele_only_dist,
+                    a_partner,
+                    fb,
+                    threads,
+                    max_memory,
+                    max_exact_cells,
+                )
+        partner = List[List[Int]](length=len(combined_distinct), fill=List[Int]())
+        for d in range(n_a_dist):
+            partner[d] = a_partner[d].copy()
+        if n_unp > 0:
+            var u_order = List[UInt64](capacity=n_unp)
+            for u in range(n_unp):
+                u_order.append((UInt64(len(combined[n_a_dist + u])) << 32) | UInt64(u))
+            sort(u_order)
+            u_order.reverse()
+            var u_workers = thread_count(threads, n_unp)
+            if u_workers > 1 and n_unp >= 2:
+                var partner_p = partner.unsafe_ptr()
+                var failed = List[Bool](length=n_unp, fill=False)
+                var flags_p = failed.unsafe_ptr()
+                var taken = Atomic[Int64](0)
+
+                def run_unp(
+                    slot: Int,
+                ) {
+                    mut taken,
+                    imm n_unp,
+                    imm u_order,
+                    imm n_a_dist,
+                    imm combined,
+                    imm unplaced_f,
+                    imm f_distinct,
+                    imm fragment_sides,
+                    imm costs,
+                    imm max_memory,
+                    imm partner_p,
+                    imm flags_p,
+                }:
+                    var aligner = Aligner(warm=False)
+                    while True:
+                        var k = Int(taken.fetch_add(1))
+                        if k >= n_unp:
+                            return
+                        var u = Int(u_order[k] & 0xFFFFFFFF)
+                        var side = fragment_sides[f_distinct[unplaced_f[u]]]
+                        try:
+                            partner_p[unsafe_offset=n_a_dist + u] = _onto_fragment_semiglobal(
+                                aligner,
+                                combined[0],
+                                combined[n_a_dist + u],
+                                side,
+                                costs,
+                                max_memory,
+                            )
+                        except:
+                            flags_p[unsafe_offset=u] = True
+
+                spread(run_unp, u_workers, u_workers)
+                var any_failed = False
+                for u in range(n_unp):
+                    if failed[u]:
+                        any_failed = True
+                        break
+                if any_failed:
+                    var aligner = Aligner(warm=False)
+                    for u in range(n_unp):
+                        if failed[u]:
+                            var side = fragment_sides[f_distinct[unplaced_f[u]]]
+                            partner[n_a_dist + u] = _onto_fragment_semiglobal(
+                                aligner,
+                                combined[0],
+                                combined[n_a_dist + u],
+                                side,
+                                costs,
+                                max_memory,
+                            )
+            else:
+                var aligner = Aligner(warm=False)
+                for k in range(n_unp):
+                    var u = Int(u_order[k] & 0xFFFFFFFF)
+                    var side = fragment_sides[f_distinct[unplaced_f[u]]]
+                    partner[n_a_dist + u] = _onto_fragment_semiglobal(
+                        aligner,
+                        combined[0],
+                        combined[n_a_dist + u],
+                        side,
+                        costs,
+                        max_memory,
+                    )
+
+    var rows_of = _on_reference_columns(
+        combined,
+        combined_distinct,
+        partner,
+        costs,
+        None if pinned else fallback,
+        threads,
+        max_memory,
+        max_exact_cells,
+    )
+
+    var allele_rows = List[List[UInt8]](capacity=n_a)
+    for k in range(n_a):
+        allele_rows.append(rows_of[a_index_of[k]].copy())
+
+    var frag_rows_d = List[List[UInt8]](length=n_f_dist, fill=List[UInt8]())
+    for u in range(n_unp):
+        frag_rows_d[unplaced_f[u]] = rows_of[n_a_dist + u].copy()
+    for fd in range(n_f_dist):
+        if placed_allele[fd] >= 0:
+            frag_rows_d[fd] = _slice_fragment_row(
+                allele_rows[placed_allele[fd]],
+                placed_offset[fd],
+                len(fragments[f_distinct[fd]]),
+            )
+
+    var frag_rows = List[List[UInt8]](capacity=n_f)
+    for k in range(n_f):
+        frag_rows.append(frag_rows_d[f_index_of[k]].copy())
+
+    _drop_all_gap_columns(allele_rows, frag_rows)
+    return (allele_rows^, frag_rows^)

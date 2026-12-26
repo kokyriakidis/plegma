@@ -188,12 +188,45 @@ plegma_result* plegma_gfa_with_scratch(plegma_scratch* scratch, size_t count, co
                                        const size_t* lengths, const int32_t* anchors, int32_t include_consensus,
                                        const plegma_options* options);
 
+/* Reference-anchored MSA presets and fragment anchor sides for plegma_ref_msa_ex. */
+enum { PLEGMA_REF_PRESET_ASM5 = 0, PLEGMA_REF_PRESET_PGREALIGN = 1 };
+enum { PLEGMA_FRAG_LEFT = 0, PLEGMA_FRAG_RIGHT = 1, PLEGMA_FRAG_INTERNAL = 2 };
+
+/* Extended options for plegma_ref_msa_ex. Initialize with plegma_ref_options_init first. */
+typedef struct plegma_ref_options {
+    uint32_t size; /* sizeof(plegma_ref_options), set by plegma_ref_options_init */
+    int32_t preset; /* PLEGMA_REF_PRESET_ASM5 (0) or PLEGMA_REF_PRESET_PGREALIGN (1) */
+    int32_t match; /* custom scoring overrides preset when mismatch > 0 */
+    int32_t mismatch;
+    int32_t gap_open1;
+    int32_t gap_extend1;
+    int32_t gap_open2;
+    int32_t gap_extend2;
+    int32_t fallback; /* 1 to enable asm5->pgrealign divergent fallback, 0 to disable */
+    int32_t fragment_global; /* 1 = global fragment alignment (pgrealign contract), 0 = semi-global with match reward */
+    int32_t threads; /* >= 1 */
+    int32_t reserved;
+    size_t max_memory; /* per-pair memory cap in bytes (0 = default 2 GiB) */
+    size_t max_exact_cells; /* auto-self-pin unpinned pairs exceeding this cell count (0 = unlimited exact) */
+} plegma_ref_options;
+
+/* Fills *options with defaults (asm5 preset, fallback enabled, global fragments, 1 thread). */
+void plegma_ref_options_init(plegma_ref_options* options);
+
 /* Reference-anchored MSA (`plegma ref`): aligns sequences[1..] to sequences[0] at asm5 costs (with pgrealign
  * fallback when unpinned) or pinned between left_flank and right_flank (pass both NULL with length 0 for unpinned).
  * Uses options->threads (options NULL: 1 thread). Result holds one aligned row per input sequence. */
 plegma_result* plegma_ref_msa(size_t count, const uint8_t* const* sequences, const size_t* lengths,
                               const uint8_t* left_flank, size_t left_flank_length, const uint8_t* right_flank,
                               size_t right_flank_length, const plegma_options* options);
+
+/* Extended reference-anchored MSA with configurable scoring/preset, auto-self-pinning, and native fragment placement.
+ * Result holds `count + fragment_count` equal-length aligned rows (alleles first, then fragments). */
+plegma_result* plegma_ref_msa_ex(size_t count, const uint8_t* const* sequences, const size_t* lengths,
+                                 size_t fragment_count, const uint8_t* const* fragments,
+                                 const size_t* fragment_lengths, const int32_t* fragment_sides,
+                                 const uint8_t* left_flank, size_t left_flank_length, const uint8_t* right_flank,
+                                 size_t right_flank_length, const plegma_ref_options* options);
 
 /* A read's alignment to its cluster's consensus: the cluster (a part), the alignment's cost, and the spans it
  * covers, consensus letters consensus_start ..< consensus_end and read letters read_start ..< read_end. */
