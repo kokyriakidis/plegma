@@ -394,6 +394,94 @@ def _coalesce_target_windows(
     return out^
 
 
+@always_inline
+def _is_acgt(b: UInt8) -> Bool:
+    var u = b | 32
+    return u == 97 or u == 99 or u == 103 or u == 116
+
+
+def _trim_common_ends(c: Span[UInt8, _], q: Span[UInt8, _], ambig_cost: Int) -> Tuple[Int, Int]:
+    """Returns `(prefix, suffix)` exact matching run lengths at the ends of `c` and `q`.
+    When `ambig_cost >= 0`, stops at non-ACGT bytes so N-neutral scoring stays exact.
+    """
+    var n = min(len(c), len(q))
+    var pref = 0
+    if ambig_cost < 0:
+        while pref < n and c[pref] == q[pref]:
+            pref += 1
+    else:
+        while pref < n and c[pref] == q[pref] and _is_acgt(c[pref]):
+            pref += 1
+    var suff = 0
+    var c_end = len(c) - 1
+    var q_end = len(q) - 1
+    if ambig_cost < 0:
+        while pref + suff < n and c[c_end - suff] == q[q_end - suff]:
+            suff += 1
+    else:
+        while pref + suff < n and c[c_end - suff] == q[q_end - suff] and _is_acgt(c[c_end - suff]):
+            suff += 1
+    return (pref, suff)
+
+
+def _align_window_trimmed(
+    mut aligner: Aligner,
+    reference: List[UInt8],
+    query: List[UInt8],
+    r0: Int,
+    r1: Int,
+    q0: Int,
+    q1: Int,
+    costs: Costs,
+    win_mem: Int,
+    ambig_cost: Int,
+) raises -> List[Int]:
+    """Aligns window `[r0:r1] x [q0:q1]` returning pairings relative to `r0`, trimming exact matching ends."""
+    var rs = Span(reference)[r0:r1]
+    var qs = Span(query)[q0:q1]
+    var ends = _trim_common_ends(rs, qs, ambig_cost)
+    var pref = ends[0]
+    var suff = ends[1]
+    if pref == 0 and suff == 0:
+        if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
+            var amb = align_two_piece_ambig(rs, qs, costs, ambig_cost, win_mem)
+            if amb:
+                return amb.value().copy()
+        return align_window_relative(aligner, reference, query, r0, r1, q0, q1, costs, win_mem)
+    var r_len = r1 - r0
+    var q_len = q1 - q0
+    var out = List[Int](capacity=q_len)
+    for i in range(pref):
+        out.append(i)
+    var mr0 = r0 + pref
+    var mr1 = r1 - suff
+    var mq0 = q0 + pref
+    var mq1 = q1 - suff
+    if mq0 < mq1:
+        if mr0 == mr1:
+            for _ in range(mq0, mq1):
+                out.append(-1)
+        else:
+            var mrs = Span(reference)[mr0:mr1]
+            var mqs = Span(query)[mq0:mq1]
+            var mid: List[Int]
+            if ambig_cost >= 0 and (has_ambig(mrs) or has_ambig(mqs)):
+                var amb = align_two_piece_ambig(mrs, mqs, costs, ambig_cost, win_mem)
+                if amb:
+                    mid = amb.value().copy()
+                else:
+                    mid = align_window_relative(aligner, reference, query, mr0, mr1, mq0, mq1, costs, win_mem)
+            else:
+                mid = align_window_relative(aligner, reference, query, mr0, mr1, mq0, mq1, costs, win_mem)
+            for j in range(len(mid)):
+                var v = mid[j]
+                out.append(pref + v if v >= 0 else -1)
+    var r_tail = r_len - suff
+    for i in range(suff):
+        out.append(r_tail + i)
+    return out^
+
+
 def _pairings_pinned_subset(
     seqs: List[List[UInt8]],
     distinct: List[Int],
@@ -597,6 +685,7 @@ def _pairings_pinned_subset(
         sort(win_order)
         win_order.reverse()
         var w_workers = thread_count(threads, n_uniq)
+        var use_trim = coalesce_cells > 0
         var base_mem = min(PIN_MEMORY, max_memory)
         var win_mem = base_mem if w_workers <= 1 else min(base_mem, max(256 << 20, max_memory // w_workers))
         if w_workers > 1 and n_uniq >= 2:
@@ -617,6 +706,7 @@ def _pairings_pinned_subset(
                 imm costs,
                 imm win_mem,
                 imm ambig_cost,
+                imm use_trim,
                 imm out_p,
                 imm flags_p,
             }:
@@ -628,6 +718,20 @@ def _pairings_pinned_subset(
                     var u = Int(win_order[k] & 0xFFFFF)
                     var uw = unique_windows[u].copy()
                     try:
+                        if use_trim:
+                            out_p[unsafe_offset=u] = _align_window_trimmed(
+                                aligner,
+                                seqs[distinct[0]],
+                                seqs[distinct[uw.d]],
+                                uw.r0,
+                                uw.r1,
+                                uw.q0,
+                                uw.q1,
+                                costs,
+                                win_mem,
+                                ambig_cost,
+                            )
+                            continue
                         var rs = Span(seqs[distinct[0]])[uw.r0 : uw.r1]
                         var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
                         if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
@@ -660,6 +764,20 @@ def _pairings_pinned_subset(
                 for u in range(n_uniq):
                     if failed[u]:
                         var uw = unique_windows[u].copy()
+                        if use_trim:
+                            uniq_pairings[u] = _align_window_trimmed(
+                                aligner,
+                                reference,
+                                seqs[distinct[uw.d]],
+                                uw.r0,
+                                uw.r1,
+                                uw.q0,
+                                uw.q1,
+                                costs,
+                                win_mem,
+                                ambig_cost,
+                            )
+                            continue
                         var rs = Span(reference)[uw.r0 : uw.r1]
                         var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
                         if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
@@ -683,6 +801,20 @@ def _pairings_pinned_subset(
             for k in range(n_uniq):
                 var u = Int(win_order[k] & 0xFFFFF)
                 var uw = unique_windows[u].copy()
+                if use_trim:
+                    uniq_pairings[u] = _align_window_trimmed(
+                        aligner,
+                        reference,
+                        seqs[distinct[uw.d]],
+                        uw.r0,
+                        uw.r1,
+                        uw.q0,
+                        uw.q1,
+                        costs,
+                        win_mem,
+                        ambig_cost,
+                    )
+                    continue
                 var rs = Span(reference)[uw.r0 : uw.r1]
                 var qs = Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1]
                 if ambig_cost >= 0 and (has_ambig(rs) or has_ambig(qs)):
@@ -1020,6 +1152,7 @@ def _refine_pin_boundaries(
             imm distinct,
             imm costs,
             imm win_mem,
+            imm ambig_cost,
             imm out_p,
             imm flags_p,
         }:
@@ -1031,7 +1164,7 @@ def _refine_pin_boundaries(
                 var u = Int(win_order[k] & 0xFFFFF)
                 var uw = unique_wins[u].copy()
                 try:
-                    out_p[unsafe_offset=u] = align_window_relative(
+                    out_p[unsafe_offset=u] = _align_window_trimmed(
                         aligner,
                         seqs[distinct[0]],
                         seqs[distinct[uw.d]],
@@ -1041,6 +1174,7 @@ def _refine_pin_boundaries(
                         uw.q1,
                         costs,
                         win_mem,
+                        ambig_cost,
                     )
                 except:
                     flags_p[unsafe_offset=u] = True
@@ -1050,7 +1184,7 @@ def _refine_pin_boundaries(
         for u in range(n_uniq):
             if failed[u]:
                 var uw = unique_wins[u].copy()
-                uniq_rel[u] = align_window_relative(
+                uniq_rel[u] = _align_window_trimmed(
                     aligner,
                     reference,
                     seqs[distinct[uw.d]],
@@ -1060,13 +1194,14 @@ def _refine_pin_boundaries(
                     uw.q1,
                     costs,
                     win_mem,
+                    ambig_cost,
                 )
     else:
         var aligner = Aligner(warm=False)
         for k in range(n_uniq):
             var u = Int(win_order[k] & 0xFFFFF)
             var uw = unique_wins[u].copy()
-            uniq_rel[u] = align_window_relative(
+            uniq_rel[u] = _align_window_trimmed(
                 aligner,
                 reference,
                 seqs[distinct[uw.d]],
@@ -1076,6 +1211,7 @@ def _refine_pin_boundaries(
                 uw.q1,
                 costs,
                 win_mem,
+                ambig_cost,
             )
 
     for idx in range(n_targets):
@@ -1537,6 +1673,56 @@ def _align_slot_job(
     )
 
 
+def _align_small_slot_reuse(
+    mut aligner: Aligner,
+    job: _SlotJob,
+    costs: Costs,
+    fallback: Optional[Costs],
+    max_memory: Int,
+    max_exact_cells: Int,
+    ambig_cost: Int = -1,
+) raises -> List[List[UInt8]]:
+    """Aligns a small exact insertion slot reusing the caller's `Aligner` (avoids per-slot allocation)."""
+    if (
+        fallback
+        or (
+            job.max_len >= _SELF_PIN_MIN_LEN
+            and job.max_len * job.second_len > _SELF_PIN_MIN_CELLS
+            and job.max_len < (1 << POSITION_BITS)
+        )
+        or (max_exact_cells > 0 and job.max_len * job.second_len > max_exact_cells)
+    ):
+        return _align_slot_job(job, costs, fallback, 1, max_memory, max_exact_cells, ambig_cost)
+    var n = len(job.ordered)
+    if n == 0:
+        return List[List[UInt8]]()
+    var deduped = _dedup(job.ordered)
+    ref distinct = deduped[0]
+    ref index_of = deduped[1]
+    var n_dist = len(distinct)
+    var partner = List[List[Int]](length=n_dist, fill=List[Int]())
+    ref reference = job.ordered[distinct[0]]
+    for i in range(len(reference)):
+        partner[0].append(i)
+    for d in range(1, n_dist):
+        partner[d] = _onto(aligner, reference, job.ordered[distinct[d]], costs, max_memory, ambig_cost)
+    var rows_of = _on_reference_columns(
+        job.ordered,
+        distinct,
+        partner,
+        costs,
+        None,
+        1,
+        max_memory,
+        max_exact_cells,
+        ambig_cost,
+    )
+    var out = List[List[UInt8]](capacity=n)
+    for k in range(n):
+        out.append(rows_of[index_of[k]].copy())
+    return out^
+
+
 def _apply_slot_sub(
     job: _SlotJob,
     sub: List[List[UInt8]],
@@ -1655,17 +1841,18 @@ def _on_reference_columns(
                 imm subs_p,
                 imm failed_p,
             }:
+                var slot_aligner = Aligner(warm=False)
                 while True:
                     var s_idx = Int(taken.fetch_add(1))
                     if s_idx >= n_small:
                         return
                     var idx = small[s_idx]
                     try:
-                        subs_p[unsafe_offset=s_idx] = _align_slot_job(
+                        subs_p[unsafe_offset=s_idx] = _align_small_slot_reuse(
+                            slot_aligner,
                             jobs[idx],
                             costs,
                             fallback,
-                            1,
                             max_memory,
                             max_exact_cells,
                             ambig_cost,
@@ -1696,13 +1883,14 @@ def _on_reference_columns(
                     place_in,
                 )
         else:
+            var slot_aligner = Aligner(warm=False)
             for s_idx in range(n_small):
                 var idx = small[s_idx]
-                var sub = _align_slot_job(
+                var sub = _align_small_slot_reuse(
+                    slot_aligner,
                     jobs[idx],
                     costs,
                     fallback,
-                    threads,
                     max_memory,
                     max_exact_cells,
                     ambig_cost,
@@ -1760,29 +1948,88 @@ def _onto(
         for i in range(len(q)):
             out.append(i)
         return out^
-    if ambig_cost >= 0 and (has_ambig(Span(c)) or has_ambig(Span(q))):
-        var amb = align_two_piece_ambig(Span(c), Span(q), costs, ambig_cost, max_memory)
-        if amb:
-            return left_normalise_pairing(amb.value(), c, q, allow_trailing=True)
+    var ends = _trim_common_ends(Span(c), Span(q), ambig_cost)
+    var pref = ends[0]
+    var suff = ends[1]
+    var c_lo = pref
+    var c_hi = len(c) - suff
+    var q_lo = pref
+    var q_hi = len(q) - suff
+    var c_mid = Span(c)[c_lo:c_hi]
+    var q_mid = Span(q)[q_lo:q_hi]
     var raw: List[Int]
-    try:
-        var found = aligner.align(
-            Span(c),
-            Span(q),
-            costs,
-            Mode.GLOBAL,
-            ties=Ties.LEFT,
-            max_memory=max_memory,
-        )
-        raw = pairing_from_cigar(found.cigar, len(q))
-    except e:
-        var msg = String(e)
-        if ("memory" in msg or "bytes" in msg) and max(len(c), len(q)) < (1 << POSITION_BITS):
-            var empty = List[UInt8]()
-            var ref_idx = ReferenceIndex(c)
-            raw = pinned_pairing_with_index(aligner, ref_idx, c, q, empty, empty, costs, 1)
-        else:
-            raise e
+    if pref == 0 and suff == 0:
+        if ambig_cost >= 0 and (has_ambig(c_mid) or has_ambig(q_mid)):
+            var amb = align_two_piece_ambig(c_mid, q_mid, costs, ambig_cost, max_memory)
+            if amb:
+                return left_normalise_pairing(amb.value(), c, q, allow_trailing=True)
+        try:
+            var found = aligner.align(
+                c_mid,
+                q_mid,
+                costs,
+                Mode.GLOBAL,
+                ties=Ties.LEFT,
+                max_memory=max_memory,
+            )
+            raw = pairing_from_cigar(found.cigar, len(q))
+        except e:
+            var msg = String(e)
+            if ("memory" in msg or "bytes" in msg) and max(len(c), len(q)) < (1 << POSITION_BITS):
+                var empty = List[UInt8]()
+                var ref_idx = ReferenceIndex(c)
+                raw = pinned_pairing_with_index(aligner, ref_idx, c, q, empty, empty, costs, 1)
+            else:
+                raise e
+    else:
+        raw = List[Int](capacity=len(q))
+        for i in range(pref):
+            raw.append(i)
+        if q_lo < q_hi:
+            if c_lo == c_hi:
+                for _ in range(q_lo, q_hi):
+                    raw.append(-1)
+            else:
+                var mid: List[Int]
+                var got_mid = False
+                if ambig_cost >= 0 and (has_ambig(c_mid) or has_ambig(q_mid)):
+                    var amb = align_two_piece_ambig(c_mid, q_mid, costs, ambig_cost, max_memory)
+                    if amb:
+                        mid = amb.value().copy()
+                        got_mid = True
+                    else:
+                        mid = List[Int]()
+                else:
+                    mid = List[Int]()
+                if not got_mid:
+                    try:
+                        var found = aligner.align(
+                            c_mid,
+                            q_mid,
+                            costs,
+                            Mode.GLOBAL,
+                            ties=Ties.LEFT,
+                            max_memory=max_memory,
+                        )
+                        mid = pairing_from_cigar(found.cigar, q_hi - q_lo)
+                    except e:
+                        var msg = String(e)
+                        if ("memory" in msg or "bytes" in msg) and max(len(c), len(q)) < (1 << POSITION_BITS):
+                            var empty = List[UInt8]()
+                            var ref_idx = ReferenceIndex(c)
+                            return left_normalise_pairing(
+                                pinned_pairing_with_index(aligner, ref_idx, c, q, empty, empty, costs, 1),
+                                c,
+                                q,
+                                allow_trailing=True,
+                            )
+                        else:
+                            raise e
+                for j in range(len(mid)):
+                    var v = mid[j]
+                    raw.append(c_lo + v if v >= 0 else -1)
+        for i in range(suff):
+            raw.append(c_hi + i)
     return left_normalise_pairing(raw, c, q, allow_trailing=True)
 
 
