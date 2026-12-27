@@ -313,8 +313,12 @@ class TestRealWorldRefPgrealign(unittest.TestCase):
         for cid, aid, exp_score in (
             ("TR_chr20_26294584", "a10", 336329),
             ("TR_chr20_26294584", "a89", 336217),
+            ("TR_chr20_50269210", "a15", 115682),
+            ("TR_chr20_50269210", "a25", 77307),
             ("TR_chr20_50269210", "a217", 104103),
             ("TR_chr3_199530613", "a161", 47201),
+            ("TR_chr20_65507481", "a54", 109508),
+            ("TR_chr20_65507481", "a325", 108735),
             ("TR_chr20_65507481", "a357", 100410),
         ):
             r = plegma_pgrealign.realign_package(

@@ -540,15 +540,25 @@ def test_pairing_cost_matches_karan_distance() raises:
 
 
 def test_prune_detour_pins_recovers_tandem_repeat() raises:
-    # Trigger 1: compensating diagonal detour (+100 then -100) must drop the detour pin at (1000, 1100).
+    # Trigger 1: compensating diagonal detour (+100 then -100) drops only (1000, 1100), keeping (1500, 2000).
     var p_det = Pins()
     p_det.r = [500, 1000, 1500, 2000]
     p_det.q = [500, 1100, 1500, 2000]
-    var out_det = _prune_detour_pins(p_det, 2500, 2500, 50_000_000, 600_000_000)
-    assert_true(len(out_det.r) < len(p_det.r))
+    var out_det = _prune_detour_pins(p_det, 2500, 2500, 65_000_000, 600_000_000)
+    assert_equal(len(out_det.r), 3)
     assert_equal(out_det.r[0], 500)
-    for k in range(len(out_det.r)):
-        assert_true(out_det.r[k] != 1000)
+    assert_equal(out_det.r[1], 1500)
+    assert_equal(out_det.r[2], 2000)
+
+    # Downstream tiny indel (-8) separated by >2 kb of jump==0 exact anchors must NOT be swallowed.
+    var p_run = Pins()
+    p_run.r = [500, 1000, 1500, 2500, 3500, 4500, 5000]
+    p_run.q = [500, 1100, 1500, 2500, 3500, 4500, 4992]
+    var out_run = _prune_detour_pins(p_run, 5500, 5492, 200_000_000, 600_000_000)
+    assert_equal(len(out_run.r), 6)
+    assert_equal(out_run.r[0], 500)
+    assert_equal(out_run.r[1], 1500)
+    assert_equal(out_run.r[5], 5000)
 
     # Trigger 2: isolated <=1 kb repeat island flanked by two >=500 bp gaps must be pruned.
     var p_isl = Pins()

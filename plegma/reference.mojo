@@ -256,18 +256,30 @@ def _prune_detour_pins(
         if i < n and abs(jump[i + 1]) >= 40:
             var j1_abs = abs(jump[i + 1])
             var sum_abs = j1_abs
+            var max_jump = j1_abs
+            var zero_run = 0
             var best_j = -1
+            var best_overshoot = 0
             for j in range(i + 2, n + 2):
                 var dr = pr[j] - pr[i]
                 var dq = pq[j] - pq[i]
                 if dq > 0 and dr > island_window_cells // dq:
                     break
                 var aj = abs(jump[j])
+                if aj > max_jump:
+                    max_jump = aj
+                if aj == 0:
+                    zero_run += min(pr[j] - pr[j - 1], pq[j] - pq[j - 1])
+                    if zero_run > max(2048, 2 * max_jump):
+                        break
+                else:
+                    zero_run = 0
                 sum_abs += aj
                 var overshoot = sum_abs - abs(diag[j] - diag[i])
                 var fits_detour = (dq == 0) or (dr <= detour_window_cells // dq)
-                if overshoot >= 40 and fits_detour:
+                if aj > 0 and overshoot >= 40 and overshoot > best_overshoot and fits_detour:
                     best_j = j
+                    best_overshoot = overshoot
                 if (
                     j1_abs >= 500
                     and aj >= 500
@@ -495,8 +507,8 @@ def _pairings_pinned_subset(
         var q_span = Span(q)
         var bounds: List[_WindowRef]
         if coalesce_cells > 0:
-            var detour_cells = min(coalesce_cells * 2, 100_000_000)
-            var island_cells = min(coalesce_cells * 12, 600_000_000)
+            var detour_cells = min(coalesce_cells * 4, 200_000_000)
+            var island_cells = min(coalesce_cells * 10, 600_000_000)
             var pruned = _prune_detour_pins(found[idx], ref_len, q_len, detour_cells, island_cells)
             bounds = _coalesce_target_windows(ref_span, q_span, pruned, ref_len, q_len, coalesce_cells)
         else:
@@ -830,7 +842,7 @@ def _pairings(
             max_memory,
             full_left_norm=True,
             partner=partner,
-            coalesce_cells=min(max_exact_cells, 50_000_000),
+            coalesce_cells=min(max_exact_cells, 65_000_000),
             ambig_cost=ambig_cost,
         )
 
@@ -959,7 +971,7 @@ def _fall_back(
             max_memory,
             full_left_norm=True,
             partner=partner,
-            coalesce_cells=min(max_exact_cells, 50_000_000),
+            coalesce_cells=min(max_exact_cells, 65_000_000),
             ambig_cost=ambig_cost,
         )
 
