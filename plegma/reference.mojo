@@ -781,6 +781,324 @@ def _pairings_pinned_subset(
             else:
                 partner[d] = _left_aligned(raw, reference, seqs[distinct[d]], right_flank)
 
+    if coalesce_cells > 0:
+        _refine_pin_boundaries(
+            seqs,
+            distinct,
+            targets,
+            all_refs,
+            costs,
+            threads,
+            max_memory,
+            coalesce_cells,
+            ambig_cost,
+            partner,
+        )
+
+
+comptime _REFINE_RAD = 1500
+
+
+def _is_clean_boundary(
+    ref_span: Span[UInt8, _],
+    q_span: Span[UInt8, _],
+    pairing: List[Int],
+    q_k: Int,
+    margin: Int = 256,
+) -> Bool:
+    """True if `pairing` forms an exact matching diagonal across `[q_k - margin, q_k + margin)`."""
+    var lo = max(0, q_k - margin)
+    var hi = min(len(q_span), q_k + margin)
+    if lo >= hi:
+        return False
+    var base_r = pairing[lo]
+    if base_r < 0 or base_r + (hi - lo) > len(ref_span):
+        return False
+    for j in range(lo, hi):
+        var r = base_r + (j - lo)
+        if pairing[j] != r or ref_span[r] != q_span[j]:
+            return False
+    return True
+
+
+def _slice_pairing_cost(
+    ref_span: Span[UInt8, _],
+    q_span: Span[UInt8, _],
+    pairing: List[Int],
+    r0: Int,
+    r1: Int,
+    q0: Int,
+    q1: Int,
+    costs: Costs,
+) -> Int:
+    """Exact `karan.Costs` minimization cost of `pairing[q0:q1]` over `ref_span[r0:r1]` and `q_span[q0:q1]`."""
+    var total = 0
+    var next_ref = r0
+    var ins_run = 0
+    for j in range(q0, q1):
+        var p = pairing[j]
+        if p < 0:
+            ins_run += 1
+            continue
+        if ins_run > 0:
+            total += _gap_cost(costs, ins_run, False)
+            ins_run = 0
+        if p > next_ref:
+            total += _gap_cost(costs, p - next_ref, True)
+        if ref_span[p] != q_span[j]:
+            total += costs.mismatch
+        next_ref = p + 1
+    if ins_run > 0:
+        total += _gap_cost(costs, ins_run, False)
+    if r1 > next_ref:
+        total += _gap_cost(costs, r1 - next_ref, True)
+    return total
+
+
+def _refine_pin_boundaries(
+    seqs: List[List[UInt8]],
+    distinct: List[Int],
+    targets: List[Int],
+    all_refs: List[List[_WindowRef]],
+    costs: Costs,
+    threads: Int,
+    max_memory: Int,
+    coalesce_cells: Int,
+    ambig_cost: Int,
+    mut partner: List[List[Int]],
+) raises:
+    """Deduplicated pin-boundary overlap refinement for unpinned self-pinned alignments.
+
+    Collects strictly disjoint intervals centered on non-clean internal window boundaries, deduplicates identical
+    `(ref[r0:r1], q[q0:q1])` subproblems across all targets, aligns them in parallel, and splices back strictly
+    when `_slice_pairing_cost` improves.
+    """
+    var n_targets = len(targets)
+    if n_targets == 0:
+        return
+    ref reference = seqs[distinct[0]]
+    var ref_len = len(reference)
+    var ref_span = Span(reference)
+    var ref_has_n = (ambig_cost >= 0) and has_ambig(ref_span)
+    var max_ref_cells = min(coalesce_cells, 30_000_000)
+
+    var all_intervals = List[List[_WindowRef]](length=n_targets, fill=List[_WindowRef]())
+    var unique_wins = List[_UniqueWindow]()
+    var buckets = Dict[UInt64, Int]()
+    var next_in_bucket = List[Int]()
+
+    for idx in range(n_targets):
+        var n_win = len(all_refs[idx])
+        if n_win < 2:
+            continue
+        var d = targets[idx]
+        ref q = seqs[distinct[d]]
+        var q_len = len(q)
+        if q_len == 0:
+            continue
+        var q_span = Span(q)
+        if ref_has_n or (ambig_cost >= 0 and has_ambig(q_span)):
+            continue
+        var prev_qb_anc = -1
+        var ivs = List[_WindowRef]()
+        for m in range(n_win - 1):
+            var wl_uid = all_refs[idx][m].uniq_id
+            var wr_uid = all_refs[idx][m + 1].uniq_id
+            if wl_uid == -2 and wr_uid == -2:
+                continue
+            var q_k = all_refs[idx][m].q1
+            if q_k <= 0 or q_k >= q_len:
+                continue
+            if _is_clean_boundary(ref_span, q_span, partner[d], q_k, 256):
+                continue
+
+            var lo_lim = max(0, q_k - _REFINE_RAD)
+            var qa_anc = -1
+            var found_l = False
+            var j = min(q_k, q_len - 1)
+            while j >= lo_lim:
+                if prev_qb_anc >= 0 and j < prev_qb_anc:
+                    break
+                if partner[d][j] >= 0:
+                    qa_anc = j
+                    found_l = True
+                j -= 1
+            var r0: Int
+            var q0: Int
+            if found_l:
+                if prev_qb_anc >= 0 and qa_anc < prev_qb_anc:
+                    continue
+                r0 = partner[d][qa_anc] + 1
+                q0 = qa_anc + 1
+            elif lo_lim == 0 and prev_qb_anc < 0:
+                r0 = 0
+                q0 = 0
+            else:
+                continue
+
+            var hi_lim = min(q_len - 1, q_k + _REFINE_RAD)
+            var qb_anc = -1
+            var found_r = False
+            var start_r = max(q_k, q0)
+            for jr in range(start_r, hi_lim + 1):
+                var rp = partner[d][jr]
+                if rp >= r0 and jr > q0:
+                    var dr = rp - r0
+                    var dq = jr - q0
+                    if dq == 0 or dr <= max_ref_cells // dq:
+                        qb_anc = jr
+                        found_r = True
+            var r1: Int
+            var q1: Int
+            if hi_lim == q_len - 1 and (ref_len > r0) and (q_len > q0) and ((ref_len - r0) <= max_ref_cells // (q_len - q0)):
+                r1 = ref_len
+                q1 = q_len
+                qb_anc = q_len
+            elif found_r:
+                r1 = partner[d][qb_anc]
+                q1 = qb_anc
+            else:
+                continue
+
+            if r0 >= r1 or q0 >= q1 or (r1 - r0) > max_ref_cells // (q1 - q0):
+                continue
+            prev_qb_anc = qb_anc
+
+            var rs = ref_span[r0:r1]
+            var qs = q_span[q0:q1]
+            var h = _window_hash(rs, qs)
+            var hit = buckets.get(h, -1)
+            var uid = -1
+            while hit >= 0:
+                var uw = unique_wins[hit].copy()
+                if (
+                    (uw.r1 - uw.r0 == r1 - r0)
+                    and (uw.q1 - uw.q0 == q1 - q0)
+                    and ref_span[uw.r0 : uw.r1] == rs
+                    and Span(seqs[distinct[uw.d]])[uw.q0 : uw.q1] == qs
+                ):
+                    uid = hit
+                    break
+                hit = next_in_bucket[hit]
+            if uid < 0:
+                uid = len(unique_wins)
+                next_in_bucket.append(buckets.get(h, -1))
+                unique_wins.append(_UniqueWindow(d, r0, r1, q0, q1))
+                buckets[h] = uid
+            ivs.append(_WindowRef(r0, r1, q0, q1, uid))
+        if len(ivs) > 0:
+            all_intervals[idx] = ivs^
+
+    var n_uniq = len(unique_wins)
+    if n_uniq == 0:
+        return
+
+    var uniq_rel = List[List[Int]](length=n_uniq, fill=List[Int]())
+    var win_order = List[UInt64](capacity=n_uniq)
+    for u in range(n_uniq):
+        var cells = UInt64(unique_wins[u].r1 - unique_wins[u].r0) * UInt64(unique_wins[u].q1 - unique_wins[u].q0)
+        win_order.append((cells << 20) | UInt64(u))
+    sort(win_order)
+    win_order.reverse()
+    var w_workers = thread_count(threads, n_uniq)
+    var base_mem = min(PIN_MEMORY, max_memory)
+    var win_mem = base_mem if w_workers <= 1 else min(base_mem, max(256 << 20, max_memory // w_workers))
+    if w_workers > 1 and n_uniq >= 2:
+        var out_p = uniq_rel.unsafe_ptr()
+        var failed = List[Bool](length=n_uniq, fill=False)
+        var flags_p = failed.unsafe_ptr()
+        var taken = Atomic[Int64](0)
+
+        def run_ref_win(
+            slot: Int,
+        ) {
+            mut taken,
+            imm n_uniq,
+            imm win_order,
+            imm unique_wins,
+            imm seqs,
+            imm distinct,
+            imm costs,
+            imm win_mem,
+            imm out_p,
+            imm flags_p,
+        }:
+            var aligner = Aligner(warm=False)
+            while True:
+                var k = Int(taken.fetch_add(1))
+                if k >= n_uniq:
+                    return
+                var u = Int(win_order[k] & 0xFFFFF)
+                var uw = unique_wins[u].copy()
+                try:
+                    out_p[unsafe_offset=u] = align_window_relative(
+                        aligner,
+                        seqs[distinct[0]],
+                        seqs[distinct[uw.d]],
+                        uw.r0,
+                        uw.r1,
+                        uw.q0,
+                        uw.q1,
+                        costs,
+                        win_mem,
+                    )
+                except:
+                    flags_p[unsafe_offset=u] = True
+
+        spread(run_ref_win, w_workers, w_workers)
+        var aligner = Aligner(warm=False)
+        for u in range(n_uniq):
+            if failed[u]:
+                var uw = unique_wins[u].copy()
+                uniq_rel[u] = align_window_relative(
+                    aligner,
+                    reference,
+                    seqs[distinct[uw.d]],
+                    uw.r0,
+                    uw.r1,
+                    uw.q0,
+                    uw.q1,
+                    costs,
+                    win_mem,
+                )
+    else:
+        var aligner = Aligner(warm=False)
+        for k in range(n_uniq):
+            var u = Int(win_order[k] & 0xFFFFF)
+            var uw = unique_wins[u].copy()
+            uniq_rel[u] = align_window_relative(
+                aligner,
+                reference,
+                seqs[distinct[uw.d]],
+                uw.r0,
+                uw.r1,
+                uw.q0,
+                uw.q1,
+                costs,
+                win_mem,
+            )
+
+    for idx in range(n_targets):
+        var n_iv = len(all_intervals[idx])
+        if n_iv == 0:
+            continue
+        var d = targets[idx]
+        ref q = seqs[distinct[d]]
+        var q_span = Span(q)
+        var changed = False
+        for m in range(n_iv):
+            var iv = all_intervals[idx][m].copy()
+            var old_c = _slice_pairing_cost(ref_span, q_span, partner[d], iv.r0, iv.r1, iv.q0, iv.q1, costs)
+            var new_c = _pairing_cost(ref_span[iv.r0 : iv.r1], q_span[iv.q0 : iv.q1], uniq_rel[iv.uniq_id], costs)
+            if new_c < old_c:
+                ref rel = uniq_rel[iv.uniq_id]
+                for k in range(iv.q1 - iv.q0):
+                    var v = rel[k]
+                    partner[d][iv.q0 + k] = (iv.r0 + v) if v >= 0 else -1
+                changed = True
+        if changed:
+            partner[d] = left_normalise_pairing(partner[d], reference, q, allow_trailing=True)
+
 
 def _pairings(
     seqs: List[List[UInt8]],
