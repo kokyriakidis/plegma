@@ -441,14 +441,11 @@ struct Graph(Movable, Sized):
         fixed at one may be a paralog's, sharing that anchor alone); so every edge weighs its paths times one more than
         there are paths, plus its paths of `spanning`. No node when most of the paths `spanning` have none."""
         var count = len(self.bases)
+        var num_paths = len(self.paths)
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
         var empty = 0
-        var scale = len(self.paths) + 1
-        # 64 bits: the paths squared pass 32 bits at some 46,000 paths.
-        var weight = List[Int64](capacity=len(self.edge_weight))
-        for w in self.edge_weight:
-            weight.append(Int64(w) * Int64(scale))
+        var scale = num_paths + 1
         for p in spanning:
             ref path = self.paths[p]
             if len(path) > 0:
@@ -456,10 +453,58 @@ struct Graph(Movable, Sized):
                 ends[Int(path[len(path) - 1])] += scale + 1
             else:
                 empty += 1
-            for k in range(len(path) - 1):
-                weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
         if 2 * empty > len(spanning):
             return List[Int]()
+        var use_complement = len(spanning) * 2 > num_paths
+        var mask: UInt64 = 0
+        var is_spanning = List[Bool]()
+        if use_complement:
+            if num_paths <= 64:
+                for p in spanning:
+                    if p < 0 or p >= num_paths:
+                        use_complement = False
+                        break
+                    var bit = UInt64(1) << UInt64(p)
+                    if (mask & bit) != 0:
+                        use_complement = False
+                        break
+                    mask |= bit
+            else:
+                is_spanning.resize(num_paths, False)
+                for p in spanning:
+                    if p < 0 or p >= num_paths or is_spanning[p]:
+                        use_complement = False
+                        break
+                    is_spanning[p] = True
+        # 64 bits: the paths squared pass 32 bits at some 46,000 paths.
+        var num_edges = len(self.edge_weight)
+        var weight = List[Int64](unsafe_uninit_length=num_edges)
+        var weight_scale = Int64(scale + 1) if use_complement else Int64(scale)
+        var ew_ptr = self.edge_weight.unsafe_ptr()
+        var w_ptr = weight.unsafe_ptr()
+        for e in range(num_edges):
+            w_ptr[unsafe_offset=e] = Int64(ew_ptr[unsafe_offset=e]) * weight_scale
+        if use_complement:
+            if len(spanning) < num_paths:
+                if num_paths <= 64:
+                    for p in range(num_paths):
+                        if (mask & (UInt64(1) << UInt64(p))) != 0:
+                            continue
+                        ref path = self.paths[p]
+                        for k in range(len(path) - 1):
+                            w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] -= 1
+                else:
+                    for p in range(num_paths):
+                        if is_spanning[p]:
+                            continue
+                        ref path = self.paths[p]
+                        for k in range(len(path) - 1):
+                            w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] -= 1
+        else:
+            for p in spanning:
+                ref path = self.paths[p]
+                for k in range(len(path) - 1):
+                    w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] += 1
         return self._bundle(order, starts, ends, weight, bounded)
 
     def heaviest_path_backward(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:

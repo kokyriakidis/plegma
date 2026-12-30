@@ -1242,15 +1242,15 @@ struct Workspace(Movable):
                     self.left_best[r] = Int32(lb)
                     self.right_best[r] = Int32(rb)
                     got_lr = True
+                _fill[dt](d1.unsafe_offset(span), V)
+                comptime if convex:
+                    _fill[dt](d2.unsafe_offset(span), V)
             else:
                 self._multi_pred_row[dt, convex, local, stopping](
                     r, row, stride, low, high, span, base_r, letters, free_start, zero, scan, bytes
                 )
                 row_best = scan.best.reduce_max()
             _fill[dt](h.unsafe_offset(span), V)
-            _fill[dt](d1.unsafe_offset(span), V)
-            comptime if convex:
-                _fill[dt](d2.unsafe_offset(span), V)
             if not discard_trace:
                 trace_len = tbase + span
             if not got_lr and (need_lr_always or (mode == PREFIX and ends_here)):
@@ -1449,10 +1449,8 @@ struct Workspace(Movable):
         var gap2 = scan.gap2
         var e1 = scan.e1
         var e2 = scan.e2
-        _fill[dt](row, V)
-        _fill[dt](row.unsafe_offset(stride), V)
-        comptime if convex:
-            _fill[dt](row.unsafe_offset(2 * stride), V)
+        # Only h[-1] (row[V - 1]) is ever read from leading sentinels (by a successor with shift == 0).
+        row[unsafe_offset=V - 1] = _neg[dt]()
         var pstride = Int(self.hi[p]) - Int(self.lo[p]) + 1 + 2 * V
         var prow = self.arena.unsafe_ptr().unsafe_offset(self.slot_off[Int(self.slot_of[p])]).unsafe_bitcast[S]()
         var ph = prow.unsafe_offset(V)

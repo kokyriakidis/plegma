@@ -1,5 +1,7 @@
 """minimap2 2.31 RMQ seed chaining (`mg_lchain_rmq`, `mg_chain_backtrack`, and long-join re-chaining)."""
 
+from std.bit import count_leading_zeros, count_trailing_zeros
+from std.builtin.globals import global_constant
 from std.memory import bitcast
 
 from .seeds import K, ReferenceIndex, Seed, collect_anchors, radix_sort, sorted_seeds
@@ -77,6 +79,44 @@ struct _MaxTree(Movable):
             p[unsafe_offset=m] = best
             m >>= 1
 
+    def insert(mut self, leaf: Int, top: _Top):
+        """Insert `top` into an absent leaf (monotonic increase from `_ABSENT`)."""
+        var p = self.top.unsafe_ptr()
+        var m = leaf + self.size
+        p[unsafe_offset=m] = top
+        m >>= 1
+        while m > 0:
+            var cur_pri = p[unsafe_offset=m].pri
+            if cur_pri > top.pri:
+                return
+            if cur_pri == top.pri and p[unsafe_offset=m].leaf >= top.leaf:
+                return
+            p[unsafe_offset=m] = top
+            m >>= 1
+
+    def remove(mut self, leaf: Int):
+        """Reset a present leaf to `_ABSENT`, walking up only while parent holds `leaf`."""
+        var p = self.top.unsafe_ptr()
+        var c = leaf + self.size
+        p[unsafe_offset=c] = _ABSENT
+        if c <= 1:
+            return
+        var parent = c >> 1
+        if p[unsafe_offset=parent].leaf != leaf:
+            return
+        var cur = p[unsafe_offset=c ^ 1]
+        p[unsafe_offset=parent] = cur
+        c = parent
+        while c > 1:
+            parent = c >> 1
+            if p[unsafe_offset=parent].leaf != leaf:
+                return
+            var sib = p[unsafe_offset=c ^ 1]
+            if sib.pri > cur.pri or (sib.pri == cur.pri and sib.leaf >= cur.leaf):
+                cur = sib
+            p[unsafe_offset=parent] = cur
+            c = parent
+
     def best(self, lo: Int, hi: Int) -> Int:
         """The greatest present leaf of leaves [lo, hi), -1 for none."""
         var p = self.top.unsafe_ptr()
@@ -98,42 +138,93 @@ struct _MaxTree(Movable):
 
 
 struct _Present(Movable):
-    """Which leaves (the anchors in (query end, index) order) are present: a tree of counts, for the present leaf at
-    or before a leaf without walking the absent ones between."""
+    """Which leaves (the anchors in (query end, index) order) are present: a 64-ary bitset hierarchy (1 bit per leaf,
+    1 bit per 64 leaves, 1 bit per 4,096 leaves) for predecessor/successor queries without walking absent leaves."""
 
     var size: Int
-    var count: List[Int32]
+    var l0: List[UInt64]
+    var l1: List[UInt64]
+    var l2: List[UInt64]
 
     def __init__(out self, n: Int):
-        self.size = 1
-        while self.size < n:
-            self.size <<= 1
-        self.count = List[Int32](length=2 * self.size, fill=0)
+        self.size = n
+        var n0 = (n + 63) >> 6 if n > 0 else 0
+        var n1 = (n0 + 63) >> 6 if n0 > 0 else 0
+        var n2 = (n1 + 63) >> 6 if n1 > 0 else 0
+        self.l0 = List[UInt64](length=n0, fill=0)
+        self.l1 = List[UInt64](length=n1, fill=0)
+        self.l2 = List[UInt64](length=n2, fill=0)
 
     def set(mut self, leaf: Int, present: Bool):
-        var m = leaf + self.size
-        var change = Int32(1) if present else Int32(-1)
-        if (self.count[m] > 0) == present:
+        var w0 = leaf >> 6
+        var b0 = UInt64(1) << UInt64(leaf & 63)
+        var old0 = self.l0[w0]
+        var new0 = (old0 | b0) if present else (old0 & ~b0)
+        if new0 == old0:
             return
-        while m > 0:
-            self.count[m] += change
-            m >>= 1
+        self.l0[w0] = new0
+        if present:
+            if old0 != 0:
+                return
+            var w1 = w0 >> 6
+            var b1 = UInt64(1) << UInt64(w0 & 63)
+            var old1 = self.l1[w1]
+            self.l1[w1] = old1 | b1
+            if old1 != 0:
+                return
+            var w2 = w1 >> 6
+            var b2 = UInt64(1) << UInt64(w1 & 63)
+            self.l2[w2] |= b2
+        else:
+            if new0 != 0:
+                return
+            var w1 = w0 >> 6
+            var b1 = UInt64(1) << UInt64(w0 & 63)
+            var new1 = self.l1[w1] & ~b1
+            self.l1[w1] = new1
+            if new1 != 0:
+                return
+            var w2 = w1 >> 6
+            var b2 = UInt64(1) << UInt64(w1 & 63)
+            self.l2[w2] &= ~b2
 
     def at_or_after(self, leaf: Int) -> Int:
         """The first present leaf at or after `leaf`, -1 for none."""
         if leaf >= self.size or self.size == 0:
             return -1
         var at = max(leaf, 0)
-        var v = at + self.size
-        if self.count[v] > 0:
-            return at
-        while v > 1:
-            if not (v & 1) and self.count[v + 1] > 0:
-                v += 1
-                while v < self.size:
-                    v = 2 * v if self.count[2 * v] > 0 else 2 * v + 1
-                return v - self.size
-            v >>= 1
+        var w0 = at >> 6
+        var bit = at & 63
+        var mask0 = ~UInt64(0) << UInt64(bit)
+        var x0 = self.l0[w0] & mask0
+        if x0 != 0:
+            return (w0 << 6) + Int(count_trailing_zeros(x0))
+        var w1 = w0 >> 6
+        var rem1 = w0 & 63
+        if rem1 < 63:
+            var mask1 = ~UInt64(0) << UInt64(rem1 + 1)
+            var x1 = self.l1[w1] & mask1
+            if x1 != 0:
+                var tw0 = (w1 << 6) + Int(count_trailing_zeros(x1))
+                return (tw0 << 6) + Int(count_trailing_zeros(self.l0[tw0]))
+        var w2 = w1 >> 6
+        var rem2 = w1 & 63
+        if rem2 < 63:
+            var mask2 = ~UInt64(0) << UInt64(rem2 + 1)
+            var x2 = self.l2[w2] & mask2
+            if x2 != 0:
+                var tw1 = (w2 << 6) + Int(count_trailing_zeros(x2))
+                var tw0 = (tw1 << 6) + Int(count_trailing_zeros(self.l1[tw1]))
+                return (tw0 << 6) + Int(count_trailing_zeros(self.l0[tw0]))
+        var iw2 = w2 + 1
+        var n2 = len(self.l2)
+        while iw2 < n2:
+            var x2 = self.l2[iw2]
+            if x2 != 0:
+                var tw1 = (iw2 << 6) + Int(count_trailing_zeros(x2))
+                var tw0 = (tw1 << 6) + Int(count_trailing_zeros(self.l1[tw1]))
+                return (tw0 << 6) + Int(count_trailing_zeros(self.l0[tw0]))
+            iw2 += 1
         return -1
 
     def at_or_before(self, leaf: Int) -> Int:
@@ -141,16 +232,37 @@ struct _Present(Movable):
         if leaf < 0 or self.size == 0:
             return -1
         var at = min(leaf, self.size - 1)
-        var v = at + self.size
-        if self.count[v] > 0:
-            return at
-        while v > 1:
-            if v & 1 and self.count[v - 1] > 0:
-                v -= 1
-                while v < self.size:
-                    v = 2 * v + 1 if self.count[2 * v + 1] > 0 else 2 * v
-                return v - self.size
-            v >>= 1
+        var w0 = at >> 6
+        var bit = at & 63
+        var mask0 = ~UInt64(0) >> UInt64(63 - bit)
+        var x0 = self.l0[w0] & mask0
+        if x0 != 0:
+            return (w0 << 6) + (63 - Int(count_leading_zeros(x0)))
+        var w1 = w0 >> 6
+        var rem1 = w0 & 63
+        if rem1 > 0:
+            var mask1 = (UInt64(1) << UInt64(rem1)) - 1
+            var x1 = self.l1[w1] & mask1
+            if x1 != 0:
+                var tw0 = (w1 << 6) + (63 - Int(count_leading_zeros(x1)))
+                return (tw0 << 6) + (63 - Int(count_leading_zeros(self.l0[tw0])))
+        var w2 = w1 >> 6
+        var rem2 = w1 & 63
+        if rem2 > 0:
+            var mask2 = (UInt64(1) << UInt64(rem2)) - 1
+            var x2 = self.l2[w2] & mask2
+            if x2 != 0:
+                var tw1 = (w2 << 6) + (63 - Int(count_leading_zeros(x2)))
+                var tw0 = (tw1 << 6) + (63 - Int(count_leading_zeros(self.l1[tw1])))
+                return (tw0 << 6) + (63 - Int(count_leading_zeros(self.l0[tw0])))
+        var iw2 = w2 - 1
+        while iw2 >= 0:
+            var x2 = self.l2[iw2]
+            if x2 != 0:
+                var tw1 = (iw2 << 6) + (63 - Int(count_leading_zeros(x2)))
+                var tw0 = (tw1 << 6) + (63 - Int(count_leading_zeros(self.l1[tw1])))
+                return (tw0 << 6) + (63 - Int(count_leading_zeros(self.l0[tw0])))
+            iw2 -= 1
         return -1
 
 
@@ -304,7 +416,6 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
     if n == 0:
         return List[List[Seed]]()
     comptime PENALTY_TABLE = _build_penalty_table()
-    var penalty = materialize[PENALTY_TABLE]()
     var max_dist = max(MAX_GAP, bw)
     var max_dist_inner = min(RMQ_INNER_DIST, max_dist)
     var f = List[Int](length=n, fill=0)
@@ -338,14 +449,14 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
     var st = 0
     var st_inner = 0
     var leaves_p = leaves.unsafe_ptr()
-    var penalty_p = penalty.unsafe_ptr()
+    var penalty_p = global_constant[PENALTY_TABLE]().unsafe_ptr()
     for i in range(n):
         var max_j = -1
         var max_f = a[i].span
         if i0 < i and a[i0].x != a[i].x:
             for j in range(i0, i):
                 var m = leaf[j]
-                outer.set(m, _Top(pri=Float64(f[j]) + 0.5 * Float64(_PEN_GAP) * Float64(a[j].x + a[j].q), leaf=m))
+                outer.insert(m, _Top(pri=Float64(f[j]) + 0.5 * Float64(_PEN_GAP) * Float64(a[j].x + a[j].q), leaf=m))
                 var prior = inner.at_or_before(m - 1)
                 var next = after[prior] if prior >= 0 else inner.at_or_after(m + 1)
                 leaves_p[unsafe_offset=m].before = Int32(prior)
@@ -358,7 +469,7 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
             i0 = i
         while st < i and a[i].x > a[st].x + max_dist:
             if st < i0:
-                outer.set(leaf[st], _ABSENT)
+                outer.remove(leaf[st])
             st += 1
         while st_inner < i and a[i].x > a[st_inner].x + max_dist_inner:
             var m = leaf[st_inner]

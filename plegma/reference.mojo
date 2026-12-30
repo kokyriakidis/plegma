@@ -172,9 +172,18 @@ def on_reference(
         max_exact_cells,
         ambig_cost,
     )
+    var last_use = List[Int](length=len(distinct), fill=-1)
+    for k in range(n):
+        last_use[index_of[k]] = k
     var out = List[List[UInt8]](capacity=n)
     for k in range(n):
-        out.append(rows_of[index_of[k]].copy())
+        var d = index_of[k]
+        if last_use[d] == k:
+            var row = List[UInt8]()
+            swap(row, rows_of[d])
+            out.append(row^)
+        else:
+            out.append(rows_of[d].copy())
     return out^
 
 
@@ -1915,16 +1924,48 @@ def _on_reference_columns(
         col += 1
         slot_start[i + 1] = col
         col += slot_width[i + 1]
-    var rows_of = List[List[UInt8]](capacity=len(distinct))
-    for d in range(len(distinct)):
-        ref q = seqs[distinct[d]]
-        var row = List[UInt8](length=col, fill=GAP)
-        for j in range(len(q)):
-            if partner[d][j] >= 0:
-                row[column_of_letter[partner[d][j]]] = q[j]
-            else:
-                row[slot_start[slot[d][j] + 1] + place_in[d][j]] = q[j]
-        rows_of.append(row^)
+    var n_dist = len(distinct)
+    var rows_of = List[List[UInt8]](length=n_dist, fill=List[UInt8]())
+    var r_workers = min(threads, n_dist)
+    if r_workers > 1 and n_dist * col >= 262144:
+        var rows_p = rows_of.unsafe_ptr()
+
+        def build_rows(
+            worker: Int,
+        ) {
+            imm n_dist,
+            imm r_workers,
+            imm seqs,
+            imm distinct,
+            imm col,
+            imm partner,
+            imm column_of_letter,
+            imm slot_start,
+            imm slot,
+            imm place_in,
+            imm rows_p,
+        }:
+            for d in range(worker, n_dist, r_workers):
+                ref q = seqs[distinct[d]]
+                var row = List[UInt8](length=col, fill=GAP)
+                for j in range(len(q)):
+                    if partner[d][j] >= 0:
+                        row[column_of_letter[partner[d][j]]] = q[j]
+                    else:
+                        row[slot_start[slot[d][j] + 1] + place_in[d][j]] = q[j]
+                rows_p[unsafe_offset=d] = row^
+
+        spread(build_rows, r_workers, r_workers)
+    else:
+        for d in range(n_dist):
+            ref q = seqs[distinct[d]]
+            var row = List[UInt8](length=col, fill=GAP)
+            for j in range(len(q)):
+                if partner[d][j] >= 0:
+                    row[column_of_letter[partner[d][j]]] = q[j]
+                else:
+                    row[slot_start[slot[d][j] + 1] + place_in[d][j]] = q[j]
+            rows_of[d] = row^
     return rows_of^
 
 
