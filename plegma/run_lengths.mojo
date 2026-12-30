@@ -200,42 +200,59 @@ def _runs(
     var length = len(consensus)
     ref paths = scratch.paths
     paths.fill(aligner, realigned, consensus, sequences, members, anchors, threads=threads)
+    var cons_p = consensus.unsafe_ptr()
     var run_s = List[Int]()
     var run_e = List[Int]()
     var run_base = List[Int]()
     var run_lb = List[UInt8]()
     var s = 0
     while s < length:
+        var ch = cons_p[unsafe_offset=s]
         var e = s + 1
-        while e < length and consensus[e] == consensus[s]:
+        while e < length and cons_p[unsafe_offset=e] == ch:
             e += 1
-        var base = _code(consensus[s])
+        var base = _code(ch)
         if e - s >= 2 and base <= 3:
             run_s.append(s)
             run_e.append(e)
             run_base.append(base)
-            run_lb.append(consensus[s] | 0x20)
+            run_lb.append(ch | 0x20)
         s = e
     var n_runs = len(run_s)
-    var out = List[UInt8](capacity=length + length // 8)
     if n_runs == 0:
         return consensus^
-    var all_lengths = List[List[Int]](length=n_runs, fill=List[Int]())
-    var all_on = List[List[Int]](length=n_runs, fill=List[Int]())
+    var out = List[UInt8](capacity=length + length // 8)
+    var n_mem = len(members)
+    var total_slots = n_runs * n_mem
+    ref packed = scratch.which
+    packed.resize(unsafe_uninit_length=total_slots)
+    var counts = List[Int](length=n_runs, fill=0)
+    var pk_p = packed.unsafe_ptr()
+    var cnt_p = counts.unsafe_ptr()
+    var rs_p = run_s.unsafe_ptr()
+    var re_p = run_e.unsafe_ptr()
+    var rb_p = run_base.unsafe_ptr()
+    var lb_p = run_lb.unsafe_ptr()
     var enter_p = paths.enter.unsafe_ptr()
     var leave_p = paths.leave.unsafe_ptr()
+    var ss_p = paths.span_start.unsafe_ptr()
+    var se_p = paths.span_end.unsafe_ptr()
+    var mem_p = members.unsafe_ptr()
+    var stride = paths.stride
     var has_strands = len(strands) > 0
-    for k in range(len(members)):
-        var ss = paths.span_start[k]
-        var se = paths.span_end[k]
-        var kb = k * paths.stride
-        var r_mem = members[k]
+    var n_strands = len(strands)
+    var kb = 0
+    for k in range(n_mem):
+        var ss = ss_p[unsafe_offset=k]
+        var se = se_p[unsafe_offset=k]
+        var r_mem = mem_p[unsafe_offset=k]
         var seq_p = sequences[r_mem].unsafe_ptr()
-        var st = strands[r_mem] if (has_strands and r_mem < len(strands)) else STRAND_UNKNOWN
+        var raw_s = strands[r_mem] if (has_strands and r_mem < n_strands) else STRAND_UNKNOWN
+        var st = raw_s if (raw_s == 0 or raw_s == 1) else STRAND_UNKNOWN
         var r_idx = 0
         while r_idx < n_runs:
-            var rs = run_s[r_idx]
-            var re = run_e[r_idx]
+            var rs = rs_p[unsafe_offset=r_idx]
+            var re = re_p[unsafe_offset=r_idx]
             var need_s = rs - 1 if rs > 0 else 0
             if need_s < ss:
                 r_idx += 1
@@ -243,56 +260,73 @@ def _runs(
             var need_e = re + 1 if re < length else length
             if need_e > se:
                 break
-            var lb = run_lb[r_idx]
-            var a = Int(enter_p[unsafe_offset=kb + rs])
-            var b = Int(leave_p[unsafe_offset=kb + re])
+            var lb = lb_p[unsafe_offset=r_idx]
+            var enter_rs = Int(enter_p[unsafe_offset=kb + rs])
+            var leave_re = Int(leave_p[unsafe_offset=kb + re])
+            var a = enter_rs
+            var b = leave_re
             while a < b and (seq_p[unsafe_offset=a] | 0x20) != lb:
                 a += 1
             while b > a and (seq_p[unsafe_offset=b - 1] | 0x20) != lb:
                 b -= 1
             var pure = True
-            for j in range(a, b):
+            for j in range(a + 1, b - 1):
                 if (seq_p[unsafe_offset=j] | 0x20) != lb:
                     pure = False
                     break
             if pure:
                 if rs > 0:
-                    var at = Int(leave_p[unsafe_offset=kb + rs - 1])
-                    if at >= Int(enter_p[unsafe_offset=kb + rs]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                    var pos = Int(leave_p[unsafe_offset=kb + rs - 1])
+                    if pos >= enter_rs or (seq_p[unsafe_offset=pos] | 0x20) == lb:
                         pure = False
                 if pure and re < length:
-                    var at = Int(leave_p[unsafe_offset=kb + re])
-                    if at >= Int(enter_p[unsafe_offset=kb + re + 1]) or (seq_p[unsafe_offset=at] | 0x20) == lb:
+                    var pos = leave_re
+                    if pos >= Int(enter_p[unsafe_offset=kb + re + 1]) or (seq_p[unsafe_offset=pos] | 0x20) == lb:
                         pure = False
             if pure:
-                all_lengths[r_idx].append(b - a)
-                all_on[r_idx].append(st)
+                var c = cnt_p[unsafe_offset=r_idx]
+                pk_p[unsafe_offset=r_idx * n_mem + c] = ((b - a) << 2) | st
+                cnt_p[unsafe_offset=r_idx] = c + 1
             r_idx += 1
+        kb += stride
+    ref r_lens = scratch.lengths
+    ref r_on = scratch.on
+    r_lens.reserve(n_mem)
+    r_on.reserve(n_mem)
     var at = 0
     for r_idx in range(n_runs):
-        var rs = run_s[r_idx]
-        var re = run_e[r_idx]
+        var rs = rs_p[unsafe_offset=r_idx]
+        var re = re_p[unsafe_offset=r_idx]
         for i in range(at, rs):
-            out.append(consensus[i])
-        var base = run_base[r_idx]
-        var left = _code(consensus[rs - 1]) if rs > 0 else FLANK_UNKNOWN
-        var right = _code(consensus[re]) if re < length else FLANK_UNKNOWN
-        ref r_lens = all_lengths[r_idx]
-        ref r_on = all_on[r_idx]
+            out.append(cons_p[unsafe_offset=i])
+        var base = rb_p[unsafe_offset=r_idx]
+        var left = _code(cons_p[unsafe_offset=rs - 1]) if rs > 0 else FLANK_UNKNOWN
+        var right = _code(cons_p[unsafe_offset=re]) if re < length else FLANK_UNKNOWN
+        var c = cnt_p[unsafe_offset=r_idx]
+        r_lens.resize(unsafe_uninit_length=c)
+        r_on.resize(unsafe_uninit_length=c)
+        var rl_p = r_lens.unsafe_ptr()
+        var ro_p = r_on.unsafe_ptr()
+        var row_off = r_idx * n_mem
+        for j in range(c):
+            var v = pk_p[unsafe_offset=row_off + j]
+            rl_p[unsafe_offset=j] = v >> 2
+            ro_p[unsafe_offset=j] = v & 3
         var n = re - rs
         if reads_say_one(r_lens):
             n = 1
-        elif len(r_lens) > 0 and model.covers(base, _median(r_lens)):
+        elif c > 0 and model.covers(base, _median(r_lens)):
             var best = model.most_likely_with_scratch(
                 base, left, right, r_lens, r_on, scratch.hl_scores, scratch.hl_cnt
             )
             if best >= 2:
                 n = best
+        var ch = cons_p[unsafe_offset=rs]
         for _ in range(n):
-            out.append(consensus[rs])
+            out.append(ch)
         at = re
     for i in range(at, length):
-        out.append(consensus[i])
+        out.append(cons_p[unsafe_offset=i])
     return out^
 
 
