@@ -242,17 +242,7 @@ def _sweep_bounded_ref_slice(
 ) -> Int:
     """Exact `sweep_distance_two_piece` whenever the true distance is `<= cap` (otherwise a sound upper bound `> cap`),
     trimming `reference` for `PREFIX`/`SUFFIX` to the cost-reachable span."""
-    var clen = len(reference)
-    var slen = len(query)
-    if (mode == Mode.PREFIX or mode == Mode.SUFFIX) and clen > slen and slen > 0:
-        var ub = min(cap, _costs_gap(costs, slen))
-        var max_del = _max_gap_for_cost(costs, ub)
-        var take = slen + max_del
-        if take < clen:
-            if mode == Mode.PREFIX:
-                return sweep_distance_two_piece(reference[0:take], query, costs, mode, sweep)
-            return sweep_distance_two_piece(reference[clen - take : clen], query, costs, mode, sweep)
-    return sweep_distance_two_piece(reference, query, costs, mode, sweep)
+    return sweep_distance_two_piece(reference, query, costs, mode, sweep, max_cost=cap)
 
 
 @inline(.always)
