@@ -14,6 +14,7 @@ from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .alphabet import encode_base
+from .bands import _align_edit_left
 from .homopolymer import FLANK_UNKNOWN, HomopolymerModel
 from .order import _before
 from .placement import _mode
@@ -70,7 +71,7 @@ def _runs_alone(
     single = True
     if noise_run <= 0:
         return False
-    var found = aligner.align(Span(first), Span(second), Costs.edit(), Mode.GLOBAL, ties=Ties.LEFT)
+    var found = _align_edit_left(aligner, first, second, Mode.GLOBAL)
     if found.cost == 0:
         return False
     var i = 0
@@ -393,8 +394,8 @@ def _align_group_reads(
                 var k = Int(order[pos] & 0xFFFFFFFF)
                 var r = reads[k]
                 try:
-                    results_p[unsafe_offset=k] = local_aligner.align(
-                        Span(consensus), Span(seqs[r]), Costs.edit(), _mode(anchors[r]), ties=Ties.LEFT
+                    results_p[unsafe_offset=k] = _align_edit_left(
+                        local_aligner, consensus, seqs[r], _mode(anchors[r])
                     )
                 except:
                     failed_p[unsafe_offset=k] = True
@@ -403,15 +404,13 @@ def _align_group_reads(
         for k in range(n):
             if failed[k]:
                 var r = reads[k]
-                out.append(
-                    aligner.align(Span(consensus), Span(seqs[r]), Costs.edit(), _mode(anchors[r]), ties=Ties.LEFT)
-                )
+                out.append(_align_edit_left(aligner, consensus, seqs[r], _mode(anchors[r])))
             else:
                 out.append(results[k].take())
         return out^
 
     for r in reads:
-        out.append(aligner.align(Span(consensus), Span(seqs[r]), Costs.edit(), _mode(anchors[r]), ties=Ties.LEFT))
+        out.append(_align_edit_left(aligner, consensus, seqs[r], _mode(anchors[r])))
     return out^
 
 
