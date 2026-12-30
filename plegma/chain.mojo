@@ -481,106 +481,125 @@ def _score(ai: Seed, aj: Seed, pen_gap: Float32) -> Tuple[Int, Bool, Int]:
 
 
 @inline(.never)
-def _walk(
+def _walk[
+    check_bw: Bool
+](
     leaves: MutPointer[_Leaf, _],
     penalty: ImmPointer[Int32, _],
     start: Int,
-    i: Int,
-    xi: Int,
-    yi: Int,
-    bw: Int,
-    max_dist_inner: Int,
-    var max_f: Int,
-    var max_j: Int,
+    i: Int32,
+    xi: Int32,
+    yi: Int32,
+    bw: Int32,
+    var max_f: Int32,
+    var max_j: Int32,
 ) -> Tuple[Int, Int]:
     """mg_lchain_rmq's inner loop for anchor `i`: the inner window's anchors from leaf `start`, query end descending
     (minimap2's inner tree, walked back), each scored by `_score` with its penalty read from the table; the best
     score and predecessor, as given if none beats them. Out of line, the loop keeps its values in registers."""
-    var n_skip = 0
-    var floor = yi - max_dist_inner
+    var n_skip = Int32(0)
     var m = start
     while m >= 0:
         ref here = leaves[unsafe_offset=m]
         m = Int(here.before)
-        var yj = Int(here.q)
-        if yj < floor:
+        var dq = yi - here.q
+        if dq > Int32(RMQ_INNER_DIST):
             break
-        var dq = yi - yj
-        var dr = xi - Int(here.x)
+        var dr = xi - here.x
         var dd = dr - dq if dr > dq else dq - dr
-        if dd > bw:
-            continue
-        var s = Int(here.f) + min(Int(here.span), min(dr, dq)) - Int(penalty[unsafe_offset=dd])
+        comptime if check_bw:
+            if dd > bw:
+                continue
+        var s = here.f + min(here.span, min(dr, dq)) - penalty[unsafe_offset=Int(UInt32(dd))]
         if s > max_f:
             max_f = s
-            max_j = Int(here.j)
+            max_j = here.j
             if n_skip > 0:
                 n_skip -= 1
-        elif Int(here.t) == i:
+        elif here.t == i:
             n_skip += 1
             if n_skip > MAX_CHAIN_SKIP:
                 break
         var prior = Int(here.p)
         if prior >= 0:
-            leaves[unsafe_offset=prior].t = Int32(i)
-    return (max_f, max_j)
+            leaves[unsafe_offset=prior].t = i
+    return (Int(max_f), Int(max_j))
 
 
 def _backtrack_chains(a: List[Seed], f: List[Int], p: List[Int], bw: Int) -> List[List[Seed]]:
     """mg_chain_backtrack: extracts non-overlapping chains in descending score order."""
     var n = len(a)
-    var chains = List[List[Seed]]()
-    var t = List[Int](length=n, fill=0)
-    var z = List[UInt64]()
+    var raw_chains = List[List[Seed]]()
+    var t = List[UInt8](length=n, fill=0)
+    var z = List[UInt64](unsafe_uninit_length=n)
+    var f_p = f.unsafe_ptr()
+    var z_p = z.unsafe_ptr()
+    var z_len = 0
     for i in range(n):
-        if f[i] >= MIN_CHAIN_SCORE:
-            z.append((UInt64(f[i]) << 32) | UInt64(i))
+        var fi = f_p[unsafe_offset=i]
+        if fi >= MIN_CHAIN_SCORE:
+            z_p[unsafe_offset=z_len] = (UInt64(fi) << 32) | UInt64(i)
+            z_len += 1
+    z.shrink(z_len)
     radix_sort(z)
-    var scores = List[Int]()
-    var k = len(z) - 1
+    var t_p = t.unsafe_ptr()
+    var p_p = p.unsafe_ptr()
+    var a_p = a.unsafe_ptr()
+    z_p = z.unsafe_ptr()
+    var members = List[Int](capacity=64)
+    var order_keys = List[UInt64]()
+    var is_sorted = True
+    var prev_sc = Int.max
+    var k = z_len - 1
     while k >= 0:
-        var zf = Int(z[k] >> 32)
-        var zi = Int(z[k] & 0xFFFFFFFF)
+        var entry = z_p[unsafe_offset=k]
+        var zf = Int(entry >> 32)
+        var zi = Int(entry & 0xFFFFFFFF)
         k -= 1
-        if t[zi] != 0:
+        if t_p[unsafe_offset=zi] != 0:
             continue
+        members.clear()
         var i = zi
-        var end_i: Int
-        var max_i = zi
+        var best_len = 0
         var max_s = 0
         while True:
-            t[i] = 2
-            i = p[i]
-            end_i = i
-            var s = zf if i < 0 else zf - f[i]
+            members.append(i)
+            t_p[unsafe_offset=i] = 1
+            i = p_p[unsafe_offset=i]
+            var s = zf if i < 0 else zf - f_p[unsafe_offset=i]
             if s > max_s:
                 max_s = s
-                max_i = i
+                best_len = len(members)
             elif max_s - s > bw:
                 break
-            if not (i >= 0 and t[i] == 0):
+            if not (i >= 0 and t_p[unsafe_offset=i] == 0):
                 break
-        i = zi
-        while i >= 0 and i != end_i:
-            t[i] = 0
-            i = p[i]
-        end_i = max_i
-        var members = List[Int]()
-        i = zi
-        while i != end_i:
-            members.append(i)
-            t[i] = 1
-            i = p[i]
-        var sc = zf if i < 0 else zf - f[i]
-        if sc >= MIN_CHAIN_SCORE and len(members) >= MIN_CNT:
-            var chain = List[Seed](capacity=len(members))
-            for m in reversed(range(len(members))):
-                chain.append(a[members[m]])
-            var at = len(scores)
-            while at > 0 and scores[at - 1] < sc:
-                at -= 1
-            scores.insert(at, sc)
-            chains.insert(at, chain^)
+        var total_len = len(members)
+        var mem_p = members.unsafe_ptr()
+        for m in range(best_len, total_len):
+            t_p[unsafe_offset=mem_p[unsafe_offset=m]] = 0
+        if max_s >= MIN_CHAIN_SCORE and best_len >= MIN_CNT:
+            var chain = List[Seed](unsafe_uninit_length=best_len)
+            var ch_p = chain.unsafe_ptr()
+            for m in range(best_len):
+                ch_p[unsafe_offset=m] = a_p[unsafe_offset=mem_p[unsafe_offset=best_len - 1 - m]]
+            var idx = len(raw_chains)
+            if max_s > prev_sc:
+                is_sorted = False
+            prev_sc = max_s
+            order_keys.append((UInt64(max_s) << 32) | UInt64(~UInt32(idx)))
+            raw_chains.append(chain^)
+    var k_chains = len(raw_chains)
+    if is_sorted or k_chains <= 1:
+        return raw_chains^
+    radix_sort(order_keys)
+    var chains = List[List[Seed]](capacity=k_chains)
+    var ok_p = order_keys.unsafe_ptr()
+    for r in range(k_chains - 1, -1, -1):
+        var idx = Int((~ok_p[unsafe_offset=r]) & 0xFFFFFFFF)
+        var c = List[Seed]()
+        swap(c, raw_chains[idx])
+        chains.append(c^)
     return chains^
 
 
@@ -624,6 +643,8 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
     var st_inner = 0
     var leaves_p = leaves.unsafe_ptr()
     var penalty_p = global_constant[PENALTY_TABLE]().unsafe_ptr()
+    var check_bw = bw < max_dist_inner
+    var bw32 = Int32(bw)
     for i in range(n):
         var max_j = -1
         var max_f = a[i].span
@@ -668,20 +689,16 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
                 max_f = sc
                 max_j = j
             if not scored[1] and yi > 0:
-                var walked = _walk(
-                    leaves_p,
-                    penalty_p,
-                    inner.at_or_before(first[mi] - 1),
-                    i,
-                    a[i].x,
-                    yi,
-                    bw,
-                    max_dist_inner,
-                    max_f,
-                    max_j,
-                )
-                max_f = walked[0]
-                max_j = walked[1]
+                var start = inner.at_or_before(first[mi] - 1)
+                if start >= 0:
+                    var yi32 = Int32(yi)
+                    var walked = _walk[True](
+                        leaves_p, penalty_p, start, Int32(i), Int32(a[i].x), yi32, bw32, Int32(max_f), Int32(max_j)
+                    ) if check_bw else _walk[False](
+                        leaves_p, penalty_p, start, Int32(i), Int32(a[i].x), yi32, bw32, Int32(max_f), Int32(max_j)
+                    )
+                    max_f = walked[0]
+                    max_j = walked[1]
         f[i] = max_f
         p[i] = max_j
         leaves_p[unsafe_offset=mi].f = Int32(max_f)
