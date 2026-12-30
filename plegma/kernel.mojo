@@ -24,7 +24,6 @@ from .kernel_simd import (
     _first_last_equal_from_first,
     _first_last_equal_vec,
     _floor,
-    _heaviest_first,
     _last,
     _moved,
     _neg,
@@ -1779,44 +1778,73 @@ struct Workspace(Movable):
         comptime S = Scalar[dt]
         comptime Vec = SIMD[dt, V]
         comptime BYTES = size_of[S]()
-        var width = len(query) + 1
-        self.profile.resize(BYTES * (5 * width + V), 0)
+        var m = len(query)
+        var width = m + 1
+        self.profile.resize(unsafe_uninit_length=BYTES * (5 * width + V))
         var profile = self.profile.unsafe_ptr().unsafe_bitcast[S]().unsafe_origin_cast[MutUntrackedOrigin]()
-        var k = 0
-        while k + V <= 5 * width + V:
-            profile.unsafe_store(k, Vec(S(-Int(scoring.mismatch))))
-            k += V
-        while k < 5 * width + V:
-            profile[unsafe_offset=k] = S(-Int(scoring.mismatch))
-            k += 1
-        for j in range(1, width):
-            var code = Int(encode_base(query[j - 1]))
-            if code < 4:
-                profile[unsafe_offset=code * width + j] = S(Int(scoring.match_score))
-        self.lo.resize(n + 1, 0)
-        self.hi.resize(n + 1, 0)
-        self.trace_at.resize(n + 1, 0)
-        self.choice_at.resize(n + 1, -1)
-        self.left_best.resize(n + 1, 0)
-        self.right_best.resize(n + 1, 0)
+        var mm = S(-Int(scoring.mismatch))
+        var mt = S(Int(scoring.match_score))
+        var v_mm = Vec(mm)
+        var v_mt = Vec(mt)
+        var p0 = profile
+        var p1 = profile.unsafe_offset(width)
+        var p2 = profile.unsafe_offset(2 * width)
+        var p3 = profile.unsafe_offset(3 * width)
+        var p4 = profile.unsafe_offset(4 * width)
+        p0[unsafe_offset=0] = mm
+        p1[unsafe_offset=0] = mm
+        p2[unsafe_offset=0] = mm
+        p3[unsafe_offset=0] = mm
+        p4[unsafe_offset=0] = mm
+        var q_ptr = query.unsafe_ptr()
+        var j = 0
+        while j + V <= m:
+            var lower = q_ptr.unsafe_load[width=V](j) | UInt8(0x20)
+            p0.unsafe_store(j + 1, lower.eq(UInt8(0x61)).select(v_mt, v_mm))
+            p1.unsafe_store(j + 1, lower.eq(UInt8(0x63)).select(v_mt, v_mm))
+            p2.unsafe_store(j + 1, lower.eq(UInt8(0x67)).select(v_mt, v_mm))
+            p3.unsafe_store(j + 1, lower.eq(UInt8(0x74)).select(v_mt, v_mm))
+            p4.unsafe_store(j + 1, v_mm)
+            j += V
+        while j < m:
+            var lower = q_ptr[unsafe_offset=j] | UInt8(0x20)
+            p0[unsafe_offset=j + 1] = mt if lower == 0x61 else mm
+            p1[unsafe_offset=j + 1] = mt if lower == 0x63 else mm
+            p2[unsafe_offset=j + 1] = mt if lower == 0x67 else mm
+            p3[unsafe_offset=j + 1] = mt if lower == 0x74 else mm
+            p4[unsafe_offset=j + 1] = mm
+            j += 1
+        p4.unsafe_store(width, v_mm)
+        self.lo.resize(unsafe_uninit_length=n + 1)
+        self.hi.resize(unsafe_uninit_length=n + 1)
+        self.trace_at.resize(unsafe_uninit_length=n + 1)
+        self.choice_at.resize(unsafe_uninit_length=n + 1)
+        self.left_best.resize(unsafe_uninit_length=n + 1)
+        self.right_best.resize(unsafe_uninit_length=n + 1)
         self.left_best[0] = 0
         self.right_best[0] = 0
         self.lo[0] = 0
-        self.slot_of.resize(n + 1, -1)
-        self.waiting.resize(n + 1, 0)
+        self.trace_at[0] = 0
+        self.choice_at[0] = -1
+        self.slot_of.resize(unsafe_uninit_length=n + 1)
+        self.waiting.resize(unsafe_uninit_length=n + 1)
         self.waiting[0] = 0
-        self.reach_of.resize(n + 1, 0)
-        self.base_of.resize(n + 1, 0)
+        self.reach_of.resize(unsafe_uninit_length=n + 1)
+        self.base_of.resize(unsafe_uninit_length=n + 1)
         self.base_of[0] = 0
         self.trace.clear()
         self.choices8.clear()
         self.choices16.clear()
         self.pred_rows.clear()
-        self.pred_at.resize(n + 2, 0)
+        self.pred_at.resize(unsafe_uninit_length=n + 2)
+        self.pred_at[0] = 0
         self.free.clear()
-        self.free_mask = 0
-        for b in range(32):
+        var fmask = self.free_mask
+        while fmask != 0:
+            var b = Int(count_trailing_zeros(fmask))
             self.free_buckets[b].clear()
+            fmask &= fmask - 1
+        self.free_mask = 0
         self.slot_off.clear()
         self.slot_cap.clear()
         self.arena_used = 0
@@ -1826,13 +1854,79 @@ struct Workspace(Movable):
         """Each row's predecessor rows, heaviest edge first (`pred_rows` from `pred_at`); row 0, the left end, waits
         for those it feeds."""
         var n = len(nodes)
+        if self.pred_rows.capacity() < n:
+            self.pred_rows.reserve(n + (n >> 3) + 16)
+        var pr_ptr = self.pred_rows.unsafe_ptr()
+        var pr_cap = self.pred_rows.capacity()
+        var pr_len = 0
+        var pred_at_p = self.pred_at.unsafe_ptr()
+        var nodes_p = nodes.unsafe_ptr()
+        var first_in_p = graph.first_in.unsafe_ptr()
+        var in_deg_p = graph.in_degree.unsafe_ptr()
+        var edge_from_p = graph.edge_from.unsafe_ptr()
+        var edge_weight_p = graph.edge_weight.unsafe_ptr()
+        var next_in_p = graph.next_in.unsafe_ptr()
+        var row_of_p = row_of.unsafe_ptr()
+        var wait0 = self.waiting[0]
         for r in range(1, n + 1):
-            self.pred_at[r] = len(self.pred_rows)
-            _heaviest_first(graph, nodes[r - 1], left, row_of, self.pred_rows, self.keys)
-            for k in range(self.pred_at[r], len(self.pred_rows)):
-                if self.pred_rows[k] == 0:
-                    self.waiting[0] += 1
-        self.pred_at[n + 1] = len(self.pred_rows)
+            pred_at_p[unsafe_offset=r] = pr_len
+            var node = nodes_p[unsafe_offset=r - 1]
+            var deg = Int(in_deg_p[unsafe_offset=node])
+            if deg == 1:
+                var e = Int(first_in_p[unsafe_offset=node])
+                var p = Int(edge_from_p[unsafe_offset=e])
+                var pr: Int
+                if p == left:
+                    pr = 0
+                else:
+                    var rp = row_of_p[unsafe_offset=p]
+                    pr = 0 if rp < 0 else rp
+                pr_ptr[unsafe_offset=pr_len] = pr
+                pr_len += 1
+                if pr == 0:
+                    wait0 += 1
+                continue
+            if deg == 0:
+                pr_ptr[unsafe_offset=pr_len] = 0
+                pr_len += 1
+                wait0 += 1
+                continue
+            if pr_len + deg + (n - r) > pr_cap:
+                self.pred_rows.resize(unsafe_uninit_length=pr_len)
+                self.pred_rows.reserve(max(pr_cap * 2, pr_len + deg + (n - r)))
+                pr_ptr = self.pred_rows.unsafe_ptr()
+                pr_cap = self.pred_rows.capacity()
+            self.keys.clear()
+            var e = Int(first_in_p[unsafe_offset=node])
+            while e >= 0:
+                var p = Int(edge_from_p[unsafe_offset=e])
+                if p == left or row_of_p[unsafe_offset=p] >= 0:
+                    self.keys.append((UInt64((1 << 31) - Int(edge_weight_p[unsafe_offset=e])) << 32) | UInt64(e))
+                e = Int(next_in_p[unsafe_offset=e])
+            var nkeys = len(self.keys)
+            if nkeys == 0:
+                pr_ptr[unsafe_offset=pr_len] = 0
+                pr_len += 1
+                wait0 += 1
+                continue
+            var keys_p = self.keys.unsafe_ptr()
+            for a in range(1, nkeys):
+                var key = keys_p[unsafe_offset=a]
+                var b = a
+                while b > 0 and keys_p[unsafe_offset=b - 1] > key:
+                    keys_p[unsafe_offset=b] = keys_p[unsafe_offset=b - 1]
+                    b -= 1
+                keys_p[unsafe_offset=b] = key
+            for a in range(nkeys):
+                var p = Int(edge_from_p[unsafe_offset=Int(keys_p[unsafe_offset=a] & 0xFFFFFFFF)])
+                var pr = 0 if p == left else row_of_p[unsafe_offset=p]
+                pr_ptr[unsafe_offset=pr_len] = pr
+                pr_len += 1
+                if pr == 0:
+                    wait0 += 1
+        pred_at_p[unsafe_offset=n + 1] = pr_len
+        self.pred_rows.resize(unsafe_uninit_length=pr_len)
+        self.waiting[0] = wait0
 
     @inline(.always)
     def _band_single(self, banded: Bool, mode: Int, w: Int, m: Int, diagonal: Int, p: Int) -> Tuple[Int, Int]:
@@ -1841,16 +1935,18 @@ struct Workspace(Movable):
         var reach_low = low
         var reach_high = high
         if banded:
-            var left = Int(self.left_best[p]) + 1
-            var right = Int(self.right_best[p]) + 1
             match mode:
                 case == PREFIX:
+                    var left = Int(self.left_best[p]) + 1
+                    var right = Int(self.right_best[p]) + 1
                     low = max(low, left - w)
                     high = min(high, right + w)
                 case == SUFFIX:
                     low = max(low, diagonal - w)
                     high = min(high, diagonal + w)
                 case _:
+                    var left = Int(self.left_best[p]) + 1
+                    var right = Int(self.right_best[p]) + 1
                     low = max(low, min(left, diagonal) - w)
                     high = min(high, max(right, diagonal) + w)
         low = clamp(low, reach_low, reach_high)
@@ -1864,31 +1960,27 @@ struct Workspace(Movable):
         node's remaining path puts it)."""
         var low = m + 1
         var high = -1
-        var left = m + 1
-        var right = 0
         for p in self.preds:
             low = min(low, Int(self.lo[p]))
             high = max(high, Int(self.hi[p]) + 1)
-            left = min(left, Int(self.left_best[p]) + 1)
-            right = max(right, Int(self.right_best[p]) + 1)
         high = min(high, m)
         # Only cells some predecessor reaches: [low, high] as they stand.
         var reach_low = low
         var reach_high = high
         if banded:
-            match mode:
-                case == PREFIX:
-                    # No end to reach: the band follows the best cells.
+            if mode == SUFFIX:
+                low = max(low, diagonal - w)
+                high = min(high, diagonal + w)
+            else:
+                var left = m + 1
+                var right = 0
+                for p in self.preds:
+                    left = min(left, Int(self.left_best[p]) + 1)
+                    right = max(right, Int(self.right_best[p]) + 1)
+                if mode == PREFIX:
                     low = max(low, left - w)
                     high = min(high, right + w)
-                case == SUFFIX:
-                    # Anchored at the end alone: the diagonal the node's remaining path leaves, nothing else. With a
-                    # free start the best cells are chance matches of the read's beginning anywhere before its place,
-                    # and following them spread the band over the whole read (a 14 kb read against 37,000 nodes: 290
-                    # million cells, not 11 million).
-                    low = max(low, diagonal - w)
-                    high = min(high, diagonal + w)
-                case _:
+                else:
                     low = max(low, min(left, diagonal) - w)
                     high = min(high, max(right, diagonal) + w)
         low = clamp(low, reach_low, reach_high)
