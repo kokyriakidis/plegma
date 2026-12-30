@@ -3,8 +3,10 @@
 costs, `alignment_costs`)."""
 
 from std.atomic import Atomic
+from std.math import sqrt
+from std.sys import simd_width_of
 
-from karan import Aligner, Alignment, Costs, Mode, Ties
+from karan import Aligner, Alignment, Band, Costs, Mode, Ties
 from karan.common import spread, thread_count
 
 from .consensus import ConsensusOptions, ConsensusScratch, _consensus_inner
@@ -67,9 +69,10 @@ def alignment_costs(scoring: Scoring) raises -> Costs:
     return Costs.affine(mismatch, 2 * Int(scoring.open1), 2 * Int(scoring.extend1) + per_match)
 
 
-comptime _WFA_SWEEP_CAP = 512
-"""Cost cap above which symmetric two-piece `GLOBAL`/`PREFIX`/`SUFFIX` distance switches from WFA to SIMD
+comptime _WFA_ADAPTIVE_MAX = 2048
+"""Maximum adaptive WFA cost cap before switching symmetric two-piece `GLOBAL`/`PREFIX`/`SUFFIX` distance to SIMD
 Suzuki-Kasahara difference sweep."""
+comptime _SWEEP_I8_LANES = simd_width_of[DType.int8]()
 comptime _MAX_SWEEP_CELLS = 300_000_000
 
 
@@ -175,6 +178,118 @@ def _distance_fast(
 
 
 @inline(.always)
+def _wfa_sweep_cap(ref_len: Int, q_len: Int, costs: Costs) -> Int:
+    """Cell-budget- and SIMD-width-aware cost cap where bounded 2-piece WFA hands off to `_sweep_core`."""
+    var cells = ref_len * q_len
+    if cells <= 0:
+        return 0
+    var mm = costs.mismatch
+    var o1 = costs.opening
+    var e1 = costs.extension
+    var o2 = costs.opening2
+    var e2 = costs.extension2
+    if (mm & 1) == 0 and (o1 & 1) == 0 and (e1 & 1) == 0 and (o2 & 1) == 0 and (e2 & 1) == 0:
+        mm >>= 1
+        o1 >>= 1
+        e1 >>= 1
+        o2 >>= 1
+        e2 >>= 1
+    var use_i8 = 5 * (o2 + e2) < 127 and mm <= 126 and 2 * (o1 + e1) <= 126
+    var lanes = _SWEEP_I8_LANES if use_i8 else (_SWEEP_I8_LANES >> 1)
+    var raw = Int(sqrt(Float64(cells // max(1, lanes))))
+    return min(raw, _WFA_ADAPTIVE_MAX)
+
+
+@inline(.always)
+def _max_gap_del_ins(costs: Costs, cap: Int) -> Tuple[Int, Int]:
+    """Exact largest single-gap deletion and insertion lengths achievable with cost `<= cap`, or `(-1, -1)` if
+    `costs` has negative openings/mismatch or non-positive extensions."""
+    if (
+        costs.opening < 0
+        or costs.extension <= 0
+        or costs.deletion_opening < 0
+        or costs.deletion_extension <= 0
+        or (costs.opening2 >= 0 and costs.extension2 <= 0)
+        or (costs.deletion_opening2 >= 0 and costs.deletion_extension2 <= 0)
+        or costs.mismatch < 0
+    ):
+        return (-1, -1)
+    var max_ins = 0
+    if cap >= costs.opening:
+        max_ins = (cap - costs.opening) // costs.extension
+    if costs.opening2 >= 0 and cap >= costs.opening2:
+        var k2 = (cap - costs.opening2) // costs.extension2
+        if k2 > max_ins:
+            max_ins = k2
+    var max_del = 0
+    if cap >= costs.deletion_opening:
+        max_del = (cap - costs.deletion_opening) // costs.deletion_extension
+    if costs.deletion_opening2 >= 0 and cap >= costs.deletion_opening2:
+        var d2 = (cap - costs.deletion_opening2) // costs.deletion_extension2
+        if d2 > max_del:
+            max_del = d2
+    return (max_del, max_ins)
+
+
+@inline(.always)
+def _sweep_bounded_ref_slice(
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    mode: Mode,
+    mut sweep: SweepScratch,
+    cap: Int = Int.max,
+) -> Int:
+    """Exact `sweep_distance_two_piece` whenever the true distance is `<= cap` (otherwise a sound upper bound `> cap`),
+    trimming `reference` for `PREFIX`/`SUFFIX` to the cost-reachable span."""
+    var clen = len(reference)
+    var slen = len(query)
+    if (mode == Mode.PREFIX or mode == Mode.SUFFIX) and clen > slen and slen > 0:
+        var ub = min(cap, _costs_gap(costs, slen))
+        var max_del = _max_gap_for_cost(costs, ub)
+        var take = slen + max_del
+        if take < clen:
+            if mode == Mode.PREFIX:
+                return sweep_distance_two_piece(reference[0:take], query, costs, mode, sweep)
+            return sweep_distance_two_piece(reference[clen - take : clen], query, costs, mode, sweep)
+    return sweep_distance_two_piece(reference, query, costs, mode, sweep)
+
+
+@inline(.always)
+def _distance_capped_banded(
+    mut aligner: Aligner,
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    costs: Costs,
+    mode: Mode,
+    max_cost: Int,
+) raises -> Optional[Int]:
+    """Exact `aligner.distance(..., max_cost=max_cost)` restricting `PREFIX`/`SUFFIX` free-end searches to the exact
+    cost-reachable reference slice and diagonal band."""
+    if max_cost < 0:
+        return None
+    var clen = len(reference)
+    var slen = len(query)
+    if (mode == Mode.PREFIX or mode == Mode.SUFFIX) and clen > 0 and slen > 0:
+        var max_del, max_ins = _max_gap_del_ins(costs, max_cost)
+        if max_del >= 0:
+            if slen - clen > max_ins:
+                return None
+            if mode == Mode.PREFIX:
+                var take = min(clen, slen + max_del)
+                return aligner.distance(
+                    reference[0:take], query, costs, mode, max_cost=max_cost, band=Band(-max_ins, max_del)
+                )
+            var start = max(0, clen - slen - max_del)
+            var rslice = reference[start:clen]
+            var target = len(rslice) - slen
+            return aligner.distance(
+                rslice, query, costs, mode, max_cost=max_cost, band=Band(target - max_del, target + max_ins)
+            )
+    return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
+
+
+@inline(.always)
 def _distance_bounded(
     mut aligner: Aligner,
     reference: ImmSpan[UInt8, _],
@@ -187,8 +302,8 @@ def _distance_bounded(
 ) raises -> Optional[Int]:
     """Exact bounded `aligner.distance`, using 3-layer 1-piece affine WFA when `max_cost < limit`."""
     if limit > 0 and max_cost < limit:
-        return aligner.distance(reference, query, affine, mode, max_cost=max_cost)
-    return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
+        return _distance_capped_banded(aligner, reference, query, affine, mode, max_cost)
+    return _distance_capped_banded(aligner, reference, query, costs, mode, max_cost)
 
 
 def _distance_fast_sw(
@@ -201,14 +316,17 @@ def _distance_fast_sw(
     limit: Int,
     mode: Mode,
 ) raises -> Int:
-    """Exact `aligner.distance`, trying 1-piece affine below `limit`, bounded 2-piece WFA up to `_WFA_SWEEP_CAP`,
-    then L1-resident SIMD Suzuki-Kasahara sweep."""
+    """Exact `aligner.distance`, trying 1-piece affine below `limit`, bounded 2-piece WFA up to an adaptive cell-budget
+    cap, then L1-resident SIMD Suzuki-Kasahara sweep."""
     if limit > 0:
-        guard case .some(d) = aligner.distance(reference, query, affine, mode, max_cost=limit - 1) else:
+        guard case .some(d) = _distance_capped_banded(aligner, reference, query, affine, mode, limit - 1) else:
             if _can_sweep(len(reference), len(query), costs, mode):
-                guard case .some(dw) = aligner.distance(reference, query, costs, mode, max_cost=_WFA_SWEEP_CAP) else:
-                    return sweep_distance_two_piece(reference, query, costs, mode, sweep)
-                return dw
+                var wcap = _wfa_sweep_cap(len(reference), len(query), costs)
+                if wcap >= limit:
+                    guard case .some(dw) = _distance_capped_banded(aligner, reference, query, costs, mode, wcap) else:
+                        return _sweep_bounded_ref_slice(reference, query, costs, mode, sweep)
+                    return dw
+                return _sweep_bounded_ref_slice(reference, query, costs, mode, sweep)
             return aligner.distance(reference, query, costs, mode)
         return d
     return aligner.distance(reference, query, costs, mode)
@@ -224,18 +342,25 @@ def _distance_bounded_sw(
     limit: Int,
     mode: Mode,
     max_cost: Int,
+    proved_lb: Int = 0,
 ) raises -> Optional[Int]:
-    """Exact bounded `aligner.distance`, switching to SIMD Suzuki-Kasahara sweep when `max_cost > _WFA_SWEEP_CAP`."""
-    if max_cost < 0:
+    """Exact bounded `aligner.distance`, switching to SIMD Suzuki-Kasahara sweep when `max_cost` exceeds the adaptive
+    WFA cap (or skipping WFA when `proved_lb` already exceeds that cap)."""
+    if max_cost < 0 or proved_lb > max_cost:
         return None
     if limit > 0 and max_cost < limit:
-        return aligner.distance(reference, query, affine, mode, max_cost=max_cost)
-    if _can_sweep(len(reference), len(query), costs, mode) and max_cost > _WFA_SWEEP_CAP:
-        guard case .some(dw) = aligner.distance(reference, query, costs, mode, max_cost=_WFA_SWEEP_CAP) else:
-            var ds = sweep_distance_two_piece(reference, query, costs, mode, sweep)
+        return _distance_capped_banded(aligner, reference, query, affine, mode, max_cost)
+    if _can_sweep(len(reference), len(query), costs, mode):
+        var wcap = _wfa_sweep_cap(len(reference), len(query), costs)
+        if max_cost > wcap:
+            if wcap >= limit and proved_lb <= wcap:
+                guard case .some(dw) = _distance_capped_banded(aligner, reference, query, costs, mode, wcap) else:
+                    var ds = _sweep_bounded_ref_slice(reference, query, costs, mode, sweep, max_cost)
+                    return Optional[Int](ds) if ds <= max_cost else Optional[Int](None)
+                return dw
+            var ds = _sweep_bounded_ref_slice(reference, query, costs, mode, sweep, max_cost)
             return Optional[Int](ds) if ds <= max_cost else Optional[Int](None)
-        return dw
-    return aligner.distance(reference, query, costs, mode, max_cost=max_cost)
+    return _distance_capped_banded(aligner, reference, query, costs, mode, max_cost)
 
 
 def _mode(anchor: Int) -> Mode:
@@ -323,6 +448,23 @@ def _place_one(
     limit: Int = 0,
 ) raises -> Placement:
     """Places a single read against its assigned cluster or the cheapest cluster, computing its margin."""
+    var sw = SweepScratch()
+    return _place_one_with_sweep(aligner, sw, made, seq, given_cluster, anchor, costs, compute_cigars, affine, limit)
+
+
+def _place_one_with_sweep(
+    mut aligner: Aligner,
+    mut sw: SweepScratch,
+    made: List[List[UInt8]],
+    seq: List[UInt8],
+    given_cluster: Int,
+    anchor: Int,
+    costs: Costs,
+    compute_cigars: Bool = True,
+    affine: Costs = Costs.edit(),
+    limit: Int = 0,
+) raises -> Placement:
+    """Places a single read using a caller-owned reusable `SweepScratch`."""
     var mode = _mode(anchor)
     if not compute_cigars:
         if given_cluster >= 0:
@@ -330,7 +472,6 @@ def _place_one(
         if len(made) == 2 and made[0] == made[1]:
             return Placement(0, String(), 0, 0, 0, 0, 0, 0, False)
         var n_c = len(made)
-        var sw = SweepScratch()
         var order = List[Int](capacity=n_c)
         var lbs = List[Int](capacity=n_c)
         for k in range(n_c):
@@ -478,14 +619,16 @@ def _placed(
             imm failed_p,
         }:
             ref local_aligner = pool_p[unsafe_offset=slot]
+            var local_sw = SweepScratch()
             while True:
                 var idx = Int(taken.fetch_add(1))
                 if idx >= len(order):
                     return
                 var r = Int(order[idx] & 0xFFFFFFFF)
                 try:
-                    placements_p[unsafe_offset=r] = _place_one(
+                    placements_p[unsafe_offset=r] = _place_one_with_sweep(
                         local_aligner,
+                        local_sw,
                         consensus_list,
                         seqs[r],
                         cluster_of[r],
@@ -499,18 +642,29 @@ def _placed(
                     failed_p[unsafe_offset=r] = True
 
         spread(place_worker, workers, workers)
+        var sw_fb = SweepScratch()
         for r in range(n):
             if failed[r]:
-                placements[r] = _place_one(
-                    aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars, affine, limit
+                placements[r] = _place_one_with_sweep(
+                    aligner,
+                    sw_fb,
+                    out.consensus,
+                    seqs[r],
+                    cluster_of[r],
+                    anchors[r],
+                    costs,
+                    compute_cigars,
+                    affine,
+                    limit,
                 )
             out.members[placements[r].cluster].append(r)
         out.placements = placements^
         return out^
 
+    var sw = SweepScratch()
     for r in range(n):
-        var p = _place_one(
-            aligner, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars, affine, limit
+        var p = _place_one_with_sweep(
+            aligner, sw, out.consensus, seqs[r], cluster_of[r], anchors[r], costs, compute_cigars, affine, limit
         )
         out.members[p.cluster].append(r)
         out.placements.append(p^)

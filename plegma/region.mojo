@@ -23,7 +23,9 @@ from .kernel import BOTH, INSIDE, LEFT
 from .phased import phased_consensus
 from .placement import (
     Clustered,
-    _WFA_SWEEP_CAP,
+    _WFA_ADAPTIVE_MAX,
+    _sweep_bounded_ref_slice,
+    _wfa_sweep_cap,
     _affine_crossover,
     _can_sweep,
     _costs_gap,
@@ -32,7 +34,6 @@ from .placement import (
     _distance_fast,
     _max_gap_for_cost,
 )
-from .sweep import sweep_distance_two_piece
 
 comptime MIN_HAP_READS = 2
 """The reads a haplotype's cluster needs, alone or borne out by reads over an end."""
@@ -471,34 +472,43 @@ def _pick_consensus(
             return winner
         return -1 if s_other < AMBIGUITY_MARGIN else winner
 
-    # Symmetric doubling race up to _WFA_SWEEP_CAP so the cheaper consensus terminates first and prunes the other.
+    # Adaptive cell-budget-aware doubling race so the cheaper consensus terminates first and prunes the other.
     var can_sw0 = _can_sweep(len(c0), slen, costs, mode)
     var can_sw1 = _can_sweep(len(c1), slen, costs, mode)
-    var max_wfa = _WFA_SWEEP_CAP if (can_sw0 and can_sw1) else 2048
+    var wcap0 = _wfa_sweep_cap(len(c0), slen, costs) if can_sw0 else _WFA_ADAPTIVE_MAX
+    var wcap1 = _wfa_sweep_cap(len(c1), slen, costs) if can_sw1 else _WFA_ADAPTIVE_MAX
+    var max_wfa = max(wcap0, wcap1)
+    var t_affine = limit - 1 if limit > 1 else 64
     var proved0 = lb0
     var proved1 = lb1
     var winner = -1
     var s_win = 0
-    var t = limit - 1 if limit > 1 else 64
-    while t <= max_wfa:
-        if t >= proved0:
+    var t = t_affine
+    var race_end = max(max_wfa, t_affine if limit > 1 else 0)
+    while t <= race_end:
+        var cap0_ok = (limit > 0 and t < limit) or t <= wcap0
+        if cap0_ok and t >= proved0:
             var opt0 = _distance_bounded(scratch.aligner, Span(c0), Span(seq), costs, affine, limit, mode, t)
             if opt0:
                 winner = 0
                 s_win = opt0.value()
                 break
             proved0 = max(proved0, t + 1)
-        if t >= proved1:
+        var cap1_ok = (limit > 0 and t < limit) or t <= wcap1
+        if cap1_ok and t >= proved1:
             var opt1 = _distance_bounded(scratch.aligner, Span(c1), Span(seq), costs, affine, limit, mode, t)
             if opt1:
                 winner = 1
                 s_win = opt1.value()
                 break
             proved1 = max(proved1, t + 1)
-        if t == max_wfa:
+        if t >= max_wfa:
             break
         var next_t = max(4 * t, min(proved0, proved1))
-        t = min(next_t, max_wfa) if next_t > t else max_wfa
+        if next_t <= t or 2 * next_t > max_wfa:
+            t = max_wfa
+        else:
+            t = next_t
 
     if winner >= 0:
         var cap = s_win + AMBIGUITY_MARGIN - 1
@@ -517,27 +527,37 @@ def _pick_consensus(
             limit,
             mode,
             cap,
+            proved_other,
         ) else:
             return winner
         if abs(s_win - s_other) < AMBIGUITY_MARGIN:
             return -1
         return winner if s_win < s_other else (1 - winner)
 
-    # Both exceeded WFA cap: finish with L1-resident Suzuki-Kasahara sweep (or WFA if non-sweepable).
-    var s0 = sweep_distance_two_piece(
-        Span(c0), Span(seq), costs, mode, scratch.sweep
-    ) if can_sw0 else scratch.aligner.distance(Span(c0), Span(seq), costs, mode)
-    var cap1 = s0 + AMBIGUITY_MARGIN - 1
-    if min_ext > 0 and slen + _max_gap_for_cost(costs, cap1) <= shared:
+    # Both exceeded WFA cap: sweep the consensus with the smaller proven lower bound first so it can prune the other.
+    var first = 0 if proved0 <= proved1 else 1
+    var second = 1 - first
+    var can_first = can_sw0 if first == 0 else can_sw1
+    var can_second = can_sw1 if first == 0 else can_sw0
+    var proved_second = proved1 if first == 0 else proved0
+    var s_first = _sweep_bounded_ref_slice(
+        Span(c0) if first == 0 else Span(c1), Span(seq), costs, mode, scratch.sweep
+    ) if can_first else scratch.aligner.distance(
+        Span(c0) if first == 0 else Span(c1), Span(seq), costs, mode
+    )
+    var cap_second = s_first + AMBIGUITY_MARGIN - 1
+    if min_ext > 0 and slen + _max_gap_for_cost(costs, cap_second) <= shared:
         return -1
-    if proved1 > cap1:
-        return 0
-    var s1 = sweep_distance_two_piece(
-        Span(c1), Span(seq), costs, mode, scratch.sweep
-    ) if can_sw1 else scratch.aligner.distance(Span(c1), Span(seq), costs, mode)
-    if abs(s0 - s1) < AMBIGUITY_MARGIN:
+    if proved_second > cap_second:
+        return first
+    var s_second = _sweep_bounded_ref_slice(
+        Span(c1) if first == 0 else Span(c0), Span(seq), costs, mode, scratch.sweep, cap_second
+    ) if can_second else scratch.aligner.distance(
+        Span(c1) if first == 0 else Span(c0), Span(seq), costs, mode
+    )
+    if abs(s_first - s_second) < AMBIGUITY_MARGIN:
         return -1
-    return 0 if s0 < s1 else 1
+    return first if s_first < s_second else second
 
 
 def _tally_dominant_phase_set(
