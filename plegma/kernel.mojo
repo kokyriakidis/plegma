@@ -10,7 +10,7 @@ last successor is computed; what the traceback needs is one byte per cell (where
 at nodes with several predecessors three more (which predecessor each move came from).
 """
 
-from std.bit import count_trailing_zeros
+from std.bit import count_leading_zeros, count_trailing_zeros
 from std.math import clamp, iota
 from std.memory import unsafe_memcpy
 from std.sys import simd_width_of, size_of
@@ -1158,73 +1158,143 @@ struct Workspace(Movable):
         var need_lr_always = (banded and mode != SUFFIX) or local or mode == EXTENSION
         if not replay:
             self.last_row = end_r
+        var lo_p = self.lo.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var hi_p = self.hi.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var base_of_p = self.base_of.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var waiting_p = self.waiting.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var pred_at_p = self.pred_at.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var pred_rows_p = self.pred_rows.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var trace_at_p = self.trace_at.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var choice_at_p = self.choice_at.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var slot_of_p = self.slot_of.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var left_best_p = self.left_best.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var right_best_p = self.right_best.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var nodes_p = nodes.unsafe_ptr()
+        var out_degree_p = graph.out_degree.unsafe_ptr()
+        var bases_p = graph.bases.unsafe_ptr()
+        var remaining_p = topology.remaining.unsafe_ptr()
+        var trace_p = self.trace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var arena_p = self.arena.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var slot_off_p = self.slot_off.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var slot_cap_p = self.slot_cap.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var fast_slot = -1
+        var fast_off = 0
+        var fast_cap = 0
         for r in range(r_first, end_r + 1):
             if cp_block_rows > 0 and (r - 1) % cp_block_rows == 0:
                 self._save_checkpoint[dt](r)
-            var node = nodes[r - 1]
+            var node = nodes_p[unsafe_offset=r - 1]
             var ends_here: Bool
+            var row_dead: Bool
             if full_graph:
-                var deg = graph.out_degree[node]
-                self.waiting[r] = deg
+                var deg = out_degree_p[unsafe_offset=node]
+                waiting_p[unsafe_offset=r] = deg
                 ends_here = deg == 0
+                row_dead = ends_here
             else:
                 ends_here = self._count_row_out(graph, r, node, right, row_of)
-            var p_start = self.pred_at[r]
-            var p_end = self.pred_at[r + 1]
+                row_dead = waiting_p[unsafe_offset=r] == 0
+            var p_start = pred_at_p[unsafe_offset=r]
+            var p_end = pred_at_p[unsafe_offset=r + 1]
             var single = (p_end - p_start) == 1
-            var single_p = self.pred_rows[p_start]
-            self.choice_at[r] = single_p
+            var single_p = pred_rows_p[unsafe_offset=p_start]
+            choice_at_p[unsafe_offset=r] = single_p
             var low: Int
             var high: Int
             var base_r: Int
-            var diag = m - max(0, topology.remaining[node] - base_remaining)
+            var p_lo = 0
+            var p_hi = 0
+            var diag = m - max(0, remaining_p[unsafe_offset=node] - base_remaining)
             if single:
-                var band = self._band_single(banded, mode, w, m, diag, single_p)
-                low = band[0]
-                high = band[1]
-                base_r = Int(self.base_of[single_p])
+                p_lo = Int(lo_p[unsafe_offset=single_p])
+                p_hi = Int(hi_p[unsafe_offset=single_p])
+                low = p_lo
+                high = min(p_hi + 1, m)
+                var reach_low = low
+                var reach_high = high
+                if banded:
+                    match mode:
+                        case == PREFIX:
+                            var left_b = Int(left_best_p[unsafe_offset=single_p]) + 1
+                            var right_b = Int(right_best_p[unsafe_offset=single_p]) + 1
+                            low = max(low, left_b - w)
+                            high = min(high, right_b + w)
+                        case == SUFFIX:
+                            low = max(low, diag - w)
+                            high = min(high, diag + w)
+                        case _:
+                            var left_b = Int(left_best_p[unsafe_offset=single_p]) + 1
+                            var right_b = Int(right_best_p[unsafe_offset=single_p]) + 1
+                            low = max(low, min(left_b, diag) - w)
+                            high = min(high, max(right_b, diag) + w)
+                low = clamp(low, reach_low, reach_high)
+                high = max(min(high, reach_high), low)
+                base_r = Int(base_of_p[unsafe_offset=single_p])
             else:
                 self.preds.clear()
                 for k in range(p_start, p_end):
-                    self.preds.append(self.pred_rows[k])
+                    self.preds.append(pred_rows_p[unsafe_offset=k])
                 var band = self._band(banded, mode, w, m, diag)
                 low = band[0]
                 high = band[1]
-                base_r = Int(self.base_of[single_p])
+                base_r = Int(base_of_p[unsafe_offset=single_p])
                 for p in self.preds:
-                    base_r = max(base_r, Int(self.base_of[p]))
-            self.lo[r] = Int32(low)
-            self.hi[r] = Int32(high)
+                    base_r = max(base_r, Int(base_of_p[unsafe_offset=p]))
+            lo_p[unsafe_offset=r] = Int32(low)
+            hi_p[unsafe_offset=r] = Int32(high)
             var span = high - low + 1
             cells += span
             if rebasing and (
                 not _rebased_span_fits(scoring, span + V)
                 or (stopping and (span + V) * Int(scoring.match_score) >= 32000)
             ):
+                if fast_slot >= 0:
+                    self._release_slot(fast_slot)
                 self.trace.resize(unsafe_uninit_length=trace_len)
                 return False
             var stride = span + 2 * V
-            var slot = self._claim(r, BYTES * 3 * stride)
-            var row = self._row_ptr[dt](slot)
+            var need_bytes = BYTES * 3 * stride
+            var slot: Int
+            var off: Int
+            if fast_slot >= 0 and fast_cap >= need_bytes:
+                slot = fast_slot
+                off = fast_off
+                fast_slot = -1
+                slot_of_p[unsafe_offset=r] = Int32(slot)
+            else:
+                slot = self._claim_slow(r, need_bytes, fast_slot)
+                arena_p = self.arena.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                slot_off_p = self.slot_off.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                slot_cap_p = self.slot_cap.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                off = slot_off_p[unsafe_offset=slot]
+            var row = arena_p.unsafe_offset(off).unsafe_bitcast[S]()
             var h = row.unsafe_offset(V)
             var d1 = row.unsafe_offset(stride + V)
             var d2 = row.unsafe_offset(2 * stride + V)
-            var letters = profile.unsafe_offset(Int(encode_base(graph.bases[node])) * width)
+            var letters = profile.unsafe_offset(Int(encode_base(bases_p[unsafe_offset=node])) * width)
             var zero = S(clamp(-base_r, Int(NEG), 30000))
             var tbase = 0 if discard_trace else trace_len
-            self.trace_at[r] = tbase - low
+            trace_at_p[unsafe_offset=r] = tbase - low
             var need = tbase + span + V
             if need > trace_cap:
                 var grow = trace_cap // 4 if trace_cap >= 16 * 1024 * 1024 else max(trace_cap // 2, 4096)
                 var new_cap = max(trace_cap + grow, need)
                 self.trace.resize(unsafe_uninit_length=new_cap)
                 trace_cap = new_cap
-            var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase).unsafe_origin_cast[MutUntrackedOrigin]()
+                trace_p = self.trace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            var bytes = trace_p.unsafe_offset(tbase)
             scan.begin(span)
             var first_vec: SIMD[dt, V]
+            var p_slot = -1
+            var p_off = 0
             if single:
-                first_vec = self._single_pred_row[dt, convex, local, stopping](
-                    row, stride, low, span, single_p, letters, free_start, zero, scan, bytes
+                p_slot = Int(slot_of_p[unsafe_offset=single_p])
+                p_off = slot_off_p[unsafe_offset=p_slot]
+                var prow = arena_p.unsafe_offset(p_off).unsafe_bitcast[S]()
+                var pstride = p_hi - p_lo + 1 + 2 * V
+                var shift = low - p_lo
+                first_vec = Self._single_pred_row[dt, convex, local, stopping](
+                    row, stride, low, span, prow, pstride, shift, letters, free_start, zero, scan, bytes
                 )
                 _fill[dt](d1.unsafe_offset(span), V)
                 comptime if convex:
@@ -1247,22 +1317,64 @@ struct Workspace(Movable):
                 )
                 lb = low + lr[0]
                 rb = low + lr[1]
-                self.left_best[r] = Int32(lb)
-                self.right_best[r] = Int32(rb)
+                left_best_p[unsafe_offset=r] = Int32(lb)
+                right_best_p[unsafe_offset=r] = Int32(rb)
             var reached_floor = Int(NEG) + 500 if rebasing else Int(NEG) // 2
             Self._offer_row_end[dt](mode, r, low, high, m, base_r, ends_here, row_best, lb, rb, h, end, reached_floor)
             var shift = Self._rebase_row[dt, convex](row_best, h, d1, d2, span, reached_floor) if rebasing else 0
-            self.base_of[r] = Int32(base_r + shift)
+            base_of_p[unsafe_offset=r] = Int32(base_r + shift)
             if single:
-                self._release_single(r, single_p, stopping)
+                var wp = waiting_p[unsafe_offset=single_p] - 1
+                waiting_p[unsafe_offset=single_p] = wp
+                if wp == 0:
+                    slot_of_p[unsafe_offset=single_p] = -1
+                    fast_slot = p_slot
+                    fast_off = p_off
+                    fast_cap = slot_cap_p[unsafe_offset=p_slot]
+                    comptime if stopping:
+                        _drop(self.open, single_p)
+                if row_dead:
+                    slot_of_p[unsafe_offset=r] = -1
+                    if fast_slot < 0:
+                        fast_slot = slot
+                        fast_off = off
+                        fast_cap = slot_cap_p[unsafe_offset=slot]
+                    else:
+                        self._release_slot(slot)
             else:
-                self._release(r, stopping)
+                var np = len(self.preds)
+                var preds_p = self.preds.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                for k in range(np):
+                    var p = preds_p[unsafe_offset=k]
+                    var wp = waiting_p[unsafe_offset=p] - 1
+                    waiting_p[unsafe_offset=p] = wp
+                    if wp == 0:
+                        var ps = Int(slot_of_p[unsafe_offset=p])
+                        slot_of_p[unsafe_offset=p] = -1
+                        if fast_slot < 0:
+                            fast_slot = ps
+                            fast_off = slot_off_p[unsafe_offset=ps]
+                            fast_cap = slot_cap_p[unsafe_offset=ps]
+                        else:
+                            self._release_slot(ps)
+                        comptime if stopping:
+                            _drop(self.open, p)
+                if row_dead:
+                    slot_of_p[unsafe_offset=r] = -1
+                    if fast_slot < 0:
+                        fast_slot = slot
+                        fast_off = off
+                        fast_cap = slot_cap_p[unsafe_offset=slot]
+                    else:
+                        self._release_slot(slot)
             comptime if stopping:
                 if not replay:
                     var top = self._update_stopping[dt](r, low, m, base_r, scoring.match_score, scan.reach)
                     if end.reached and top <= end.score:
                         self.last_row = r
                         break
+        if fast_slot >= 0:
+            self._release_slot(fast_slot)
         if not discard_trace:
             self.trace.resize(unsafe_uninit_length=trace_len)
         return True
@@ -1410,23 +1522,25 @@ struct Workspace(Movable):
         self._keep_choices[dt](r, span)
         return done0[0]
 
+    @staticmethod
     @inline(.always)
     def _single_pred_row[
         dt: DType, convex: Bool, local: Bool, stopping: Bool
     ](
-        self,
         row: MutPointer[Scalar[dt], _],
         stride: Int,
         low: Int,
         span: Int,
-        p: Int,
+        prow: ImmPointer[Scalar[dt], _],
+        pstride: Int,
+        shift: Int,
         letters: ImmPointer[Scalar[dt], _],
         free_start: Bool,
         zero: Scalar[dt],
         mut scan: _RowScan[dt, simd_width_of[dt](), convex, local, stopping],
         bytes: MutPointer[UInt8, _],
     ) -> SIMD[dt, simd_width_of[dt]()]:
-        """Fused diagonal/deletions + insertion scan for a row with one predecessor `p` (~90% of nodes), keeping
+        """Fused diagonal/deletions + insertion scan for a row with one predecessor (~90% of nodes), keeping
         `here` and `packed` in SIMD registers with zero `self.aux` traffic."""
         comptime V = simd_width_of[dt]()
         comptime S = Scalar[dt]
@@ -1442,12 +1556,9 @@ struct Workspace(Movable):
         var e2 = scan.e2
         # Only h[-1] (row[V - 1]) is ever read from leading sentinels (by a successor with shift == 0).
         row[unsafe_offset=V - 1] = _neg[dt]()
-        var pstride = Int(self.hi[p]) - Int(self.lo[p]) + 1 + 2 * V
-        var prow = self.arena.unsafe_ptr().unsafe_offset(self.slot_off[Int(self.slot_of[p])]).unsafe_bitcast[S]()
         var ph = prow.unsafe_offset(V)
         var pd1 = prow.unsafe_offset(pstride + V)
         var pd2 = prow.unsafe_offset(2 * pstride + V)
-        var shift = low - Int(self.lo[p])
 
         var from_h0 = ph.unsafe_load[width=V](shift)
         var open1_0 = from_h0 - gap1
@@ -1740,32 +1851,11 @@ struct Workspace(Movable):
                 c[unsafe_offset=3 * at + 1] = UInt16(pick_d1[unsafe_offset=at])
                 c[unsafe_offset=3 * at + 2] = UInt16(pick_d2[unsafe_offset=at])
 
-    @inline(.always)
-    def _release_single(mut self, row: Int, p: Int, stopping: Bool):
-        self.waiting[p] -= 1
-        if self.waiting[p] == 0:
-            self._release_slot(Int(self.slot_of[p]))
-            self.slot_of[p] = -1
-            if stopping:
-                _drop(self.open, p)
-        if self.waiting[row] == 0:
-            self._release_slot(Int(self.slot_of[row]))
-            self.slot_of[row] = -1
-
-    @inline(.always)
-    def _release(mut self, row: Int, stopping: Bool):
-        """After `row`: the rows no successor still needs (its predecessors it was the last to read, itself if it
-        feeds none) give their memory back, and, `stopping`, leave the `open` rows."""
-        for p in self.preds:
-            self.waiting[p] -= 1
-            if self.waiting[p] == 0:
-                self._release_slot(Int(self.slot_of[p]))
-                self.slot_of[p] = -1
-                if stopping:
-                    _drop(self.open, p)
-        if self.waiting[row] == 0:
-            self._release_slot(Int(self.slot_of[row]))
-            self.slot_of[row] = -1
+    def _claim_slow(mut self, row: Int, bytes: Int, mut fast_slot: Int) -> Int:
+        if fast_slot >= 0:
+            self._release_slot(fast_slot)
+            fast_slot = -1
+        return self._claim(row, bytes)
 
     def _reset[dt: DType](mut self, n: Int, query: Span[UInt8, _], scoring: Scoring):
         """The workspace's arrays sized to `n` rows and `query` (whatever an earlier alignment left is overwritten
@@ -1926,31 +2016,6 @@ struct Workspace(Movable):
         self.waiting[0] = wait0
 
     @inline(.always)
-    def _band_single(self, banded: Bool, mode: Int, w: Int, m: Int, diagonal: Int, p: Int) -> Tuple[Int, Int]:
-        var low = Int(self.lo[p])
-        var high = min(Int(self.hi[p]) + 1, m)
-        var reach_low = low
-        var reach_high = high
-        if banded:
-            match mode:
-                case == PREFIX:
-                    var left = Int(self.left_best[p]) + 1
-                    var right = Int(self.right_best[p]) + 1
-                    low = max(low, left - w)
-                    high = min(high, right + w)
-                case == SUFFIX:
-                    low = max(low, diagonal - w)
-                    high = min(high, diagonal + w)
-                case _:
-                    var left = Int(self.left_best[p]) + 1
-                    var right = Int(self.right_best[p]) + 1
-                    low = max(low, min(left, diagonal) - w)
-                    high = min(high, max(right, diagonal) + w)
-        low = clamp(low, reach_low, reach_high)
-        high = max(min(high, reach_high), low)
-        return (low, high)
-
-    @inline(.always)
     def _band(self, banded: Bool, mode: Int, w: Int, m: Int, diagonal: Int) -> Tuple[Int, Int]:
         """The query positions [low, high] of the row whose predecessors are `preds`: the cells some predecessor
         reaches, cut, when `banded`, to `w` either side of the predecessors' best cells and of `diagonal` (where the
@@ -1987,12 +2052,8 @@ struct Workspace(Movable):
     @staticmethod
     @inline(.always)
     def _cap_bucket(bytes: Int) -> Int:
-        var b = 0
-        var cap = 256
-        while cap < bytes and b < 31:
-            cap <<= 1
-            b += 1
-        return b
+        var x = UInt64(bytes - 1) if bytes > 256 else UInt64(255)
+        return min(31, 56 - Int(count_leading_zeros(x)))
 
     @inline(.always)
     def _release_slot(mut self, slot: Int):
