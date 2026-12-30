@@ -2,7 +2,8 @@
 
 from std.bit import count_leading_zeros, count_trailing_zeros
 from std.builtin.globals import global_constant
-from std.memory import bitcast
+from std.math import iota
+from std.memory import bitcast, pack_bits
 
 from .seeds import K, ReferenceIndex, Seed, collect_anchors, radix_sort, sorted_seeds
 
@@ -50,91 +51,264 @@ struct _Top(ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 comptime _ABSENT = _Top(pri=-1e300, leaf=-1)
+comptime _EMPTY_PRI = Float64(-1e308)
+"""Internal absent sentinel strictly below `_ABSENT.pri` (`-1e300`)."""
+
+
+@inline(.always)
+def _highest_eq8(v: SIMD[DType.float64, 8], target: Float64) -> Int:
+    """Highest lane index in `0..7` where `v[lane] == target` (at least one lane matches)."""
+    var m = pack_bits(v.eq(SIMD[DType.float64, 8](target)))
+    return 7 - Int(count_leading_zeros(m))
+
+
+@inline(.always)
+def _reduce_max8(v: SIMD[DType.float64, 8]) -> Float64:
+    """Branchless horizontal max of 8 finite `Float64` priorities without NaN checks."""
+    var lo4 = v.slice[4, offset=0]()
+    var hi4 = v.slice[4, offset=4]()
+    var m4 = hi4.gt(lo4).select(hi4, lo4)
+    var lo2 = m4.slice[2, offset=0]()
+    var hi2 = m4.slice[2, offset=2]()
+    var m2 = hi2.gt(lo2).select(hi2, lo2)
+    return m2[1] if m2[1] > m2[0] else m2[0]
+
+
+@inline(.always)
+def _mask_ge8(v: SIMD[DType.float64, 8], lo_lane: Int) -> SIMD[DType.float64, 8]:
+    var idx = iota[DType.int8, 8]()
+    return idx.ge(SIMD[DType.int8, 8](Int8(lo_lane))).select(v, SIMD[DType.float64, 8](_EMPTY_PRI))
+
+
+@inline(.always)
+def _mask_lt8(v: SIMD[DType.float64, 8], hi_lane: Int) -> SIMD[DType.float64, 8]:
+    var idx = iota[DType.int8, 8]()
+    return idx.lt(SIMD[DType.int8, 8](Int8(hi_lane))).select(v, SIMD[DType.float64, 8](_EMPTY_PRI))
+
+
+@inline(.always)
+def _mask_range8(v: SIMD[DType.float64, 8], lo_lane: Int, hi_lane: Int) -> SIMD[DType.float64, 8]:
+    var idx = iota[DType.int8, 8]()
+    var ok = idx.ge(SIMD[DType.int8, 8](Int8(lo_lane))) & idx.lt(SIMD[DType.int8, 8](Int8(hi_lane)))
+    return ok.select(v, SIMD[DType.float64, 8](_EMPTY_PRI))
 
 
 struct _MaxTree(Movable):
-    """A segment tree over the leaves (the anchors in (query end, index) order) holding each present leaf's RMQ
-    priority: a node keeps the greatest (priority, leaf), i.e. ties to the greater (query end, index)."""
+    """An 8-ary cache-line-aligned segment tree over the leaves (the anchors in (query end, index) order) holding each
+    present leaf's RMQ priority: level 0 stores 64-byte `SIMD[Float64, 8]` priority blocks with implicit leaf indices,
+    and internal levels store `SIMD[Float64, 8]` block maxima plus compact `Int32` winning leaves (ties broken to the
+    greater leaf index)."""
 
-    var size: Int
-    var top: List[_Top]
+    var n_levels: Int
+    var int_blk_off: List[Int]
+    var l0: List[SIMD[DType.float64, 8]]
+    var int_pri: List[SIMD[DType.float64, 8]]
+    var int_leaf: List[Int32]
 
     def __init__(out self, n: Int):
-        self.size = 1
-        while self.size < n:
-            self.size <<= 1
-        self.top = List[_Top](length=2 * self.size, fill=_ABSENT)
+        self.int_blk_off = List[Int](capacity=12)
+        self.int_blk_off.append(0)
+        var cnt = max(n, 1)
+        var nb0 = (cnt + 7) >> 3
+        self.l0 = List[SIMD[DType.float64, 8]](length=nb0, fill=SIMD[DType.float64, 8](_EMPTY_PRI))
+        if nb0 <= 1:
+            self.n_levels = 1
+            self.int_pri = List[SIMD[DType.float64, 8]]()
+            self.int_leaf = List[Int32]()
+            return
+        var total_int = 0
+        var lvl = 1
+        cnt = nb0
+        while True:
+            self.int_blk_off.append(total_int)
+            var nb = (cnt + 7) >> 3
+            total_int += nb
+            lvl += 1
+            if nb <= 1:
+                break
+            cnt = nb
+        self.n_levels = lvl
+        self.int_pri = List[SIMD[DType.float64, 8]](length=total_int, fill=SIMD[DType.float64, 8](_EMPTY_PRI))
+        self.int_leaf = List[Int32](length=total_int << 3, fill=-1)
+
+    def _recompute_ancestors(mut self, leaf: Int):
+        """Recompute internal ancestors of `leaf` while they still hold `leaf`."""
+        if self.n_levels <= 1:
+            return
+        var b0 = self.l0.unsafe_ptr()
+        var bi = self.int_pri.unsafe_ptr()
+        var pi = bi.unsafe_bitcast[Float64]()
+        var lp = self.int_leaf.unsafe_ptr()
+        var op = self.int_blk_off.unsafe_ptr()
+        var l32 = Int32(leaf)
+        var blk = leaf >> 3
+        if lp[unsafe_offset=blk] != l32:
+            return
+        var v0 = b0[unsafe_offset=blk]
+        var mx = _reduce_max8(v0)
+        pi[unsafe_offset=blk] = mx
+        lp[unsafe_offset=blk] = Int32(-1) if mx == _EMPTY_PRI else Int32((blk << 3) + _highest_eq8(v0, mx))
+        var idx = blk
+        for lvl in range(2, self.n_levels):
+            blk = idx >> 3
+            var po = (op[unsafe_offset=lvl] << 3) + blk
+            if lp[unsafe_offset=po] != l32:
+                return
+            var child_blk = op[unsafe_offset=lvl - 1] + blk
+            var vc = bi[unsafe_offset=child_blk]
+            mx = _reduce_max8(vc)
+            pi[unsafe_offset=po] = mx
+            if mx == _EMPTY_PRI:
+                lp[unsafe_offset=po] = Int32(-1)
+            else:
+                var k = _highest_eq8(vc, mx)
+                lp[unsafe_offset=po] = lp[unsafe_offset=(child_blk << 3) + k]
+            idx = blk
 
     def set(mut self, leaf: Int, top: _Top):
-        var p = self.top.unsafe_ptr()
-        var m = leaf + self.size
-        p[unsafe_offset=m] = top
-        m >>= 1
-        while m > 0:
-            var l = p[unsafe_offset=2 * m]
-            var r = p[unsafe_offset=2 * m + 1]
-            var best = l if l >= r else r
-            if best.leaf == p[unsafe_offset=m].leaf and best.pri == p[unsafe_offset=m].pri:
-                return
-            p[unsafe_offset=m] = best
-            m >>= 1
+        if top.leaf < 0:
+            self.remove(leaf)
+            return
+        var p0 = self.l0.unsafe_ptr().unsafe_bitcast[Float64]()
+        var old_pri = p0[unsafe_offset=leaf]
+        if top.pri < old_pri:
+            p0[unsafe_offset=leaf] = top.pri
+            self._recompute_ancestors(leaf)
+        elif top.pri > old_pri:
+            self.insert(leaf, top)
 
     def insert(mut self, leaf: Int, top: _Top):
         """Insert `top` into an absent leaf (monotonic increase from `_ABSENT`)."""
-        var p = self.top.unsafe_ptr()
-        var m = leaf + self.size
-        p[unsafe_offset=m] = top
-        m >>= 1
-        while m > 0:
-            var cur_pri = p[unsafe_offset=m].pri
-            if cur_pri > top.pri:
+        var p0 = self.l0.unsafe_ptr().unsafe_bitcast[Float64]()
+        var pri = top.pri
+        p0[unsafe_offset=leaf] = pri
+        if self.n_levels <= 1:
+            return
+        var pi = self.int_pri.unsafe_ptr().unsafe_bitcast[Float64]()
+        var lp = self.int_leaf.unsafe_ptr()
+        var op = self.int_blk_off.unsafe_ptr()
+        var l32 = Int32(leaf)
+        var idx = leaf
+        for lvl in range(1, self.n_levels):
+            idx >>= 3
+            var o = (op[unsafe_offset=lvl] << 3) + idx
+            var cur = pi[unsafe_offset=o]
+            if cur > pri:
                 return
-            if cur_pri == top.pri and p[unsafe_offset=m].leaf >= top.leaf:
+            if cur == pri and lp[unsafe_offset=o] >= l32:
                 return
-            p[unsafe_offset=m] = top
-            m >>= 1
+            pi[unsafe_offset=o] = pri
+            lp[unsafe_offset=o] = l32
 
     def remove(mut self, leaf: Int):
         """Reset a present leaf to `_ABSENT`, walking up only while parent holds `leaf`."""
-        var p = self.top.unsafe_ptr()
-        var c = leaf + self.size
-        p[unsafe_offset=c] = _ABSENT
-        if c <= 1:
-            return
-        var parent = c >> 1
-        if p[unsafe_offset=parent].leaf != leaf:
-            return
-        var cur = p[unsafe_offset=c ^ 1]
-        p[unsafe_offset=parent] = cur
-        c = parent
-        while c > 1:
-            parent = c >> 1
-            if p[unsafe_offset=parent].leaf != leaf:
-                return
-            var sib = p[unsafe_offset=c ^ 1]
-            if sib.pri > cur.pri or (sib.pri == cur.pri and sib.leaf >= cur.leaf):
-                cur = sib
-            p[unsafe_offset=parent] = cur
-            c = parent
+        self.l0.unsafe_ptr().unsafe_bitcast[Float64]()[unsafe_offset=leaf] = _EMPTY_PRI
+        self._recompute_ancestors(leaf)
 
     def best(self, lo: Int, hi: Int) -> Int:
         """The greatest present leaf of leaves [lo, hi), -1 for none."""
-        var p = self.top.unsafe_ptr()
-        var best = _ABSENT
-        var a = lo + self.size
-        var b = hi + self.size
-        while a < b:
-            if a & 1:
-                if p[unsafe_offset=a] >= best:
-                    best = p[unsafe_offset=a]
-                a += 1
-            if b & 1:
-                b -= 1
-                if p[unsafe_offset=b] >= best:
-                    best = p[unsafe_offset=b]
-            a >>= 1
-            b >>= 1
-        return best.leaf
+        if lo >= hi:
+            return -1
+        var b0 = self.l0.unsafe_ptr()
+        var ab = lo >> 3
+        var bb = (hi - 1) >> 3
+        if ab == bb:
+            var v = _mask_range8(b0[unsafe_offset=ab], lo & 7, ((hi - 1) & 7) + 1)
+            var mx = _reduce_max8(v)
+            if mx == _EMPTY_PRI:
+                return -1
+            return (ab << 3) + _highest_eq8(v, mx)
+
+        var left_pri = _EMPTY_PRI
+        var left_lvl = -1
+        var left_blk = 0
+        var left_v = SIMD[DType.float64, 8](_EMPTY_PRI)
+        var right_pri = _EMPTY_PRI
+        var right_lvl = -1
+        var right_blk = 0
+        var right_v = SIMD[DType.float64, 8](_EMPTY_PRI)
+
+        var a: Int
+        if (lo & 7) != 0:
+            left_v = _mask_ge8(b0[unsafe_offset=ab], lo & 7)
+            left_pri = _reduce_max8(left_v)
+            left_lvl = 0
+            left_blk = ab
+            a = ab + 1
+        else:
+            a = ab
+        if (hi & 7) != 0:
+            var rb = hi >> 3
+            right_v = _mask_lt8(b0[unsafe_offset=rb], hi & 7)
+            right_pri = _reduce_max8(right_v)
+            right_lvl = 0
+            right_blk = rb
+        var b = hi >> 3
+
+        var op = self.int_blk_off.unsafe_ptr()
+        if a < b:
+            var bi = self.int_pri.unsafe_ptr()
+            for lvl in range(1, self.n_levels):
+                var base = op[unsafe_offset=lvl]
+                ab = a >> 3
+                bb = (b - 1) >> 3
+                if ab == bb:
+                    var v = _mask_range8(bi[unsafe_offset=base + ab], a & 7, ((b - 1) & 7) + 1)
+                    var mx = _reduce_max8(v)
+                    if mx >= left_pri:
+                        left_pri = mx
+                        left_lvl = lvl
+                        left_blk = ab
+                        left_v = v
+                    break
+                if (a & 7) != 0:
+                    var v = _mask_ge8(bi[unsafe_offset=base + ab], a & 7)
+                    var mx = _reduce_max8(v)
+                    if mx >= left_pri:
+                        left_pri = mx
+                        left_lvl = lvl
+                        left_blk = ab
+                        left_v = v
+                    a = ab + 1
+                else:
+                    a = ab
+                if (b & 7) != 0:
+                    var rb = b >> 3
+                    var v = _mask_lt8(bi[unsafe_offset=base + rb], b & 7)
+                    var mx = _reduce_max8(v)
+                    if mx > right_pri:
+                        right_pri = mx
+                        right_lvl = lvl
+                        right_blk = rb
+                        right_v = v
+                b >>= 3
+                if a >= b:
+                    break
+
+        var win_pri: Float64
+        var win_lvl: Int
+        var win_blk: Int
+        var win_v: SIMD[DType.float64, 8]
+        if right_pri >= left_pri:
+            win_pri = right_pri
+            win_lvl = right_lvl
+            win_blk = right_blk
+            win_v = right_v
+        else:
+            win_pri = left_pri
+            win_lvl = left_lvl
+            win_blk = left_blk
+            win_v = left_v
+
+        if win_pri == _EMPTY_PRI:
+            return -1
+
+        var k = _highest_eq8(win_v, win_pri)
+        var node = (win_blk << 3) + k
+        if win_lvl == 0:
+            return node
+        var o = (op[unsafe_offset=win_lvl] << 3) + node
+        return Int(self.int_leaf.unsafe_ptr()[unsafe_offset=o])
 
 
 struct _Present(Movable):
