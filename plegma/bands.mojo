@@ -7,6 +7,7 @@ repeat periods a whole unit is edited by (`_periods`)."""
 from std.atomic import Atomic
 from std.math import iota
 from std.memory import unsafe_memset
+from std.sys import simd_width_of
 
 from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
@@ -1212,8 +1213,53 @@ def _down[k: Int](v: SIMD[DType.int32, LANES]) -> SIMD[DType.int32, LANES]:
     return v.join(SIMD[DType.int32, LANES](FAR)).slice[LANES, offset=k]()
 
 
+@inline(.always)
+def _up_w[k: Int, W: Int](v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """`v` moved `k` lanes up (lane i + k holds lane i), `FAR` below."""
+    return SIMD[DType.int32, W](FAR).join(v).slice[W, offset=W - k]()
+
+
+@inline(.always)
+def _down_w[k: Int, W: Int](v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """`v` moved `k` lanes down (lane i holds lane i + k), `FAR` above."""
+    return v.join(SIMD[DType.int32, W](FAR)).slice[W, offset=k]()
+
+
+@inline(.always)
+def _prefix_min_up[W: Int](var y: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Inclusive running minimum from lane 0 to lane W - 1."""
+    comptime if W >= 2:
+        y = min(y, _up_w[1, W](y))
+    comptime if W >= 4:
+        y = min(y, _up_w[2, W](y))
+    comptime if W >= 8:
+        y = min(y, _up_w[4, W](y))
+    comptime if W >= 16:
+        y = min(y, _up_w[8, W](y))
+    comptime if W >= 32:
+        y = min(y, _up_w[16, W](y))
+    return y
+
+
+@inline(.always)
+def _prefix_min_down[W: Int](var y: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Inclusive running minimum from lane W - 1 down to lane 0."""
+    comptime if W >= 2:
+        y = min(y, _down_w[1, W](y))
+    comptime if W >= 4:
+        y = min(y, _down_w[2, W](y))
+    comptime if W >= 8:
+        y = min(y, _down_w[4, W](y))
+    comptime if W >= 16:
+        y = min(y, _down_w[8, W](y))
+    comptime if W >= 32:
+        y = min(y, _down_w[16, W](y))
+    return y
+
+
 def _forward_column(mut forward: List[Int32], bands: _Bands, c: Int, seq: List[UInt8], letter: UInt8, first: Int):
     """Forward column c + 1 from column c."""
+    comptime W = simd_width_of[DType.int32]()
     var lo = bands.low[c + 1]
     var hi = bands.high[c + 1]
     var at = bands.start[c + 1]
@@ -1225,33 +1271,54 @@ def _forward_column(mut forward: List[Int32], bands: _Bands, c: Int, seq: List[U
     var core_lo = max(lo, before_lo + 1, first + 1)
     var core_hi = min(hi, before_hi)
     var j = lo
-    while j <= hi:
-        if j >= core_lo and j + LANES - 1 <= core_hi:
-            var beside = cells.unsafe_load[width=LANES](before_at + j - before_lo)
-            var diagonal = cells.unsafe_load[width=LANES](before_at + j - 1 - before_lo)
-            var differ = letters.unsafe_load[width=LANES](j - 1).ne(letter).cast[DType.int32]()
-            cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
-            j += LANES
-            continue
+    var pre_hi = min(hi, core_lo - 1)
+    while j <= pre_hi:
         var v = bands.at(forward, c, j) + 1
         if j > first:
-            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if seq[j - 1] != letter else 0))
+            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if letters[unsafe_offset=j - 1] != letter else 0))
         cells[unsafe_offset=at + j - lo] = v
         j += 1
-    var lane = iota[DType.int32, LANES]()
-    var above_y = FAR
+    while j + W - 1 <= core_hi:
+        var beside = cells.unsafe_load[width=W](before_at + j - before_lo)
+        var diagonal = cells.unsafe_load[width=W](before_at + j - 1 - before_lo)
+        var differ = letters.unsafe_load[width=W](j - 1).ne(letter).cast[DType.int32]()
+        cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
+        j += W
+    while j <= core_hi:
+        var beside = cells[unsafe_offset=before_at + j - before_lo] + 1
+        var diagonal = cells[unsafe_offset=before_at + j - 1 - before_lo] + Int32(
+            1 if letters[unsafe_offset=j - 1] != letter else 0
+        )
+        cells[unsafe_offset=at + j - lo] = min(beside, diagonal)
+        j += 1
+    while j <= hi:
+        var v = bands.at(forward, c, j) + 1
+        if j > first:
+            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if letters[unsafe_offset=j - 1] != letter else 0))
+        cells[unsafe_offset=at + j - lo] = v
+        j += 1
+    var lane = iota[DType.int32, W]()
+    var above_v = SIMD[DType.int32, W](FAR)
     j = lo
-    while j + LANES - 1 <= hi:
-        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
-        var y = cells.unsafe_load[width=LANES](at + j - lo) - offs
-        var prev_y = above_y
-        y = min(y, _up[1](y))
-        y = min(y, _up[2](y))
-        y = min(y, _up[4](y))
-        above_y = min(prev_y, y[LANES - 1])
-        y = min(y, SIMD[DType.int32, LANES](prev_y))
+    var offs = SIMD[DType.int32, W](Int32(lo)) + lane
+    while j + W - 1 <= hi:
+        var y = _prefix_min_up[W](cells.unsafe_load[width=W](at + j - lo) - offs)
+        y = min(y, above_v)
+        above_v = SIMD[DType.int32, W](y[W - 1])
         cells.unsafe_store(at + j - lo, y + offs)
-        j += LANES
+        offs += Int32(W)
+        j += W
+    var above_y = above_v[0]
+    comptime if W >= 16:
+        comptime HW = W // 2
+        if j + HW - 1 <= hi:
+            var h_offs = SIMD[DType.int32, HW](Int32(j)) + iota[DType.int32, HW]()
+            var y = _prefix_min_up[HW](cells.unsafe_load[width=HW](at + j - lo) - h_offs)
+            var prev_y = above_y
+            above_y = min(prev_y, y[HW - 1])
+            y = min(y, SIMD[DType.int32, HW](prev_y))
+            cells.unsafe_store(at + j - lo, y + h_offs)
+            j += HW
     while j <= hi:
         var y_cur = min(cells[unsafe_offset=at + j - lo] - Int32(j), above_y)
         cells[unsafe_offset=at + j - lo] = y_cur + Int32(j)
@@ -1271,6 +1338,7 @@ def _backward_column(
     free_end: Bool,
 ):
     """Backward column c from column c + 1."""
+    comptime W = simd_width_of[DType.int32]()
     var lo = bands.low[c]
     var hi = bands.high[c]
     var at = bands.start[c]
@@ -1282,35 +1350,56 @@ def _backward_column(
     var core_lo = max(lo, after_lo)
     var core_hi = min(hi, after_hi - 1, last - 1)
     var j = lo
-    while j <= hi:
-        if j >= core_lo and j + LANES - 1 <= core_hi:
-            var beside = cells.unsafe_load[width=LANES](after_at + j - after_lo)
-            var diagonal = cells.unsafe_load[width=LANES](after_at + j + 1 - after_lo)
-            var differ = letters.unsafe_load[width=LANES](j).ne(letter).cast[DType.int32]()
-            cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
-            j += LANES
-            continue
+    var pre_hi = min(hi, core_lo - 1)
+    while j <= pre_hi:
         var v = bands.at(backward, c + 1, j) + 1
         if j < last:
-            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if seq[j] != letter else 0))
+            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if letters[unsafe_offset=j] != letter else 0))
+        cells[unsafe_offset=at + j - lo] = v
+        j += 1
+    while j + W - 1 <= core_hi:
+        var beside = cells.unsafe_load[width=W](after_at + j - after_lo)
+        var diagonal = cells.unsafe_load[width=W](after_at + j + 1 - after_lo)
+        var differ = letters.unsafe_load[width=W](j).ne(letter).cast[DType.int32]()
+        cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
+        j += W
+    while j <= core_hi:
+        var beside = cells[unsafe_offset=after_at + j - after_lo] + 1
+        var diagonal = cells[unsafe_offset=after_at + j + 1 - after_lo] + Int32(
+            1 if letters[unsafe_offset=j] != letter else 0
+        )
+        cells[unsafe_offset=at + j - lo] = min(beside, diagonal)
+        j += 1
+    while j <= hi:
+        var v = bands.at(backward, c + 1, j) + 1
+        if j < last:
+            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if letters[unsafe_offset=j] != letter else 0))
         cells[unsafe_offset=at + j - lo] = v
         j += 1
     if free_end and hi == last:
         cells[unsafe_offset=at + hi - lo] = 0
-    var lane = iota[DType.int32, LANES]()
-    var below_y = FAR
+    var lane = iota[DType.int32, W]()
+    var below_v = SIMD[DType.int32, W](FAR)
     j = hi + 1
-    while j - LANES >= lo:
-        j -= LANES
-        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
-        var y = cells.unsafe_load[width=LANES](at + j - lo) + offs
-        var prev_y = below_y
-        y = min(y, _down[1](y))
-        y = min(y, _down[2](y))
-        y = min(y, _down[4](y))
-        below_y = min(prev_y, y[0])
-        y = min(y, SIMD[DType.int32, LANES](prev_y))
+    var offs = SIMD[DType.int32, W](Int32(j - W)) + lane
+    while j - W >= lo:
+        j -= W
+        var y = _prefix_min_down[W](cells.unsafe_load[width=W](at + j - lo) + offs)
+        y = min(y, below_v)
+        below_v = SIMD[DType.int32, W](y[0])
         cells.unsafe_store(at + j - lo, y - offs)
+        offs -= Int32(W)
+    var below_y = below_v[0]
+    comptime if W >= 16:
+        comptime HW = W // 2
+        if j - HW >= lo:
+            j -= HW
+            var h_offs = SIMD[DType.int32, HW](Int32(j)) + iota[DType.int32, HW]()
+            var y = _prefix_min_down[HW](cells.unsafe_load[width=HW](at + j - lo) + h_offs)
+            var prev_y = below_y
+            below_y = min(prev_y, y[0])
+            y = min(y, SIMD[DType.int32, HW](prev_y))
+            cells.unsafe_store(at + j - lo, y - h_offs)
     while j > lo:
         j -= 1
         var y_cur = min(cells[unsafe_offset=at + j - lo] + Int32(j), below_y)

@@ -7,6 +7,8 @@ own column. An MSA's rows make a graph directly (`from_msa`).
 """
 
 
+from std.sys import simd_width_of
+
 from .cigar import GAP
 
 
@@ -250,34 +252,74 @@ struct Graph(Movable, Sized):
         self.names.append(name)
         return len(self.paths) - 1
 
+    def topo_order_into(self, mut order: List[Int], mut incoming: List[Int32]) raises:
+        """Writes the graph's nodes in Kahn's FIFO topological order into `order`, reusing `incoming`."""
+        var count = len(self.bases)
+        if count == 0:
+            order.clear()
+            return
+        incoming.resize(unsafe_uninit_length=count)
+        order.resize(unsafe_uninit_length=count)
+        var in_deg_ptr = self.in_degree.unsafe_ptr()
+        var inc_ptr = incoming.unsafe_ptr()
+        var ord_ptr = order.unsafe_ptr()
+        comptime W = simd_width_of[DType.int32]()
+        var tail = 0
+        var i = 0
+        while i + W <= count:
+            var v = in_deg_ptr.unsafe_load[width=W](i)
+            var ne1 = v.ne(1)
+            if ne1.reduce_or():
+                for lane in range(W):
+                    if ne1[lane]:
+                        var d = v[lane]
+                        var idx = i + lane
+                        inc_ptr[unsafe_offset=idx] = d
+                        if d == 0:
+                            ord_ptr[unsafe_offset=tail] = idx
+                            tail += 1
+            i += W
+        while i < count:
+            var d = in_deg_ptr[unsafe_offset=i]
+            if d != 1:
+                inc_ptr[unsafe_offset=i] = d
+                if d == 0:
+                    ord_ptr[unsafe_offset=tail] = i
+                    tail += 1
+            i += 1
+        var first_out_ptr = self.first_out.unsafe_ptr()
+        var edge_to_ptr = self.edge_to.unsafe_ptr()
+        var next_out_ptr = self.next_out.unsafe_ptr()
+        var head = 0
+        while head < tail:
+            var node = ord_ptr[unsafe_offset=head]
+            head += 1
+            var e = Int(first_out_ptr[unsafe_offset=node])
+            while e >= 0:
+                var s = Int(edge_to_ptr[unsafe_offset=e])
+                if in_deg_ptr[unsafe_offset=s] == 1:
+                    ord_ptr[unsafe_offset=tail] = s
+                    tail += 1
+                else:
+                    var rem = inc_ptr[unsafe_offset=s] - 1
+                    inc_ptr[unsafe_offset=s] = rem
+                    if rem == 0:
+                        ord_ptr[unsafe_offset=tail] = s
+                        tail += 1
+                e = Int(next_out_ptr[unsafe_offset=e])
+        if tail != count:
+            order.shrink(tail)
+            raise Error(t"the nodes form a cycle: {count - tail} of {count} unplaced")
+
     def node_order_into(self, mut rank: List[Int], mut incoming: List[Int32], mut ready: List[Int]) raises:
         """Writes each node's topological rank into `rank`, reusing `incoming` and `ready`."""
-        var count = len(self.bases)
-        incoming.resize(count, 0)
-        ready.clear()
-        rank.resize(count, -1)
-        for node in range(count):
-            var deg = self.in_degree[node]
-            incoming[node] = deg
-            rank[node] = -1
-            if deg == 0:
-                ready.append(node)
-        var next = 0
-        var head = 0
-        while head < len(ready):
-            var node = ready[head]
-            head += 1
-            rank[node] = next
-            next += 1
-            var e = Int(self.first_out[node])
-            while e >= 0:
-                var s = Int(self.edge_to[e])
-                incoming[s] -= 1
-                if incoming[s] == 0:
-                    ready.append(s)
-                e = Int(self.next_out[e])
-        if next != count:
-            raise Error(t"the nodes form a cycle: {count - next} of {count} unplaced")
+        self.topo_order_into(ready, incoming)
+        var count = len(ready)
+        rank.resize(unsafe_uninit_length=count)
+        var ready_ptr = ready.unsafe_ptr()
+        var rank_ptr = rank.unsafe_ptr()
+        for i in range(count):
+            rank_ptr[unsafe_offset=ready_ptr[unsafe_offset=i]] = i
 
     def node_order(self) raises -> List[Int]:
         """Each node's rank in a topological order of the nodes (Kahn's, FIFO among ready sources)."""

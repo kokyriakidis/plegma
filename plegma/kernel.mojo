@@ -27,7 +27,6 @@ from .kernel_simd import (
     _last,
     _moved,
     _neg,
-    _predecessor,
     _prefix_max,
     _reach,
     _rebased,
@@ -1113,10 +1112,8 @@ struct Workspace(Movable):
                 0,
                 True,
             )
-            while r >= r_start and r > 0 and j > 0:
-                if not self._traceback_step(nodes, aligned, r, j, state):
-                    done = True
-                    break
+            if not self._traceback_loop[True](nodes, aligned, r, j, state, r_start):
+                done = True
         return aligned^
 
     def _align_rows[
@@ -1165,7 +1162,6 @@ struct Workspace(Movable):
             if cp_block_rows > 0 and (r - 1) % cp_block_rows == 0:
                 self._save_checkpoint[dt](r)
             var node = nodes[r - 1]
-            self.choice_at[r] = -1
             var ends_here: Bool
             if full_graph:
                 var deg = graph.out_degree[node]
@@ -1177,6 +1173,7 @@ struct Workspace(Movable):
             var p_end = self.pred_at[r + 1]
             var single = (p_end - p_start) == 1
             var single_p = self.pred_rows[p_start]
+            self.choice_at[r] = single_p
             var low: Int
             var high: Int
             var base_r: Int
@@ -1215,7 +1212,7 @@ struct Workspace(Movable):
             var letters = profile.unsafe_offset(Int(encode_base(graph.bases[node])) * width)
             var zero = S(clamp(-base_r, Int(NEG), 30000))
             var tbase = 0 if discard_trace else trace_len
-            self.trace_at[r] = tbase
+            self.trace_at[r] = tbase - low
             var need = tbase + span + V
             if need > trace_cap:
                 var grow = trace_cap // 4 if trace_cap >= 16 * 1024 * 1024 else max(trace_cap // 2, 4096)
@@ -1724,7 +1721,7 @@ struct Workspace(Movable):
         var pick_d2 = flags.unsafe_offset(4 * lanes)
         if len(self.preds) <= 4:
             var cbase = len(self.choices8)
-            self.choice_at[row] = cbase
+            self.choice_at[row] = -((cbase << 1) | 1)
             self.choices8.resize(unsafe_uninit_length=cbase + span)
             var c = self.choices8.unsafe_ptr().unsafe_offset(cbase)
             for at in range(span):
@@ -1735,7 +1732,7 @@ struct Workspace(Movable):
                 )
         else:
             var cbase = len(self.choices16)
-            self.choice_at[row] = -(cbase + 2)
+            self.choice_at[row] = -((cbase + 1) << 1)
             self.choices16.resize(unsafe_uninit_length=cbase + 3 * span)
             var c = self.choices16.unsafe_ptr().unsafe_offset(cbase)
             for at in range(span):
@@ -1825,7 +1822,7 @@ struct Workspace(Movable):
         self.right_best[0] = 0
         self.lo[0] = 0
         self.trace_at[0] = 0
-        self.choice_at[0] = -1
+        self.choice_at[0] = 0
         self.slot_of.resize(unsafe_uninit_length=n + 1)
         self.waiting.resize(unsafe_uninit_length=n + 1)
         self.waiting[0] = 0
@@ -2039,44 +2036,95 @@ struct Workspace(Movable):
         return slot
 
     @inline(.always)
-    def _traceback_step(
-        self, nodes: List[Int], mut aligned: List[Int], mut r: Int, mut j: Int, mut state: UInt8
+    def _traceback_loop[
+        check_min: Bool
+    ](
+        self,
+        nodes: List[Int],
+        mut aligned: List[Int],
+        mut r: Int,
+        mut j: Int,
+        mut state: UInt8,
+        r_min: Int,
     ) -> Bool:
-        """Advances one traceback step; returns False when reaching `_START`."""
-        var at = j - Int(self.lo[r])
-        var byte = self.trace[self.trace_at[r] + at]
-        if state == 0:
-            var source = byte & 7
-            if source == _START:
-                return False
-            if source == _DIAGONAL:
-                aligned[j - 1] = nodes[r - 1]
-                r = _predecessor(self.pred_rows, self.pred_at, self.choices8, self.choices16, self.choice_at, r, at, 0)
-                j -= 1
+        """Walks traceback tables using raw pointers; returns False on `_START`."""
+        var trace_p = self.trace.unsafe_ptr()
+        var trace_at_p = self.trace_at.unsafe_ptr()
+        var lo_p = self.lo.unsafe_ptr()
+        var nodes_p = nodes.unsafe_ptr()
+        var aligned_p = aligned.unsafe_ptr()
+        var pred_rows_p = self.pred_rows.unsafe_ptr()
+        var pred_at_p = self.pred_at.unsafe_ptr()
+        var choice_at_p = self.choice_at.unsafe_ptr()
+        var choices8_p = self.choices8.unsafe_ptr()
+        var choices16_p = self.choices16.unsafe_ptr()
+        while (r >= r_min if check_min else r > 0) and j > 0:
+            if state == 0:
+                var r_stop = max((r_min - 1) if check_min else 0, r - j)
+                while r > r_stop:
+                    var tb = trace_at_p[unsafe_offset=r]
+                    if (trace_p[unsafe_offset=tb + j] & 7) != 0:
+                        break
+                    var prev_r = r - 1
+                    if choice_at_p[unsafe_offset=r] != prev_r:
+                        break
+                    aligned_p[unsafe_offset=j - 1] = nodes_p[unsafe_offset=prev_r]
+                    r = prev_r
+                    j -= 1
+                if (r < r_min if check_min else r <= 0) or j <= 0:
+                    break
+                var tb = trace_at_p[unsafe_offset=r]
+                var source = trace_p[unsafe_offset=tb + j] & 7
+                if source == _START:
+                    return False
+                if source == _DIAGONAL:
+                    var cat = choice_at_p[unsafe_offset=r]
+                    aligned_p[unsafe_offset=j - 1] = nodes_p[unsafe_offset=r - 1]
+                    if cat >= 0:
+                        r = cat
+                    else:
+                        var at = j - Int(lo_p[unsafe_offset=r])
+                        var raw = -cat
+                        var which: Int
+                        if (raw & 1) != 0:
+                            which = Int(choices8_p[unsafe_offset=(raw >> 1) + at]) & 3
+                        else:
+                            which = Int(choices16_p[unsafe_offset=((raw >> 1) - 1) + 3 * at])
+                        r = pred_rows_p[unsafe_offset=pred_at_p[unsafe_offset=r] + which]
+                    j -= 1
+                else:
+                    state = source
+            elif state == _DELETION1 or state == _DELETION2:
+                var tb = trace_at_p[unsafe_offset=r]
+                var byte = trace_p[unsafe_offset=tb + j]
+                var first = state == _DELETION1
+                var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
+                var cat = choice_at_p[unsafe_offset=r]
+                if cat >= 0:
+                    r = cat
+                else:
+                    var at = j - Int(lo_p[unsafe_offset=r])
+                    var raw = -cat
+                    var kind = 1 if first else 2
+                    var which: Int
+                    if (raw & 1) != 0:
+                        which = (Int(choices8_p[unsafe_offset=(raw >> 1) + at]) >> (2 * kind)) & 3
+                    else:
+                        which = Int(choices16_p[unsafe_offset=((raw >> 1) - 1) + 3 * at + kind])
+                    r = pred_rows_p[unsafe_offset=pred_at_p[unsafe_offset=r] + which]
+                if not extends:
+                    state = 0
             else:
-                state = source
-        elif state == _DELETION1 or state == _DELETION2:
-            var first = state == _DELETION1
-            var extends = (byte & (_D1_EXTENDS if first else _D2_EXTENDS)) != 0
-            r = _predecessor(
-                self.pred_rows,
-                self.pred_at,
-                self.choices8,
-                self.choices16,
-                self.choice_at,
-                r,
-                at,
-                1 if first else 2,
-            )
-            if not extends:
-                state = 0
-        else:
-            var first = state == _INSERTION1
-            debug_assert(at > 0, "insertion state cannot enter cell 0")
-            var extends = (self.trace[self.trace_at[r] + at - 1] & (_F1_EXTENDS if first else _F2_EXTENDS)) != 0
-            j -= 1
-            if not extends:
-                state = 0
+                var first = state == _INSERTION1
+                debug_assert(j > Int(lo_p[unsafe_offset=r]), "insertion state cannot enter cell 0")
+                var tb = trace_at_p[unsafe_offset=r]
+                var extends = (
+                    trace_p[unsafe_offset=tb + j - 1]
+                    & (_F1_EXTENDS if first else _F2_EXTENDS)
+                ) != 0
+                j -= 1
+                if not extends:
+                    state = 0
         return True
 
     def _traceback(self, nodes: List[Int], m: Int, best_row: Int, best_col: Int, scoring: Scoring) -> List[Int]:
@@ -2085,9 +2133,7 @@ struct Workspace(Movable):
         var r = best_row
         var j = best_col
         var state = UInt8(0)
-        while r > 0 and j > 0:
-            if not self._traceback_step(nodes, aligned, r, j, state):
-                break
+        _ = self._traceback_loop[False](nodes, aligned, r, j, state, 1)
         return aligned^
 
 

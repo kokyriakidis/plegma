@@ -99,11 +99,12 @@ def _align_snapshot_batch(
         if use_pinned:
             aligner.topology.compute(graph, aligner.topo_in, aligner.topo_ready)
         else:
-            aligner.topology.compute_allowed(
-                graph, aligner.allowed, aligner.topo_in, aligner.topo_ready, aligner.topo_full
-            )
+            aligner.topology.compute_allowed_unranked(graph, aligner.allowed, aligner.topo_in)
     else:
-        aligner.topology.compute(graph, aligner.topo_in, aligner.topo_ready)
+        if use_pinned:
+            aligner.topology.compute(graph, aligner.topo_in, aligner.topo_ready)
+        else:
+            aligner.topology.compute_unranked(graph, aligner.topo_in)
     var has_index = False
     if use_pinned:
         graph.heaviest_path_into(
