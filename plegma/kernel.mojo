@@ -21,10 +21,8 @@ from .kernel_simd import (
     _End,
     _drop,
     _fill,
-    _first_last_equal,
-    _first_lane_eq,
+    _first_last_equal_from_first,
     _first_last_equal_vec,
-    _last_lane_eq,
     _floor,
     _heaviest_first,
     _last,
@@ -1161,7 +1159,7 @@ struct Workspace(Movable):
         if trace_cap > trace_len:
             self.trace.resize(unsafe_uninit_length=trace_cap)
         var scan = _RowScan[dt, V, convex, local, stopping](scoring)
-        var need_lr_always = banded or local or mode == EXTENSION
+        var need_lr_always = (banded and mode != SUFFIX) or local or mode == EXTENSION
         if not replay:
             self.last_row = end_r
         for r in range(r_first, end_r + 1):
@@ -1227,34 +1225,30 @@ struct Workspace(Movable):
                 trace_cap = new_cap
             var bytes = self.trace.unsafe_ptr().unsafe_offset(tbase).unsafe_origin_cast[MutUntrackedOrigin]()
             scan.begin(span)
-            var row_best: S
-            var lb = low
-            var rb = low
-            var got_lr = False
+            var first_vec: SIMD[dt, V]
             if single:
-                var lr_off = self._single_pred_row[dt, convex, local, stopping](
+                first_vec = self._single_pred_row[dt, convex, local, stopping](
                     row, stride, low, span, single_p, letters, free_start, zero, scan, bytes
                 )
-                row_best = scan.best.reduce_max()
-                if need_lr_always or (mode == PREFIX and ends_here):
-                    lb = low + lr_off[0]
-                    rb = low + lr_off[1]
-                    self.left_best[r] = Int32(lb)
-                    self.right_best[r] = Int32(rb)
-                    got_lr = True
                 _fill[dt](d1.unsafe_offset(span), V)
                 comptime if convex:
                     _fill[dt](d2.unsafe_offset(span), V)
             else:
-                self._multi_pred_row[dt, convex, local, stopping](
+                first_vec = self._multi_pred_row[dt, convex, local, stopping](
                     r, row, stride, low, high, span, base_r, letters, free_start, zero, scan, bytes
                 )
-                row_best = scan.best.reduce_max()
+            var row_best = scan.best.reduce_max()
             _fill[dt](h.unsafe_offset(span), V)
             if not discard_trace:
                 trace_len = tbase + span
-            if not got_lr and (need_lr_always or (mode == PREFIX and ends_here)):
-                var lr = _first_last_equal[dt](h, span, row_best)
+            var lb = low
+            var rb = low
+            if need_lr_always or (mode == PREFIX and ends_here):
+                var lr = (
+                    _first_last_equal_vec[dt](first_vec, span, row_best)
+                    if span <= V
+                    else _first_last_equal_from_first[dt](first_vec, h, span, row_best)
+                )
                 lb = low + lr[0]
                 rb = low + lr[1]
                 self.left_best[r] = Int32(lb)
@@ -1395,7 +1389,7 @@ struct Workspace(Movable):
         zero: Scalar[dt],
         mut scan: _RowScan[dt, simd_width_of[dt](), convex, local, stopping],
         bytes: MutPointer[UInt8, _],
-    ):
+    ) -> SIMD[dt, simd_width_of[dt]()]:
         """Merges multiple predecessors, applies free-start, runs the horizontal insertion scan, and saves choices."""
         comptime V = simd_width_of[dt]()
         comptime S = Scalar[dt]
@@ -1418,6 +1412,7 @@ struct Workspace(Movable):
             bytes.unsafe_store(at, done[1].cast[.uint8]())
             at += V
         self._keep_choices[dt](r, span)
+        return done0[0]
 
     @inline(.always)
     def _single_pred_row[
@@ -1434,7 +1429,7 @@ struct Workspace(Movable):
         zero: Scalar[dt],
         mut scan: _RowScan[dt, simd_width_of[dt](), convex, local, stopping],
         bytes: MutPointer[UInt8, _],
-    ) -> Tuple[Int, Int]:
+    ) -> SIMD[dt, simd_width_of[dt]()]:
         """Fused diagonal/deletions + insertion scan for a row with one predecessor `p` (~90% of nodes), keeping
         `here` and `packed` in SIMD registers with zero `self.aux` traffic."""
         comptime V = simd_width_of[dt]()
@@ -1484,12 +1479,6 @@ struct Workspace(Movable):
         var done0 = scan._step[True](here0, packed0)
         h.unsafe_store(0, done0[0])
         bytes.unsafe_store(0, done0[1].cast[.uint8]())
-        var masked0 = scan.lane_iota.lt(scan.ends).select(done0[0], Vec(_neg[dt]())) if V > span else done0[0]
-        var best_first_vec = masked0
-        var best_first_off = 0
-        var best_last_vec = masked0
-        var best_last_off = 0
-        var running_max = scan.best.reduce_max()
 
         var at = V
         while at < span:
@@ -1514,25 +1503,11 @@ struct Workspace(Movable):
                 d2.unsafe_store(at, deleted2)
                 dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
             var packed = source | dflags
-            var cell_cur = scan.cell
             var done = scan._step[False](here, packed)
             h.unsafe_store(at, done[0])
             bytes.unsafe_store(at, done[1].cast[.uint8]())
-            var masked = cell_cur.lt(scan.ends).select(done[0], Vec(_neg[dt]())) if at + V > span else done[0]
-            var cur_max = masked.reduce_max()
-            if cur_max > running_max:
-                running_max = cur_max
-                best_first_vec = masked
-                best_first_off = at
-                best_last_vec = masked
-                best_last_off = at
-            elif cur_max == running_max:
-                best_last_vec = masked
-                best_last_off = at
             at += V
-        var lb_off = best_first_off + _first_lane_eq[dt](best_first_vec, running_max)
-        var rb_off = best_last_off + _last_lane_eq[dt](best_last_vec, running_max)
-        return (lb_off, rb_off)
+        return done0[0]
 
     @inline(.always)
     def _merge[
