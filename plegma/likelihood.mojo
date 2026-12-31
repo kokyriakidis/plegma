@@ -609,11 +609,11 @@ def _score_likely_read(
     var last = Int(paths.enter[kb + e]) if e < length else Int(paths.leave[kb + length])
     bands.fill(paths, k, s, e, first, last)
     var cells = bands.start[columns]
-    forward.resize(cells, 0.0)
-    slotted.resize(cells, 0.0)
-    backward.resize(cells, 0.0)
-    forward_scale.resize(columns, 0.0)
-    backward_scale.resize(columns, 0.0)
+    forward.resize(unsafe_uninit_length=cells)
+    slotted.resize(unsafe_uninit_length=cells)
+    backward.resize(unsafe_uninit_length=cells)
+    forward_scale.resize(unsafe_uninit_length=columns)
+    backward_scale.resize(unsafe_uninit_length=columns)
     _fill_likely_forward(seq, current, s, columns, first, rates, bands, forward, slotted, forward_scale)
     var whole = _fill_likely_backward(
         seq, current, s, e, length, columns, first, last, rates, bands, backward, backward_scale

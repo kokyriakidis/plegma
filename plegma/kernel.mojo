@@ -28,6 +28,7 @@ from .kernel_simd import (
     _moved,
     _neg,
     _prefix_max,
+    _up,
     _reach,
     _rebased,
     _zero,
@@ -277,7 +278,9 @@ struct _RowScan[dt: DType, V: Int, convex: Bool, local: Bool, stopping: Bool]:
         self.best = Self.Vec(Self.NEG)
 
     @inline(.always)
-    def _step[first: Bool](mut self, here: Self.Vec, packed: Self.Vec) -> Tuple[Self.Vec, Self.Vec]:
+    def _step[
+        first: Bool, record_trace: Bool = True
+    ](mut self, here: Self.Vec, packed: Self.Vec) -> Tuple[Self.Vec, Self.Vec]:
         comptime NEG = Self.NEG
         var one = Self.Vec(1)
         var nothing = Self.Vec(0)
@@ -285,30 +288,67 @@ struct _RowScan[dt: DType, V: Int, convex: Bool, local: Bool, stopping: Bool]:
         var inserted1 = _floor(reach1 - self.opened1 - self.e_index1)
         comptime if first:
             inserted1[0] = NEG
-        var extends1 = (inserted1 - self.e1).gt(here - self.gap1).select(one, nothing)
         self.carry1 = _floor(_last(reach1) - self.e1_step)
         var value = here
-        var source = packed & Self.Vec(Self.S(7))
-        var take1 = inserted1.gt(value) | (inserted1.eq(value) & source.eq(Self.Vec(Self.S(_DELETION2))))
-        value = take1.select(inserted1, value)
-        source = take1.select(Self.Vec(Self.S(_INSERTION1)), source)
-        var ext_bits = extends1 << 5
+        var source = nothing
+        var ext_bits = nothing
+        comptime if record_trace:
+            var extends1 = (inserted1 - self.e1).gt(here - self.gap1).select(one, nothing)
+            source = packed & Self.Vec(Self.S(7))
+            var take1 = inserted1.gt(value) | (inserted1.eq(value) & source.eq(Self.Vec(Self.S(_DELETION2))))
+            value = take1.select(inserted1, value)
+            source = take1.select(Self.Vec(Self.S(_INSERTION1)), source)
+            ext_bits = extends1 << 5
+        else:
+            value = max(value, inserted1)
         comptime if Self.convex:
-            var reach2 = max(_prefix_max(here + self.e_index2), self.carry2)
-            var inserted2 = _floor(reach2 - self.opened2 - self.e_index2)
-            comptime if first:
-                inserted2[0] = NEG
-            var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
-            self.carry2 = _floor(_last(reach2) - self.e2_step)
-            var take2 = inserted2.gt(value)
-            value = take2.select(inserted2, value)
-            source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
-            ext_bits = ext_bits | (extends2 << 6)
+            var shifted2 = here + self.e_index2
+            var prev_carry2 = self.carry2
+            if not shifted2.gt(prev_carry2).reduce_or():
+                # Carry dominates every lane in this chunk: reach2 == prev_carry2, skip _prefix_max.
+                var inserted2 = _floor(prev_carry2 - self.opened2 - self.e_index2)
+                comptime if first:
+                    inserted2[0] = NEG
+                self.carry2 = _floor(_last(prev_carry2) - self.e2_step)
+                comptime if record_trace:
+                    var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
+                    var take2 = inserted2.gt(value)
+                    value = take2.select(inserted2, value)
+                    source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
+                    ext_bits = ext_bits | (extends2 << 6)
+                else:
+                    value = max(value, inserted2)
+            else:
+                var prev_lane2 = _up[1](shifted2, prev_carry2)
+                var need2 = (prev_lane2.gt(shifted2) | here.lt(Self.Vec(NEG + self.opened2))).reduce_or()
+                if not need2:
+                    # Shifted scores are non-decreasing above carry and no lane clamps at NEG:
+                    # reach2 == shifted2, so inserted2 <= here <= value and extends2 == 0 everywhere.
+                    self.carry2 = _floor(_last(shifted2) - self.e2_step)
+                else:
+                    var reach2 = max(_prefix_max(shifted2), prev_carry2)
+                    var inserted2 = _floor(reach2 - self.opened2 - self.e_index2)
+                    comptime if first:
+                        inserted2[0] = NEG
+                    self.carry2 = _floor(_last(reach2) - self.e2_step)
+                    comptime if record_trace:
+                        var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
+                        var take2 = inserted2.gt(value)
+                        value = take2.select(inserted2, value)
+                        source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
+                        ext_bits = ext_bits | (extends2 << 6)
+                    else:
+                        value = max(value, inserted2)
         comptime if Self.local:
-            var below = value.lt(Self.Vec(0))
-            value = below.select(Self.Vec(0), value)
-            source = below.select(Self.Vec(Self.S(_START)), source)
-        var byte = source | (packed & Self.Vec(Self.S(~7))) | ext_bits
+            comptime if record_trace:
+                var below = value.lt(Self.Vec(0))
+                value = below.select(Self.Vec(0), value)
+                source = below.select(Self.Vec(Self.S(_START)), source)
+            else:
+                value = max(value, Self.Vec(0))
+        var byte = nothing
+        comptime if record_trace:
+            byte = source | (packed & Self.Vec(Self.S(~7))) | ext_bits
         var inside = self.cell.lt(self.ends)
         self.best = max(self.best, inside.select(value, Self.Vec(NEG)))
         comptime if Self.stopping:
@@ -609,8 +649,10 @@ struct Workspace(Movable):
         comptime NEG = _neg[dt]()
         comptime BYTES = size_of[S]()
         var n = len(nodes)
+        var nodes_p = nodes.unsafe_ptr()
+        var row_of_p = row_of.unsafe_ptr()
         for r in range(n):
-            row_of[nodes[r]] = r + 1
+            row_of_p[unsafe_offset=nodes_p[unsafe_offset=r]] = r + 1
         var m = len(query)
         var width = m + 1
         var banded = band_b >= 0 and _banded(mode)
@@ -785,9 +827,30 @@ struct Workspace(Movable):
         var first_stride = hi0 + 1 + 2 * V
         var first_slot = self._claim(0, BYTES * 3 * first_stride)
         var first_row = self._row_ptr[dt](first_slot)
-        _fill[dt](first_row, 3 * first_stride)
-        for j in range(hi0 + 1):
-            first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
+        _fill[dt](first_row, V)
+        _fill[dt](first_row.unsafe_offset(V + hi0 + 1), 3 * first_stride - (V + hi0 + 1))
+        var h0 = first_row.unsafe_offset(V)
+        if local or free_start:
+            for j in range(hi0 + 1):
+                h0[unsafe_offset=j] = S(0)
+        else:
+            h0[unsafe_offset=0] = S(0)
+            if scoring.convex():
+                var g1 = scoring.open1
+                var e1 = scoring.extend1
+                var g2 = scoring.open2
+                var e2 = scoring.extend2
+                for j in range(1, hi0 + 1):
+                    g1 += e1
+                    g2 += e2
+                    var g = g1 if g1 < g2 else g2
+                    h0[unsafe_offset=j] = max(S(-Int(g)), NEG)
+            else:
+                var g1 = scoring.open1
+                var e1 = scoring.extend1
+                for j in range(1, hi0 + 1):
+                    g1 += e1
+                    h0[unsafe_offset=j] = max(S(-Int(g1)), NEG)
         self.trace.resize(hi0 + 1, _SOURCE)
         return direct
 
@@ -884,9 +947,95 @@ struct Workspace(Movable):
         cp_block_rows: Int,
         replay: Bool,
     ) -> Bool:
+        if discard_trace:
+            return self._dispatch_rows_mode[dt, False](
+                graph,
+                topology,
+                nodes,
+                right,
+                row_of,
+                profile,
+                width,
+                m,
+                w,
+                banded,
+                mode,
+                free_start,
+                local,
+                stopping,
+                convex,
+                base_remaining,
+                rebasing,
+                full_graph,
+                scoring,
+                cells,
+                end,
+                r_first,
+                r_last,
+                cp_block_rows,
+                replay,
+            )
+        return self._dispatch_rows_mode[dt, True](
+            graph,
+            topology,
+            nodes,
+            right,
+            row_of,
+            profile,
+            width,
+            m,
+            w,
+            banded,
+            mode,
+            free_start,
+            local,
+            stopping,
+            convex,
+            base_remaining,
+            rebasing,
+            full_graph,
+            scoring,
+            cells,
+            end,
+            r_first,
+            r_last,
+            cp_block_rows,
+            replay,
+        )
+
+    def _dispatch_rows_mode[
+        dt: DType, record_trace: Bool
+    ](
+        mut self,
+        graph: Graph,
+        topology: Topology,
+        nodes: List[Int],
+        right: Int,
+        row_of: List[Int],
+        profile: ImmPointer[Scalar[dt], _],
+        width: Int,
+        m: Int,
+        w: Int,
+        banded: Bool,
+        mode: Int,
+        free_start: Bool,
+        local: Bool,
+        stopping: Bool,
+        convex: Bool,
+        base_remaining: Int,
+        rebasing: Bool,
+        full_graph: Bool,
+        scoring: Scoring,
+        mut cells: Int,
+        mut end: _End,
+        r_first: Int,
+        r_last: Int,
+        cp_block_rows: Int,
+        replay: Bool,
+    ) -> Bool:
         if local:
             if convex:
-                return self._align_rows[dt, True, True, False](
+                return self._align_rows[dt, True, True, False, record_trace](
                     graph,
                     topology,
                     nodes,
@@ -907,11 +1056,10 @@ struct Workspace(Movable):
                     end,
                     r_first,
                     r_last,
-                    discard_trace,
                     cp_block_rows,
                     replay,
                 )
-            return self._align_rows[dt, False, True, False](
+            return self._align_rows[dt, False, True, False, record_trace](
                 graph,
                 topology,
                 nodes,
@@ -932,13 +1080,12 @@ struct Workspace(Movable):
                 end,
                 r_first,
                 r_last,
-                discard_trace,
                 cp_block_rows,
                 replay,
             )
         elif stopping:
             if convex:
-                return self._align_rows[dt, True, False, True](
+                return self._align_rows[dt, True, False, True, record_trace](
                     graph,
                     topology,
                     nodes,
@@ -959,11 +1106,10 @@ struct Workspace(Movable):
                     end,
                     r_first,
                     r_last,
-                    discard_trace,
                     cp_block_rows,
                     replay,
                 )
-            return self._align_rows[dt, False, False, True](
+            return self._align_rows[dt, False, False, True, record_trace](
                 graph,
                 topology,
                 nodes,
@@ -984,12 +1130,11 @@ struct Workspace(Movable):
                 end,
                 r_first,
                 r_last,
-                discard_trace,
                 cp_block_rows,
                 replay,
             )
         elif convex:
-            return self._align_rows[dt, True, False, False](
+            return self._align_rows[dt, True, False, False, record_trace](
                 graph,
                 topology,
                 nodes,
@@ -1010,11 +1155,10 @@ struct Workspace(Movable):
                 end,
                 r_first,
                 r_last,
-                discard_trace,
                 cp_block_rows,
                 replay,
             )
-        return self._align_rows[dt, False, False, False](
+        return self._align_rows[dt, False, False, False, record_trace](
             graph,
             topology,
             nodes,
@@ -1035,7 +1179,6 @@ struct Workspace(Movable):
             end,
             r_first,
             r_last,
-            discard_trace,
             cp_block_rows,
             replay,
         )
@@ -1117,7 +1260,7 @@ struct Workspace(Movable):
         return aligned^
 
     def _align_rows[
-        dt: DType, convex: Bool, local: Bool, stopping: Bool
+        dt: DType, convex: Bool, local: Bool, stopping: Bool, record_trace: Bool = True
     ](
         mut self,
         graph: Graph,
@@ -1140,7 +1283,6 @@ struct Workspace(Movable):
         mut end: _End,
         r_first: Int = 1,
         r_last: Int = -1,
-        discard_trace: Bool = False,
         cp_block_rows: Int = 0,
         replay: Bool = False,
     ) -> Bool:
@@ -1150,10 +1292,13 @@ struct Workspace(Movable):
         comptime BYTES = size_of[S]()
         var n = len(nodes)
         var end_r = r_last if r_last >= 0 else n
-        var trace_len = 0 if (discard_trace or replay) else len(self.trace)
-        var trace_cap = self.trace.capacity()
-        if trace_cap > trace_len:
-            self.trace.resize(unsafe_uninit_length=trace_cap)
+        var trace_len = 0
+        var trace_cap = 0
+        comptime if record_trace:
+            trace_len = 0 if replay else len(self.trace)
+            trace_cap = self.trace.capacity()
+            if trace_cap > trace_len:
+                self.trace.resize(unsafe_uninit_length=trace_cap)
         var scan = _RowScan[dt, V, convex, local, stopping](scoring)
         var need_lr_always = (banded and mode != SUFFIX) or local or mode == EXTENSION
         if not replay:
@@ -1250,7 +1395,8 @@ struct Workspace(Movable):
             ):
                 if fast_slot >= 0:
                     self._release_slot(fast_slot)
-                self.trace.resize(unsafe_uninit_length=trace_len)
+                comptime if record_trace:
+                    self.trace.resize(unsafe_uninit_length=trace_len)
                 return False
             var stride = span + 2 * V
             var need_bytes = BYTES * 3 * stride
@@ -1273,16 +1419,19 @@ struct Workspace(Movable):
             var d2 = row.unsafe_offset(2 * stride + V)
             var letters = profile.unsafe_offset(Int(encode_base(bases_p[unsafe_offset=node])) * width)
             var zero = S(clamp(-base_r, Int(NEG), 30000))
-            var tbase = 0 if discard_trace else trace_len
-            trace_at_p[unsafe_offset=r] = tbase - low
-            var need = tbase + span + V
-            if need > trace_cap:
-                var grow = trace_cap // 4 if trace_cap >= 16 * 1024 * 1024 else max(trace_cap // 2, 4096)
-                var new_cap = max(trace_cap + grow, need)
-                self.trace.resize(unsafe_uninit_length=new_cap)
-                trace_cap = new_cap
-                trace_p = self.trace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-            var bytes = trace_p.unsafe_offset(tbase)
+            var tbase = 0
+            var bytes = trace_p
+            comptime if record_trace:
+                tbase = trace_len
+                trace_at_p[unsafe_offset=r] = tbase - low
+                var need = tbase + span + V
+                if need > trace_cap:
+                    var grow = trace_cap // 4 if trace_cap >= 16 * 1024 * 1024 else max(trace_cap // 2, 4096)
+                    var new_cap = max(trace_cap + grow, need)
+                    self.trace.resize(unsafe_uninit_length=new_cap)
+                    trace_cap = new_cap
+                    trace_p = self.trace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                bytes = trace_p.unsafe_offset(tbase)
             scan.begin(span)
             var first_vec: SIMD[dt, V]
             var p_slot = -1
@@ -1293,19 +1442,19 @@ struct Workspace(Movable):
                 var prow = arena_p.unsafe_offset(p_off).unsafe_bitcast[S]()
                 var pstride = p_hi - p_lo + 1 + 2 * V
                 var shift = low - p_lo
-                first_vec = Self._single_pred_row[dt, convex, local, stopping](
+                first_vec = Self._single_pred_row[dt, convex, local, stopping, record_trace](
                     row, stride, low, span, prow, pstride, shift, letters, free_start, zero, scan, bytes
                 )
                 _fill[dt](d1.unsafe_offset(span), V)
                 comptime if convex:
                     _fill[dt](d2.unsafe_offset(span), V)
             else:
-                first_vec = self._multi_pred_row[dt, convex, local, stopping](
+                first_vec = self._multi_pred_row[dt, convex, local, stopping, record_trace](
                     r, row, stride, low, high, span, base_r, letters, free_start, zero, scan, bytes
                 )
             var row_best = scan.best.reduce_max()
             _fill[dt](h.unsafe_offset(span), V)
-            if not discard_trace:
+            comptime if record_trace:
                 trace_len = tbase + span
             var lb = low
             var rb = low
@@ -1375,7 +1524,7 @@ struct Workspace(Movable):
                         break
         if fast_slot >= 0:
             self._release_slot(fast_slot)
-        if not discard_trace:
+        comptime if record_trace:
             self.trace.resize(unsafe_uninit_length=trace_len)
         return True
 
@@ -1477,12 +1626,14 @@ struct Workspace(Movable):
     @inline(.always)
     def _clear_row_of(nodes: List[Int], mut row_of: List[Int]):
         """Restores `row_of` entries for `nodes` back to -1."""
+        var nodes_p = nodes.unsafe_ptr()
+        var row_of_p = row_of.unsafe_ptr()
         for k in range(len(nodes)):
-            row_of[nodes[k]] = -1
+            row_of_p[unsafe_offset=nodes_p[unsafe_offset=k]] = -1
 
     @inline(.always)
     def _multi_pred_row[
-        dt: DType, convex: Bool, local: Bool, stopping: Bool
+        dt: DType, convex: Bool, local: Bool, stopping: Bool, record_trace: Bool = True
     ](
         mut self,
         r: Int,
@@ -1508,16 +1659,18 @@ struct Workspace(Movable):
         if free_start and low == 0 and h[unsafe_offset=0] < zero:
             h[unsafe_offset=0] = zero
             source_of[unsafe_offset=0] = (source_of[unsafe_offset=0] & S(~7)) | S(_START)
-        var done0 = scan._step[True](h.unsafe_load[width=V](0), source_of.unsafe_load[width=V](0))
+        var done0 = scan._step[True, record_trace](h.unsafe_load[width=V](0), source_of.unsafe_load[width=V](0))
         h.unsafe_store(0, done0[0])
-        bytes.unsafe_store(0, done0[1].cast[.uint8]())
+        comptime if record_trace:
+            bytes.unsafe_store(0, done0[1].cast[.uint8]())
         var at = V
         while at < span:
             var here = h.unsafe_load[width=V](at)
             var packed = source_of.unsafe_load[width=V](at)
-            var done = scan._step[False](here, packed)
+            var done = scan._step[False, record_trace](here, packed)
             h.unsafe_store(at, done[0])
-            bytes.unsafe_store(at, done[1].cast[.uint8]())
+            comptime if record_trace:
+                bytes.unsafe_store(at, done[1].cast[.uint8]())
             at += V
         self._keep_choices[dt](r, span)
         return done0[0]
@@ -1525,7 +1678,7 @@ struct Workspace(Movable):
     @staticmethod
     @inline(.always)
     def _single_pred_row[
-        dt: DType, convex: Bool, local: Bool, stopping: Bool
+        dt: DType, convex: Bool, local: Bool, stopping: Bool, record_trace: Bool = True
     ](
         row: MutPointer[Scalar[dt], _],
         stride: Int,
@@ -1565,27 +1718,39 @@ struct Workspace(Movable):
         var extend1_0 = pd1.unsafe_load[width=V](shift) - e1
         var deleted1_0 = _floor(max(open1_0, extend1_0))
         var here0 = _floor(ph.unsafe_load[width=V](shift - 1) + letters.unsafe_load[width=V](low))
-        var take_d1_0 = deleted1_0.gt(here0)
-        var source0 = take_d1_0.select(Vec(S(_DELETION1)), Vec(0))
-        here0 = take_d1_0.select(deleted1_0, here0)
+        var source0 = nothing
+        var dflags0 = nothing
+        comptime if record_trace:
+            var take_d1_0 = deleted1_0.gt(here0)
+            source0 = take_d1_0.select(Vec(S(_DELETION1)), Vec(0))
+            here0 = take_d1_0.select(deleted1_0, here0)
+            dflags0 = extend1_0.gt(open1_0).select(one, nothing) << 3
+        else:
+            here0 = max(here0, deleted1_0)
         d1.unsafe_store(0, deleted1_0)
-        var dflags0 = extend1_0.gt(open1_0).select(one, nothing) << 3
         comptime if convex:
             var open2_0 = from_h0 - gap2
             var extend2_0 = pd2.unsafe_load[width=V](shift) - e2
             var deleted2_0 = _floor(max(open2_0, extend2_0))
-            var take_d2_0 = deleted2_0.gt(here0)
-            source0 = take_d2_0.select(Vec(S(_DELETION2)), source0)
-            here0 = take_d2_0.select(deleted2_0, here0)
+            comptime if record_trace:
+                var take_d2_0 = deleted2_0.gt(here0)
+                source0 = take_d2_0.select(Vec(S(_DELETION2)), source0)
+                here0 = take_d2_0.select(deleted2_0, here0)
+                dflags0 = dflags0 | (extend2_0.gt(open2_0).select(one, nothing) << 4)
+            else:
+                here0 = max(here0, deleted2_0)
             d2.unsafe_store(0, deleted2_0)
-            dflags0 = dflags0 | (extend2_0.gt(open2_0).select(one, nothing) << 4)
-        var packed0 = source0 | dflags0
+        var packed0 = nothing
+        comptime if record_trace:
+            packed0 = source0 | dflags0
         if free_start and low == 0 and here0[0] < zero:
             here0[0] = zero
-            packed0[0] = (packed0[0] & S(~7)) | S(_START)
-        var done0 = scan._step[True](here0, packed0)
+            comptime if record_trace:
+                packed0[0] = (packed0[0] & S(~7)) | S(_START)
+        var done0 = scan._step[True, record_trace](here0, packed0)
         h.unsafe_store(0, done0[0])
-        bytes.unsafe_store(0, done0[1].cast[.uint8]())
+        comptime if record_trace:
+            bytes.unsafe_store(0, done0[1].cast[.uint8]())
 
         var at = V
         while at < span:
@@ -1595,24 +1760,35 @@ struct Workspace(Movable):
             var extend1 = pd1.unsafe_load[width=V](pat) - e1
             var deleted1 = _floor(max(open1, extend1))
             var here = _floor(ph.unsafe_load[width=V](pat - 1) + letters.unsafe_load[width=V](low + at))
-            var take_d1 = deleted1.gt(here)
-            var source = take_d1.select(Vec(S(_DELETION1)), Vec(0))
-            here = take_d1.select(deleted1, here)
+            var source = nothing
+            var dflags = nothing
+            comptime if record_trace:
+                var take_d1 = deleted1.gt(here)
+                source = take_d1.select(Vec(S(_DELETION1)), Vec(0))
+                here = take_d1.select(deleted1, here)
+                dflags = extend1.gt(open1).select(one, nothing) << 3
+            else:
+                here = max(here, deleted1)
             d1.unsafe_store(at, deleted1)
-            var dflags = extend1.gt(open1).select(one, nothing) << 3
             comptime if convex:
                 var open2 = from_h - gap2
                 var extend2 = pd2.unsafe_load[width=V](pat) - e2
                 var deleted2 = _floor(max(open2, extend2))
-                var take_d2 = deleted2.gt(here)
-                source = take_d2.select(Vec(S(_DELETION2)), source)
-                here = take_d2.select(deleted2, here)
+                comptime if record_trace:
+                    var take_d2 = deleted2.gt(here)
+                    source = take_d2.select(Vec(S(_DELETION2)), source)
+                    here = take_d2.select(deleted2, here)
+                    dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
+                else:
+                    here = max(here, deleted2)
                 d2.unsafe_store(at, deleted2)
-                dflags = dflags | (extend2.gt(open2).select(one, nothing) << 4)
-            var packed = source | dflags
-            var done = scan._step[False](here, packed)
+            var packed = nothing
+            comptime if record_trace:
+                packed = source | dflags
+            var done = scan._step[False, record_trace](here, packed)
             h.unsafe_store(at, done[0])
-            bytes.unsafe_store(at, done[1].cast[.uint8]())
+            comptime if record_trace:
+                bytes.unsafe_store(at, done[1].cast[.uint8]())
             at += V
         return done0[0]
 
