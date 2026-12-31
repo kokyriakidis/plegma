@@ -526,24 +526,24 @@ def _walk[
     return (Int(max_f), Int(max_j))
 
 
-def _backtrack_chains(a: List[Seed], f: List[Int], p: List[Int], bw: Int) -> List[List[Seed]]:
+def _backtrack_chains(a: List[Seed], leaf: List[Int], leaves: List[_Leaf], bw: Int) -> List[List[Seed]]:
     """mg_chain_backtrack: extracts non-overlapping chains in descending score order."""
     var n = len(a)
     var raw_chains = List[List[Seed]]()
     var t = List[UInt8](length=n, fill=0)
     var z = List[UInt64](unsafe_uninit_length=n)
-    var f_p = f.unsafe_ptr()
+    var leaves_p = leaves.unsafe_ptr()
+    var leaf_p = leaf.unsafe_ptr()
     var z_p = z.unsafe_ptr()
     var z_len = 0
-    for i in range(n):
-        var fi = f_p[unsafe_offset=i]
+    for m in range(n):
+        var fi = Int(leaves_p[unsafe_offset=m].f)
         if fi >= MIN_CHAIN_SCORE:
-            z_p[unsafe_offset=z_len] = (UInt64(fi) << 32) | UInt64(i)
+            z_p[unsafe_offset=z_len] = (UInt64(fi) << 32) | UInt64(Int(leaves_p[unsafe_offset=m].j))
             z_len += 1
     z.shrink(z_len)
     radix_sort(z)
     var t_p = t.unsafe_ptr()
-    var p_p = p.unsafe_ptr()
     var a_p = a.unsafe_ptr()
     z_p = z.unsafe_ptr()
     var members = List[Int](capacity=64)
@@ -556,33 +556,34 @@ def _backtrack_chains(a: List[Seed], f: List[Int], p: List[Int], bw: Int) -> Lis
         var zf = Int(entry >> 32)
         var zi = Int(entry & 0xFFFFFFFF)
         k -= 1
-        if t_p[unsafe_offset=zi] != 0:
+        var m = leaf_p[unsafe_offset=zi]
+        if t_p[unsafe_offset=m] != 0:
             continue
         members.clear()
-        var i = zi
         var best_len = 0
         var max_s = 0
         while True:
-            members.append(i)
-            t_p[unsafe_offset=i] = 1
-            i = p_p[unsafe_offset=i]
-            var s = zf if i < 0 else zf - f_p[unsafe_offset=i]
+            members.append(m)
+            t_p[unsafe_offset=m] = 1
+            m = Int(leaves_p[unsafe_offset=m].p)
+            var s = zf if m < 0 else zf - Int(leaves_p[unsafe_offset=m].f)
             if s > max_s:
                 max_s = s
                 best_len = len(members)
             elif max_s - s > bw:
                 break
-            if not (i >= 0 and t_p[unsafe_offset=i] == 0):
+            if not (m >= 0 and t_p[unsafe_offset=m] == 0):
                 break
         var total_len = len(members)
         var mem_p = members.unsafe_ptr()
-        for m in range(best_len, total_len):
-            t_p[unsafe_offset=mem_p[unsafe_offset=m]] = 0
+        for km in range(best_len, total_len):
+            t_p[unsafe_offset=mem_p[unsafe_offset=km]] = 0
         if max_s >= MIN_CHAIN_SCORE and best_len >= MIN_CNT:
             var chain = List[Seed](unsafe_uninit_length=best_len)
             var ch_p = chain.unsafe_ptr()
-            for m in range(best_len):
-                ch_p[unsafe_offset=m] = a_p[unsafe_offset=mem_p[unsafe_offset=best_len - 1 - m]]
+            for km in range(best_len):
+                var anchor_idx = Int(leaves_p[unsafe_offset=mem_p[unsafe_offset=best_len - 1 - km]].j)
+                ch_p[unsafe_offset=km] = a_p[unsafe_offset=anchor_idx]
             var idx = len(raw_chains)
             if max_s > prev_sc:
                 is_sorted = False
@@ -611,99 +612,112 @@ def rmq_chains(a: List[Seed], bw: Int) -> List[List[Seed]]:
     comptime PENALTY_TABLE = _build_penalty_table()
     var max_dist = max(MAX_GAP, bw)
     var max_dist_inner = min(RMQ_INNER_DIST, max_dist)
-    var f = List[Int](length=n, fill=0)
-    var p = List[Int](length=n, fill=-1)
-    var keys = List[UInt64](capacity=n)
+    var a_p = a.unsafe_ptr()
+    var keys = List[UInt64](unsafe_uninit_length=n)
+    var keys_p = keys.unsafe_ptr()
     for j in range(n):
-        keys.append((UInt64(a[j].q) << 32) | UInt64(j))
+        keys_p[unsafe_offset=j] = (UInt64(a_p[unsafe_offset=j].q) << 32) | UInt64(j)
     radix_sort(keys)
-    var leaf = List[Int](length=n, fill=0)
-    var leaves = List[_Leaf](capacity=n)
-    var first = List[Int](length=n, fill=0)
-    var near = List[Int](length=n, fill=0)
+    keys_p = keys.unsafe_ptr()
+    var leaf = List[Int](unsafe_uninit_length=n)
+    var leaves = List[_Leaf](unsafe_uninit_length=n)
+    var first = List[Int](unsafe_uninit_length=n)
+    var near = List[Int](unsafe_uninit_length=n)
+    var leaf_p = leaf.unsafe_ptr()
+    var leaves_p = leaves.unsafe_ptr()
+    var first_p = first.unsafe_ptr()
+    var near_p = near.unsafe_ptr()
     var run = 0
     var lo = 0
     for m in range(n):
-        var j = Int(keys[m] & 0xFFFFFFFF)
-        leaf[j] = m
-        leaves.append(
-            _Leaf(x=Int32(a[j].x), q=Int32(a[j].q), span=Int32(a[j].span), f=0, j=Int32(j), p=-1, t=0, before=-1)
+        var key_m = keys_p[unsafe_offset=m]
+        var j = Int(key_m & 0xFFFFFFFF)
+        var q = Int(key_m >> 32)
+        leaf_p[unsafe_offset=j] = m
+        var aj = a_p[unsafe_offset=j]
+        leaves_p[unsafe_offset=m] = _Leaf(
+            x=Int32(aj.x), q=Int32(q), span=Int32(aj.span), f=0, j=Int32(j), p=-1, t=0, before=-1
         )
-        if a[j].q != Int(keys[run] >> 32):
+        if q != Int(keys_p[unsafe_offset=run] >> 32):
             run = m
-        while Int(keys[lo] >> 32) <= a[j].q - max_dist:
+        while Int(keys_p[unsafe_offset=lo] >> 32) <= q - max_dist:
             lo += 1
-        first[m] = run
-        near[m] = lo
+        first_p[unsafe_offset=m] = run
+        near_p[unsafe_offset=m] = lo
     var outer = _MaxTree(n)
     var inner = _Present(n)
     var after = List[Int](length=n, fill=-1)
+    var after_p = after.unsafe_ptr()
     var i0 = 0
     var st = 0
     var st_inner = 0
-    var leaves_p = leaves.unsafe_ptr()
     var penalty_p = global_constant[PENALTY_TABLE]().unsafe_ptr()
     var check_bw = bw < max_dist_inner
     var bw32 = Int32(bw)
+    var half_pen_gap = 0.5 * Float64(_PEN_GAP)
     for i in range(n):
+        var ai = a_p[unsafe_offset=i]
         var max_j = -1
-        var max_f = a[i].span
-        if i0 < i and a[i0].x != a[i].x:
+        var max_f = ai.span
+        if i0 < i and a_p[unsafe_offset=i0].x != ai.x:
             for j in range(i0, i):
-                var m = leaf[j]
-                outer.insert(m, _Top(pri=Float64(f[j]) + 0.5 * Float64(_PEN_GAP) * Float64(a[j].x + a[j].q), leaf=m))
+                var m = leaf_p[unsafe_offset=j]
+                var aj = a_p[unsafe_offset=j]
+                outer.insert(
+                    m,
+                    _Top(pri=Float64(leaves_p[unsafe_offset=m].f) + half_pen_gap * Float64(aj.x + aj.q), leaf=m),
+                )
                 var prior = inner.at_or_before(m - 1)
-                var next = after[prior] if prior >= 0 else inner.at_or_after(m + 1)
+                var next = after_p[unsafe_offset=prior] if prior >= 0 else inner.at_or_after(m + 1)
                 leaves_p[unsafe_offset=m].before = Int32(prior)
-                after[m] = next
+                after_p[unsafe_offset=m] = next
                 if prior >= 0:
-                    after[prior] = m
+                    after_p[unsafe_offset=prior] = m
                 if next >= 0:
                     leaves_p[unsafe_offset=next].before = Int32(m)
                 inner.set(m, True)
             i0 = i
-        while st < i and a[i].x > a[st].x + max_dist:
+        while st < i and ai.x > a_p[unsafe_offset=st].x + max_dist:
             if st < i0:
-                outer.remove(leaf[st])
+                outer.remove(leaf_p[unsafe_offset=st])
             st += 1
-        while st_inner < i and a[i].x > a[st_inner].x + max_dist_inner:
-            var m = leaf[st_inner]
+        while st_inner < i and ai.x > a_p[unsafe_offset=st_inner].x + max_dist_inner:
+            var m = leaf_p[unsafe_offset=st_inner]
             var prior = Int(leaves_p[unsafe_offset=m].before)
-            var next = after[m]
+            var next = after_p[unsafe_offset=m]
             if prior >= 0:
-                after[prior] = next
+                after_p[unsafe_offset=prior] = next
             if next >= 0:
                 leaves_p[unsafe_offset=next].before = Int32(prior)
             leaves_p[unsafe_offset=m].before = -1
-            after[m] = -1
+            after_p[unsafe_offset=m] = -1
             inner.set(m, False)
             st_inner += 1
-        var yi = a[i].q
-        var mi = leaf[i]
-        var best = outer.best(near[mi], first[mi])
+        var yi = ai.q
+        var mi = leaf_p[unsafe_offset=i]
+        var first_mi = first_p[unsafe_offset=mi]
+        var best = outer.best(near_p[unsafe_offset=mi], first_mi)
         if best >= 0:
             var j = Int(leaves_p[unsafe_offset=best].j)
-            var scored = _score(a[i], a[j], _PEN_GAP)
-            var sc = f[j] + scored[0]
+            var scored = _score(ai, a_p[unsafe_offset=j], _PEN_GAP)
+            var sc = Int(leaves_p[unsafe_offset=best].f) + scored[0]
             if scored[2] <= bw and sc > max_f:
                 max_f = sc
                 max_j = j
             if not scored[1] and yi > 0:
-                var start = inner.at_or_before(first[mi] - 1)
+                var start = inner.at_or_before(first_mi - 1)
                 if start >= 0:
                     var yi32 = Int32(yi)
                     var walked = _walk[True](
-                        leaves_p, penalty_p, start, Int32(i), Int32(a[i].x), yi32, bw32, Int32(max_f), Int32(max_j)
+                        leaves_p, penalty_p, start, Int32(i), Int32(ai.x), yi32, bw32, Int32(max_f), Int32(max_j)
                     ) if check_bw else _walk[False](
-                        leaves_p, penalty_p, start, Int32(i), Int32(a[i].x), yi32, bw32, Int32(max_f), Int32(max_j)
+                        leaves_p, penalty_p, start, Int32(i), Int32(ai.x), yi32, bw32, Int32(max_f), Int32(max_j)
                     )
                     max_f = walked[0]
                     max_j = walked[1]
-        f[i] = max_f
-        p[i] = max_j
         leaves_p[unsafe_offset=mi].f = Int32(max_f)
-        leaves_p[unsafe_offset=mi].p = Int32(leaf[max_j]) if max_j >= 0 else -1
-    return _backtrack_chains(a, f, p, bw)
+        leaves_p[unsafe_offset=mi].p = Int32(leaf_p[unsafe_offset=max_j]) if max_j >= 0 else -1
+    return _backtrack_chains(a, leaf, leaves, bw)
 
 
 def primary_chain(a: List[Seed], query_len: Int) -> List[Seed]:
