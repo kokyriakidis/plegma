@@ -28,6 +28,7 @@ from .kernel_simd import (
     _moved,
     _neg,
     _prefix_max,
+    _up,
     _reach,
     _rebased,
     _zero,
@@ -294,16 +295,37 @@ struct _RowScan[dt: DType, V: Int, convex: Bool, local: Bool, stopping: Bool]:
         source = take1.select(Self.Vec(Self.S(_INSERTION1)), source)
         var ext_bits = extends1 << 5
         comptime if Self.convex:
-            var reach2 = max(_prefix_max(here + self.e_index2), self.carry2)
-            var inserted2 = _floor(reach2 - self.opened2 - self.e_index2)
-            comptime if first:
-                inserted2[0] = NEG
-            var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
-            self.carry2 = _floor(_last(reach2) - self.e2_step)
-            var take2 = inserted2.gt(value)
-            value = take2.select(inserted2, value)
-            source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
-            ext_bits = ext_bits | (extends2 << 6)
+            var shifted2 = here + self.e_index2
+            var prev_carry2 = self.carry2
+            if not shifted2.gt(prev_carry2).reduce_or():
+                # Carry dominates every lane in this chunk: reach2 == prev_carry2, skip _prefix_max.
+                var inserted2 = _floor(prev_carry2 - self.opened2 - self.e_index2)
+                comptime if first:
+                    inserted2[0] = NEG
+                var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
+                self.carry2 = _floor(_last(prev_carry2) - self.e2_step)
+                var take2 = inserted2.gt(value)
+                value = take2.select(inserted2, value)
+                source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
+                ext_bits = ext_bits | (extends2 << 6)
+            else:
+                var prev_lane2 = _up[1](shifted2, prev_carry2)
+                var need2 = (prev_lane2.gt(shifted2) | here.lt(Self.Vec(NEG + self.opened2))).reduce_or()
+                if not need2:
+                    # Shifted scores are non-decreasing above carry and no lane clamps at NEG:
+                    # reach2 == shifted2, so inserted2 <= here <= value and extends2 == 0 everywhere.
+                    self.carry2 = _floor(_last(shifted2) - self.e2_step)
+                else:
+                    var reach2 = max(_prefix_max(shifted2), prev_carry2)
+                    var inserted2 = _floor(reach2 - self.opened2 - self.e_index2)
+                    comptime if first:
+                        inserted2[0] = NEG
+                    var extends2 = (inserted2 - self.e2).gt(here - self.gap2).select(one, nothing)
+                    self.carry2 = _floor(_last(reach2) - self.e2_step)
+                    var take2 = inserted2.gt(value)
+                    value = take2.select(inserted2, value)
+                    source = take2.select(Self.Vec(Self.S(_INSERTION2)), source)
+                    ext_bits = ext_bits | (extends2 << 6)
         comptime if Self.local:
             var below = value.lt(Self.Vec(0))
             value = below.select(Self.Vec(0), value)
