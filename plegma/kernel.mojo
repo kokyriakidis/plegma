@@ -649,8 +649,10 @@ struct Workspace(Movable):
         comptime NEG = _neg[dt]()
         comptime BYTES = size_of[S]()
         var n = len(nodes)
+        var nodes_p = nodes.unsafe_ptr()
+        var row_of_p = row_of.unsafe_ptr()
         for r in range(n):
-            row_of[nodes[r]] = r + 1
+            row_of_p[unsafe_offset=nodes_p[unsafe_offset=r]] = r + 1
         var m = len(query)
         var width = m + 1
         var banded = band_b >= 0 and _banded(mode)
@@ -825,9 +827,30 @@ struct Workspace(Movable):
         var first_stride = hi0 + 1 + 2 * V
         var first_slot = self._claim(0, BYTES * 3 * first_stride)
         var first_row = self._row_ptr[dt](first_slot)
-        _fill[dt](first_row, 3 * first_stride)
-        for j in range(hi0 + 1):
-            first_row[unsafe_offset=V + j] = S(0) if local or free_start else max(S(-Int(scoring.gap(j))), NEG)
+        _fill[dt](first_row, V)
+        _fill[dt](first_row.unsafe_offset(V + hi0 + 1), 3 * first_stride - (V + hi0 + 1))
+        var h0 = first_row.unsafe_offset(V)
+        if local or free_start:
+            for j in range(hi0 + 1):
+                h0[unsafe_offset=j] = S(0)
+        else:
+            h0[unsafe_offset=0] = S(0)
+            if scoring.convex():
+                var g1 = scoring.open1
+                var e1 = scoring.extend1
+                var g2 = scoring.open2
+                var e2 = scoring.extend2
+                for j in range(1, hi0 + 1):
+                    g1 += e1
+                    g2 += e2
+                    var g = g1 if g1 < g2 else g2
+                    h0[unsafe_offset=j] = max(S(-Int(g)), NEG)
+            else:
+                var g1 = scoring.open1
+                var e1 = scoring.extend1
+                for j in range(1, hi0 + 1):
+                    g1 += e1
+                    h0[unsafe_offset=j] = max(S(-Int(g1)), NEG)
         self.trace.resize(hi0 + 1, _SOURCE)
         return direct
 
@@ -1603,8 +1626,10 @@ struct Workspace(Movable):
     @inline(.always)
     def _clear_row_of(nodes: List[Int], mut row_of: List[Int]):
         """Restores `row_of` entries for `nodes` back to -1."""
+        var nodes_p = nodes.unsafe_ptr()
+        var row_of_p = row_of.unsafe_ptr()
         for k in range(len(nodes)):
-            row_of[nodes[k]] = -1
+            row_of_p[unsafe_offset=nodes_p[unsafe_offset=k]] = -1
 
     @inline(.always)
     def _multi_pred_row[
