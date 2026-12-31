@@ -330,37 +330,42 @@ struct _Present(Movable):
         self.l2 = List[UInt64](length=n2, fill=0)
 
     def set(mut self, leaf: Int, present: Bool):
+        var l0_p = self.l0.unsafe_ptr()
         var w0 = leaf >> 6
         var b0 = UInt64(1) << UInt64(leaf & 63)
-        var old0 = self.l0[w0]
+        var old0 = l0_p[unsafe_offset=w0]
         var new0 = (old0 | b0) if present else (old0 & ~b0)
         if new0 == old0:
             return
-        self.l0[w0] = new0
+        l0_p[unsafe_offset=w0] = new0
         if present:
             if old0 != 0:
                 return
+            var l1_p = self.l1.unsafe_ptr()
             var w1 = w0 >> 6
             var b1 = UInt64(1) << UInt64(w0 & 63)
-            var old1 = self.l1[w1]
-            self.l1[w1] = old1 | b1
+            var old1 = l1_p[unsafe_offset=w1]
+            l1_p[unsafe_offset=w1] = old1 | b1
             if old1 != 0:
                 return
+            var l2_p = self.l2.unsafe_ptr()
             var w2 = w1 >> 6
             var b2 = UInt64(1) << UInt64(w1 & 63)
-            self.l2[w2] |= b2
+            l2_p[unsafe_offset=w2] |= b2
         else:
             if new0 != 0:
                 return
+            var l1_p = self.l1.unsafe_ptr()
             var w1 = w0 >> 6
             var b1 = UInt64(1) << UInt64(w0 & 63)
-            var new1 = self.l1[w1] & ~b1
-            self.l1[w1] = new1
+            var new1 = l1_p[unsafe_offset=w1] & ~b1
+            l1_p[unsafe_offset=w1] = new1
             if new1 != 0:
                 return
+            var l2_p = self.l2.unsafe_ptr()
             var w2 = w1 >> 6
             var b2 = UInt64(1) << UInt64(w1 & 63)
-            self.l2[w2] &= ~b2
+            l2_p[unsafe_offset=w2] &= ~b2
 
     def at_or_after(self, leaf: Int) -> Int:
         """The first present leaf at or after `leaf`, -1 for none."""
