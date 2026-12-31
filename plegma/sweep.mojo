@@ -55,6 +55,55 @@ def _gap_two(k: Int, o1: Int, e1: Int, o2: Int, e2: Int) -> Int:
 
 
 @inline(.always)
+def _max_gap_for_cost(cost: Int, o1: Int, e1: Int, o2: Int, e2: Int) -> Int:
+    """Largest gap length `k >= 0` with `_gap_two(k, o1, e1, o2, e2) <= cost`
+    (requires `o1 >= 0`, `o2 >= 0`, `e1 > 0`, `e2 > 0`)."""
+    if cost <= 0:
+        return 0
+    var k = 0
+    if cost >= o1:
+        k = (cost - o1) // e1
+    if cost >= o2:
+        var k2 = (cost - o2) // e2
+        if k2 > k:
+            k = k2
+    return k
+
+
+@inline(.always)
+def _hamming_prefix_cost_bounded(
+    reference: ImmSpan[UInt8, _],
+    query: ImmSpan[UInt8, _],
+    mm: Int,
+    limit: Int,
+    suffix: Bool,
+) -> Int:
+    """Exact mismatch cost of aligning `query` against the anchored `len(query)`-base prefix or suffix of `reference`
+    (requires `len(reference) >= len(query)`), stopping early once `cost >= limit`."""
+    var m = len(query)
+    var n = len(reference)
+    if m == 0 or mm == 0:
+        return 0
+    var qp = query.unsafe_ptr()
+    var rp = reference.unsafe_ptr()
+    var cost = 0
+    if suffix:
+        var off = n - m
+        for i in range(m - 1, -1, -1):
+            if qp[unsafe_offset=i] != rp[unsafe_offset=off + i]:
+                cost += mm
+                if cost >= limit:
+                    return limit
+    else:
+        for i in range(m):
+            if qp[unsafe_offset=i] != rp[unsafe_offset=i]:
+                cost += mm
+                if cost >= limit:
+                    return limit
+    return cost
+
+
+@inline(.always)
 def is_symmetric_two_piece(costs: Costs) -> Bool:
     return (
         costs.opening2 >= 0
@@ -91,6 +140,7 @@ def _sweep_core[
     mut down: List[UInt8],
     mut across: List[UInt8],
     mut cells: List[Scalar[dt]],
+    can_prune: Bool = False,
 ) -> Int:
     comptime WIDTH = simd_width_of[dt]()
     comptime Value = Scalar[dt]
@@ -138,9 +188,14 @@ def _sweep_core[
 
     var total = _gap_two(rows, o1, e1, o2, e2)
     var best = total
+    var columns_eff = columns
+    var stop_diag = total_diags
 
     for diagonal in range(1, total_diags + 1):
-        var low = max(1, diagonal - columns)
+        comptime if prefix:
+            if diagonal > stop_diag:
+                break
+        var low = max(1, diagonal - columns_eff)
         var high = min(rows, diagonal - 1)
         var lag = columns - diagonal
         var row = low + (ceildiv(high - low + 1, WIDTH) - 1) * WIDTH if high >= low else low - WIDTH
@@ -168,7 +223,7 @@ def _sweep_core[
             del2_cells.unsafe_offset(row).unsafe_store(deletion2 - cost + ext2)
             ins2_cells.unsafe_offset(row).unsafe_store(insertion2 - cost + ext2)
             row -= WIDTH
-        if diagonal <= columns:
+        if diagonal <= columns_eff:
             var dg = Value(_gap_two(diagonal, o1, e1, o2, e2) - _gap_two(diagonal - 1, o1, e1, o2, e2))
             left_cells[unsafe_offset=0] = dg
             del_cells[unsafe_offset=0] = Value(delete_open + 1)
@@ -183,6 +238,14 @@ def _sweep_core[
             comptime if prefix:
                 if total < best:
                     best = total
+                    if can_prune:
+                        if best <= 0:
+                            return 0
+                        if columns_eff > rows:
+                            var limit_cols = rows + _max_gap_for_cost(best - 1, o1, e1, o2, e2)
+                            if limit_cols < columns_eff:
+                                columns_eff = limit_cols
+                                stop_diag = rows + columns_eff
     return best if prefix else total
 
 
@@ -192,6 +255,7 @@ def sweep_distance_two_piece(
     costs: Costs,
     mode: Mode,
     mut scratch: SweepScratch,
+    max_cost: Int = Int.max,
 ) -> Int:
     """Exact distance for symmetric two-piece affine `costs` across `GLOBAL`, `PREFIX`, and `SUFFIX` modes."""
     var m = len(query)
@@ -227,26 +291,48 @@ def sweep_distance_two_piece(
         e2 >>= 1
     var use_i8 = 5 * (o2 + e2) < 127 and mm <= 126 and 2 * (o1 + e1) <= 126
 
-    if mode == Mode.SUFFIX:
-        _reverse_into(query, scratch.rev_query)
-        _reverse_into(reference, scratch.rev_ref)
-        var fq = Span(scratch.rev_query)
-        var fr = Span(scratch.rev_ref)
+    var can_prune = o1 >= 0 and o2 >= 0 and e1 >= e2 and e2 > 0 and mm >= 0
+    if mode == Mode.SUFFIX or mode == Mode.PREFIX:
+        var ref_span = reference
+        if can_prune and n > m:
+            if max_cost < 0:
+                return scale * _gap_two(m, o1, e1, o2, e2)
+            var ub = _gap_two(m, o1, e1, o2, e2)
+            if max_cost < Int.max:
+                var max_cost_s = max_cost // scale
+                if max_cost_s < ub:
+                    ub = max_cost_s
+            if ub > 0:
+                var ham = _hamming_prefix_cost_bounded(
+                    reference, query, mm, ub, mode == Mode.SUFFIX
+                )
+                if ham < ub:
+                    ub = ham
+                    if ub == 0:
+                        return 0
+            elif _hamming_prefix_cost_bounded(reference, query, mm, 1, mode == Mode.SUFFIX) == 0:
+                return 0
+            var take = m + _max_gap_for_cost(ub, o1, e1, o2, e2)
+            if take < n:
+                ref_span = reference[n - take : n] if mode == Mode.SUFFIX else reference[0:take]
+        if mode == Mode.SUFFIX:
+            _reverse_into(query, scratch.rev_query)
+            _reverse_into(ref_span, scratch.rev_ref)
+            var fq = Span(scratch.rev_query)
+            var fr = Span(scratch.rev_ref)
+            if use_i8:
+                return scale * _sweep_core[DType.int8, True](
+                    fq, fr, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells8, can_prune
+                )
+            return scale * _sweep_core[DType.int16, True](
+                fq, fr, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells16, can_prune
+            )
         if use_i8:
             return scale * _sweep_core[DType.int8, True](
-                fq, fr, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells8
+                query, ref_span, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells8, can_prune
             )
         return scale * _sweep_core[DType.int16, True](
-            fq, fr, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells16
-        )
-
-    if mode == Mode.PREFIX:
-        if use_i8:
-            return scale * _sweep_core[DType.int8, True](
-                query, reference, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells8
-            )
-        return scale * _sweep_core[DType.int16, True](
-            query, reference, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells16
+            query, ref_span, mm, o1, e1, o2, e2, scratch.down, scratch.across, scratch.cells16, can_prune
         )
 
     # GLOBAL: put shorter sequence down rows to maximize L1 locality.

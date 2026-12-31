@@ -186,9 +186,11 @@ struct ReferenceIndex(Movable):
         self.max_occ = clamp(max_occ, MIN_MID_OCC, MAX_MID_OCC)
 
 
-comptime _DIGIT_BITS = 11
+comptime _DIGIT_BITS = 10
 comptime _INSERTION = 32
 """Fewer keys than this are insertion sorted."""
+comptime _U32_COUNT_LIMIT = 1 << 31
+"""Inputs below this length use `UInt32` histogram counts; larger inputs fall back to `Int`."""
 
 
 def _insertion_sort(keys: MutPointer[UInt64, _], n: Int):
@@ -199,6 +201,48 @@ def _insertion_sort(keys: MutPointer[UInt64, _], n: Int):
             keys[unsafe_offset=at] = keys[unsafe_offset=at - 1]
             at -= 1
         keys[unsafe_offset=at] = k
+
+
+def _radix_sort_passes[
+    CountType: DType
+](
+    keys: MutPointer[UInt64, _],
+    scratch: MutPointer[UInt64, _],
+    n: Int,
+    differ: UInt64,
+):
+    comptime digits = 1 << _DIGIT_BITS
+    var counts = Array[Scalar[CountType], digits](uninitialized=True)
+    var src = keys.unsafe_origin_cast[MutUntrackedOrigin]()
+    var dst = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_scratch = False
+    for shift in range(0, 64, _DIGIT_BITS):
+        var bits = min(_DIGIT_BITS, 64 - shift)
+        var mask = UInt64((1 << bits) - 1)
+        if (differ >> UInt64(shift)) & mask == 0:
+            continue
+        for d in range(1 << bits):
+            counts[d] = 0
+        for i in range(n):
+            counts[Int((src[unsafe_offset=i] >> UInt64(shift)) & mask)] += 1
+        var at = Scalar[CountType](0)
+        for d in range(1 << bits):
+            var c = counts[d]
+            counts[d] = at
+            at += c
+        for i in range(n):
+            var k = src[unsafe_offset=i]
+            var d = Int((k >> UInt64(shift)) & mask)
+            var pos = Int(counts[d])
+            dst[unsafe_offset=pos] = k
+            counts[d] = Scalar[CountType](pos + 1)
+        var t = src
+        src = dst
+        dst = t
+        in_scratch = not in_scratch
+    if in_scratch:
+        for i in range(n):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
 
 
 def radix_sort(mut keys: List[UInt64]):
@@ -224,37 +268,10 @@ def radix_sort(keys: MutPointer[UInt64, _], scratch: MutPointer[UInt64, _], n: I
     var differ = UInt64(0)
     for i in range(1, n):
         differ |= keys[unsafe_offset=i] ^ keys[unsafe_offset=0]
-    comptime digits = 1 << _DIGIT_BITS
-    var counts = Array[Int, digits](fill=0)
-    var src = keys.unsafe_origin_cast[MutUntrackedOrigin]()
-    var dst = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
-    var in_scratch = False
-    for shift in range(0, 64, _DIGIT_BITS):
-        var bits = min(_DIGIT_BITS, 64 - shift)
-        var mask = UInt64((1 << bits) - 1)
-        if (differ >> UInt64(shift)) & mask == 0:
-            continue
-        for d in range(1 << bits):
-            counts[d] = 0
-        for i in range(n):
-            counts[Int((src[unsafe_offset=i] >> UInt64(shift)) & mask)] += 1
-        var at = 0
-        for d in range(1 << bits):
-            var c = counts[d]
-            counts[d] = at
-            at += c
-        for i in range(n):
-            var k = src[unsafe_offset=i]
-            var d = Int((k >> UInt64(shift)) & mask)
-            dst[unsafe_offset=counts[d]] = k
-            counts[d] += 1
-        var t = src
-        src = dst
-        dst = t
-        in_scratch = not in_scratch
-    if in_scratch:
-        for i in range(n):
-            dst[unsafe_offset=i] = src[unsafe_offset=i]
+    if n < _U32_COUNT_LIMIT:
+        _radix_sort_passes[DType.uint32](keys, scratch, n, differ)
+    else:
+        _radix_sort_passes[DType.int](keys, scratch, n, differ)
 
 
 def _key(a: Seed) -> UInt64:
@@ -273,15 +290,29 @@ def _seed_of(key: UInt64) -> Seed:
     )
 
 
-def sorted_seeds(seeds: List[Seed]) -> List[Seed]:
-    var keys = List[UInt64](capacity=len(seeds))
-    for a in seeds:
-        keys.append(_key(a))
+def _sort_and_unpack(mut keys: List[UInt64]) -> List[Seed]:
+    var n = len(keys)
+    if n == 0:
+        return List[Seed]()
     radix_sort(keys)
-    var out = List[Seed](capacity=len(keys))
-    for key in keys:
-        out.append(_seed_of(key))
+    var out = List[Seed](unsafe_uninit_length=n)
+    var kp = keys.unsafe_ptr()
+    var op = out.unsafe_ptr()
+    for i in range(n):
+        op[unsafe_offset=i] = _seed_of(kp[unsafe_offset=i])
     return out^
+
+
+def sorted_seeds(seeds: List[Seed]) -> List[Seed]:
+    var n = len(seeds)
+    if n == 0:
+        return List[Seed]()
+    var keys = List[UInt64](unsafe_uninit_length=n)
+    var kp = keys.unsafe_ptr()
+    var sp = seeds.unsafe_ptr()
+    for i in range(n):
+        kp[unsafe_offset=i] = _key(sp[unsafe_offset=i])
+    return _sort_and_unpack(keys)
 
 
 @fieldwise_init
@@ -347,7 +378,7 @@ def collect_anchors(index: ReferenceIndex, query: List[UInt8]) -> List[Seed]:
             if not (c > max_occ and Float64(c) > Float64(len(mv.x)) * Q_OCC_FRAC):
                 kept.push(mv.x[m], mv.y[m])
         mv = kept^
-    var seeds = List[_Hits]()
+    var seeds = List[_Hits](capacity=len(mv.x))
     for i in range(len(mv.x)):
         var h = mv.x[i] >> 8
         guard case .some(slot) = index.slot_of.get(h) else:
@@ -356,15 +387,27 @@ def collect_anchors(index: ReferenceIndex, query: List[UInt8]) -> List[Seed]:
         var occ = index.offsets[slot + 1] - index.offsets[slot]
         seeds.append(_Hits(mv.y[i], Int(mv.x[i] & 0xFF), slot, occ, tandem, False))
     _seed_select(seeds, len(query), max_occ)
-    var out = List[Seed]()
+    var cap = 0
+    for s in seeds:
+        if not s.flt:
+            cap += s.count
+    if cap == 0:
+        return List[Seed]()
+    var keys = List[UInt64](capacity=cap)
     for s in seeds:
         if s.flt:
             continue
+        var q_strand = s.q_pos & 1
+        var lo = (
+            (UInt64(1) << 33 if s.tandem else UInt64(0))
+            | (UInt64(s.span) << UInt64(POSITION_BITS))
+            | (s.q_pos >> 1)
+        )
         for k in range(index.offsets[s.slot], index.offsets[s.slot + 1]):
             var hit = index.hits[k]
-            if (hit & 1) == (s.q_pos & 1):
-                out.append(Seed(Int(hit >> 1), Int(s.q_pos >> 1), s.span, TANDEM if s.tandem else 0))
-    return sorted_seeds(out)
+            if (hit & 1) == q_strand:
+                keys.append(((hit >> 1) << 34) | lo)
+    return _sort_and_unpack(keys)
 
 
 def collect_anchors(reference: List[UInt8], query: List[UInt8]) -> List[Seed]:

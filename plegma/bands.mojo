@@ -6,7 +6,8 @@ repeat periods a whole unit is edited by (`_periods`)."""
 
 from std.atomic import Atomic
 from std.math import iota
-from std.memory import unsafe_memset
+from std.memory import stack_allocation, unsafe_memset
+from std.sys import simd_width_of
 
 from karan import Aligner, Alignment, Costs, Mode, Ties
 from karan.common import spread, thread_count
@@ -76,6 +77,215 @@ struct _Realigned(Movable):
         self.found = List[Optional[Alignment]](length=len(self.same_as), fill=None)
 
 
+@inline(.always)
+def _lcp(a: ImmPointer[UInt8, _], b: ImmPointer[UInt8, _], n: Int) -> Int:
+    """Longest common prefix of `a[0:n]` and `b[0:n]` using portable SIMD compares."""
+    comptime W = simd_width_of[DType.uint8]()
+    var i = 0
+    while i + W <= n:
+        var diff = a.unsafe_offset(i).unsafe_load[width=W]().ne(b.unsafe_offset(i).unsafe_load[width=W]())
+        if diff.reduce_or():
+            while a[unsafe_offset=i] == b[unsafe_offset=i]:
+                i += 1
+            return i
+        i += W
+    while i < n and a[unsafe_offset=i] == b[unsafe_offset=i]:
+        i += 1
+    return i
+
+
+@inline(.always)
+def _lcs(a: ImmPointer[UInt8, _], a_end: Int, b: ImmPointer[UInt8, _], b_end: Int, max_len: Int) -> Int:
+    """Longest common suffix of `a[a_end - max_len : a_end]` and `b[b_end - max_len : b_end]`."""
+    comptime W = simd_width_of[DType.uint8]()
+    var q = 0
+    while q + W <= max_len:
+        var va = a.unsafe_offset(a_end - q - W).unsafe_load[width=W]()
+        var vb = b.unsafe_offset(b_end - q - W).unsafe_load[width=W]()
+        if va.ne(vb).reduce_or():
+            while a[unsafe_offset=a_end - 1 - q] == b[unsafe_offset=b_end - 1 - q]:
+                q += 1
+            return q
+        q += W
+    while q < max_len and a[unsafe_offset=a_end - 1 - q] == b[unsafe_offset=b_end - 1 - q]:
+        q += 1
+    return q
+
+
+@inline(.always)
+def _eq_bytes(a: ImmPointer[UInt8, _], b: ImmPointer[UInt8, _], n: Int) -> Bool:
+    """Whether `a[0:n]` and `b[0:n]` are byte-identical."""
+    comptime W = simd_width_of[DType.uint8]()
+    var i = 0
+    while i + W <= n:
+        if a.unsafe_offset(i).unsafe_load[width=W]().ne(b.unsafe_offset(i).unsafe_load[width=W]()).reduce_or():
+            return False
+        i += W
+    while i < n:
+        if a[unsafe_offset=i] != b[unsafe_offset=i]:
+            return False
+        i += 1
+    return True
+
+
+@inline(.always)
+def _write_cigar_run(buf: MutPointer[UInt8, _], mut pos: Int, length: Int, op: UInt8):
+    if length <= 0:
+        return
+    var digits = 1
+    var power = 10
+    while power <= length:
+        digits += 1
+        power *= 10
+    var rest = length
+    for place in range(digits - 1, -1, -1):
+        buf[unsafe_offset=pos + place] = UInt8(ord("0") + rest % 10)
+        rest //= 10
+    buf[unsafe_offset=pos + digits] = op
+    pos += digits + 1
+
+
+@inline(.always)
+def _cigar_run(length: Int, op: UInt8) -> String:
+    if length <= 0:
+        return String()
+    var buf = stack_allocation[48, UInt8]()
+    var pos = 0
+    _write_cigar_run(buf, pos, length, op)
+    return String(StringSpan(unsafe_from_utf8=Span(unsafe_ptr=buf, length=pos)))
+
+
+@inline(.always)
+def _cigar_1edit(left_eq: Int, op: UInt8, right_eq: Int) -> String:
+    var buf = stack_allocation[48, UInt8]()
+    var pos = 0
+    _write_cigar_run(buf, pos, left_eq, UInt8(ord("=")))
+    buf[unsafe_offset=pos] = UInt8(ord("1"))
+    buf[unsafe_offset=pos + 1] = op
+    pos += 2
+    _write_cigar_run(buf, pos, right_eq, UInt8(ord("=")))
+    return String(StringSpan(unsafe_from_utf8=Span(unsafe_ptr=buf, length=pos)))
+
+
+def _try_align_edit_left(reference: List[UInt8], query: List[UInt8], mode: Mode) -> Optional[Alignment]:
+    """O(n) exact-match (`cost == 0`) and 1-edit (`cost == 1`) fast path for `Costs.edit(), mode, ties=Ties.LEFT`
+    on `GLOBAL`, `PREFIX`, and `SUFFIX` (returns `None` when `cost >= 2` or for other modes)."""
+    var m = len(reference)
+    var n = len(query)
+    var rp = reference.unsafe_ptr()
+    var qp = query.unsafe_ptr()
+
+    if mode == Mode.GLOBAL:
+        if m == 0:
+            return Alignment(n, -n, _cigar_run(n, UInt8(ord("I"))), 0, 0, 0, n)
+        if n == 0:
+            return Alignment(m, -m, _cigar_run(m, UInt8(ord("D"))), 0, m, 0, 0)
+        var diff = m - n
+        if diff == 0:
+            var p = _lcp(rp, qp, m)
+            if p == m:
+                return Alignment(0, 0, _cigar_run(m, UInt8(ord("="))), 0, m, 0, m)
+            if _eq_bytes(rp.unsafe_offset(p + 1), qp.unsafe_offset(p + 1), m - p - 1):
+                return Alignment(1, -1, _cigar_1edit(p, UInt8(ord("X")), m - p - 1), 0, m, 0, m)
+        elif diff == 1:
+            var p = _lcp(rp, qp, n)
+            if _eq_bytes(rp.unsafe_offset(p + 1), qp.unsafe_offset(p), n - p):
+                var d = p
+                while d > 0 and rp[unsafe_offset=d - 1] == rp[unsafe_offset=d]:
+                    d -= 1
+                return Alignment(1, -1, _cigar_1edit(d, UInt8(ord("D")), n - d), 0, m, 0, n)
+        elif diff == -1:
+            var p = _lcp(rp, qp, m)
+            if _eq_bytes(rp.unsafe_offset(p), qp.unsafe_offset(p + 1), m - p):
+                var d = p
+                while d > 0 and qp[unsafe_offset=d - 1] == qp[unsafe_offset=d]:
+                    d -= 1
+                return Alignment(1, -1, _cigar_1edit(d, UInt8(ord("I")), m - d), 0, m, 0, n)
+        return None
+
+    if mode == Mode.PREFIX:
+        if n == 0:
+            return Alignment(0, 0, String(), 0, 0, 0, 0)
+        if m == 0:
+            return Alignment(n, -n, _cigar_run(n, UInt8(ord("I"))), 0, 0, 0, n)
+        if m >= n:
+            var p = _lcp(rp, qp, n)
+            if p == n:
+                return Alignment(0, 0, _cigar_run(n, UInt8(ord("="))), 0, n, 0, n)
+            # Ties.LEFT chooses the largest reference_end among equal-cost prefixes: n + 1, then n, then n - 1.
+            if m > n and _eq_bytes(rp.unsafe_offset(p + 1), qp.unsafe_offset(p), n - p):
+                var d = p
+                while d > 0 and rp[unsafe_offset=d - 1] == rp[unsafe_offset=d]:
+                    d -= 1
+                return Alignment(1, -1, _cigar_1edit(d, UInt8(ord("D")), n - d), 0, n + 1, 0, n)
+            if _eq_bytes(rp.unsafe_offset(p + 1), qp.unsafe_offset(p + 1), n - p - 1):
+                return Alignment(1, -1, _cigar_1edit(p, UInt8(ord("X")), n - p - 1), 0, n, 0, n)
+            if _eq_bytes(rp.unsafe_offset(p), qp.unsafe_offset(p + 1), n - 1 - p):
+                var d = p
+                while d > 0 and qp[unsafe_offset=d - 1] == qp[unsafe_offset=d]:
+                    d -= 1
+                return Alignment(1, -1, _cigar_1edit(d, UInt8(ord("I")), n - 1 - d), 0, n - 1, 0, n)
+        elif m == n - 1:
+            var p = _lcp(rp, qp, m)
+            if _eq_bytes(rp.unsafe_offset(p), qp.unsafe_offset(p + 1), m - p):
+                var d = p
+                while d > 0 and qp[unsafe_offset=d - 1] == qp[unsafe_offset=d]:
+                    d -= 1
+                return Alignment(1, -1, _cigar_1edit(d, UInt8(ord("I")), m - d), 0, m, 0, n)
+        return None
+
+    if mode == Mode.SUFFIX:
+        if n == 0:
+            return Alignment(0, 0, String(), m, m, 0, 0)
+        if m == 0:
+            return Alignment(n, -n, _cigar_run(n, UInt8(ord("I"))), 0, 0, 0, n)
+        if m >= n:
+            var q = _lcs(rp, m, qp, n, n)
+            if q == n:
+                return Alignment(0, 0, _cigar_run(n, UInt8(ord("="))), m - n, m, 0, n)
+            # Ties.LEFT chooses the largest reference_start (shortest suffix) among equal-cost suffixes:
+            # length n - 1, then n, then n + 1. Because q is maximal, the resulting indel position is already leftmost.
+            if _eq_bytes(rp.unsafe_offset(m - n + 1), qp, n - 1 - q):
+                return Alignment(1, -1, _cigar_1edit(n - 1 - q, UInt8(ord("I")), q), m - n + 1, m, 0, n)
+            if _eq_bytes(rp.unsafe_offset(m - n), qp, n - 1 - q):
+                return Alignment(1, -1, _cigar_1edit(n - 1 - q, UInt8(ord("X")), q), m - n, m, 0, n)
+            if m > n and _eq_bytes(rp.unsafe_offset(m - n - 1), qp, n - q):
+                return Alignment(1, -1, _cigar_1edit(n - q, UInt8(ord("D")), q), m - n - 1, m, 0, n)
+        elif m == n - 1:
+            var q = _lcs(rp, m, qp, n, m)
+            if _eq_bytes(rp, qp, m - q):
+                return Alignment(1, -1, _cigar_1edit(m - q, UInt8(ord("I")), q), 0, m, 0, n)
+        return None
+
+    return None
+
+
+def _align_edit_left(mut aligner: Aligner, reference: List[UInt8], query: List[UInt8], mode: Mode) raises -> Alignment:
+    """`aligner.align(Span(reference), Span(query), Costs.edit(), mode, ties=Ties.LEFT)` with O(n) 0/1-edit fast path."""
+    var fast = _try_align_edit_left(reference, query, mode)
+    if fast:
+        return fast.take()
+    return aligner.align(Span(reference), Span(query), Costs.edit(), mode, ties=Ties.LEFT)
+
+
+def _flip_past_the_end(turned: Alignment) -> Alignment:
+    """Swaps reference/query spans and I/D CIGAR ops for an alignment of `seq` against `consensus`."""
+    var cigar = List[UInt8](capacity=turned.cigar.byte_length())
+    comptime INSERTED = UInt8(ord("I"))
+    comptime DELETED = UInt8(ord("D"))
+    for c in turned.cigar.as_bytes():
+        cigar.append(DELETED if c == INSERTED else (INSERTED if c == DELETED else c))
+    return Alignment(
+        turned.cost,
+        turned.score,
+        String(unsafe_from_utf8=cigar),
+        turned.query_start,
+        turned.query_end,
+        turned.reference_start,
+        turned.reference_end,
+    )
+
+
 def _align_one(mut aligner: Aligner, consensus: List[UInt8], seq: List[UInt8], anchor: Int) raises -> Alignment:
     """Aligns one read to `consensus` at unit costs according to its `anchor`: whole (`BOTH`), from its start
     (`LEFT`), to its end (`RIGHT`), or anywhere inside it (`INSIDE`), as `placement._mode` places it."""
@@ -89,6 +299,32 @@ def _align_one(mut aligner: Aligner, consensus: List[UInt8], seq: List[UInt8], a
             mode = Mode.INFIX
         case _:
             pass
+    if anchor == LEFT or anchor == RIGHT:
+        var m = len(consensus)
+        var n = len(seq)
+        if m < n:
+            var overhang = _try_align_edit_left(seq, consensus, mode)
+            if overhang:
+                var turned = overhang.take()
+                if turned.cost < n - m:
+                    return _flip_past_the_end(turned)
+                # Here m == n - 1 and turned.cost == 1: direct wins ties (cost 1), overhang wins if direct >= 2.
+                var direct = _try_align_edit_left(consensus, seq, mode)
+                if direct:
+                    return direct.take()
+                return _flip_past_the_end(turned)
+            var direct = _try_align_edit_left(consensus, seq, mode)
+            if direct:
+                return direct.take()
+        else:
+            var direct = _try_align_edit_left(consensus, seq, mode)
+            if direct:
+                # For m >= n, cost <= 1 cannot be strictly beaten by past_the_end (cost 0 requires consensus == seq).
+                return direct.take()
+    else:
+        var direct = _try_align_edit_left(consensus, seq, mode)
+        if direct:
+            return direct.take()
     var aligned = aligner.align(Span(consensus), Span(seq), Costs.edit(), mode, ties=Ties.LEFT)
     # Every consensus letter the read lacks costs the other way at least one: tried only where that could still win.
     if (anchor == LEFT or anchor == RIGHT) and len(consensus) - len(seq) < aligned.cost:
@@ -1174,23 +1410,8 @@ def _periods(consensus: List[UInt8], i: Int, s: Int, mut out: List[Int]):
 def past_the_end(mut aligner: Aligner, consensus: List[UInt8], seq: List[UInt8], left: Bool) raises -> Alignment:
     """`seq`, anchored at the consensus's start (`left`) or end, aligned past the consensus's other end: the whole
     consensus against a prefix (or a suffix) of `seq`, the rest of `seq` free."""
-    var turned = aligner.align(
-        Span(seq), Span(consensus), Costs.edit(), Mode.PREFIX if left else Mode.SUFFIX, ties=Ties.LEFT
-    )
-    var cigar = List[UInt8](capacity=turned.cigar.byte_length())
-    comptime INSERTED = UInt8(ord("I"))
-    comptime DELETED = UInt8(ord("D"))
-    for c in turned.cigar.as_bytes():
-        cigar.append(DELETED if c == INSERTED else (INSERTED if c == DELETED else c))
-    return Alignment(
-        turned.cost,
-        turned.score,
-        String(unsafe_from_utf8=cigar),
-        turned.query_start,
-        turned.query_end,
-        turned.reference_start,
-        turned.reference_end,
-    )
+    var turned = _align_edit_left(aligner, seq, consensus, Mode.PREFIX if left else Mode.SUFFIX)
+    return _flip_past_the_end(turned)
 
 
 comptime LANES = 8
@@ -1212,8 +1433,53 @@ def _down[k: Int](v: SIMD[DType.int32, LANES]) -> SIMD[DType.int32, LANES]:
     return v.join(SIMD[DType.int32, LANES](FAR)).slice[LANES, offset=k]()
 
 
+@inline(.always)
+def _up_w[k: Int, W: Int](v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """`v` moved `k` lanes up (lane i + k holds lane i), `FAR` below."""
+    return SIMD[DType.int32, W](FAR).join(v).slice[W, offset=W - k]()
+
+
+@inline(.always)
+def _down_w[k: Int, W: Int](v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """`v` moved `k` lanes down (lane i holds lane i + k), `FAR` above."""
+    return v.join(SIMD[DType.int32, W](FAR)).slice[W, offset=k]()
+
+
+@inline(.always)
+def _prefix_min_up[W: Int](var y: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Inclusive running minimum from lane 0 to lane W - 1."""
+    comptime if W >= 2:
+        y = min(y, _up_w[1, W](y))
+    comptime if W >= 4:
+        y = min(y, _up_w[2, W](y))
+    comptime if W >= 8:
+        y = min(y, _up_w[4, W](y))
+    comptime if W >= 16:
+        y = min(y, _up_w[8, W](y))
+    comptime if W >= 32:
+        y = min(y, _up_w[16, W](y))
+    return y
+
+
+@inline(.always)
+def _prefix_min_down[W: Int](var y: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Inclusive running minimum from lane W - 1 down to lane 0."""
+    comptime if W >= 2:
+        y = min(y, _down_w[1, W](y))
+    comptime if W >= 4:
+        y = min(y, _down_w[2, W](y))
+    comptime if W >= 8:
+        y = min(y, _down_w[4, W](y))
+    comptime if W >= 16:
+        y = min(y, _down_w[8, W](y))
+    comptime if W >= 32:
+        y = min(y, _down_w[16, W](y))
+    return y
+
+
 def _forward_column(mut forward: List[Int32], bands: _Bands, c: Int, seq: List[UInt8], letter: UInt8, first: Int):
     """Forward column c + 1 from column c."""
+    comptime W = simd_width_of[DType.int32]()
     var lo = bands.low[c + 1]
     var hi = bands.high[c + 1]
     var at = bands.start[c + 1]
@@ -1225,33 +1491,54 @@ def _forward_column(mut forward: List[Int32], bands: _Bands, c: Int, seq: List[U
     var core_lo = max(lo, before_lo + 1, first + 1)
     var core_hi = min(hi, before_hi)
     var j = lo
-    while j <= hi:
-        if j >= core_lo and j + LANES - 1 <= core_hi:
-            var beside = cells.unsafe_load[width=LANES](before_at + j - before_lo)
-            var diagonal = cells.unsafe_load[width=LANES](before_at + j - 1 - before_lo)
-            var differ = letters.unsafe_load[width=LANES](j - 1).ne(letter).cast[DType.int32]()
-            cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
-            j += LANES
-            continue
+    var pre_hi = min(hi, core_lo - 1)
+    while j <= pre_hi:
         var v = bands.at(forward, c, j) + 1
         if j > first:
-            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if seq[j - 1] != letter else 0))
+            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if letters[unsafe_offset=j - 1] != letter else 0))
         cells[unsafe_offset=at + j - lo] = v
         j += 1
-    var lane = iota[DType.int32, LANES]()
-    var above_y = FAR
+    while j + W - 1 <= core_hi:
+        var beside = cells.unsafe_load[width=W](before_at + j - before_lo)
+        var diagonal = cells.unsafe_load[width=W](before_at + j - 1 - before_lo)
+        var differ = letters.unsafe_load[width=W](j - 1).ne(letter).cast[DType.int32]()
+        cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
+        j += W
+    while j <= core_hi:
+        var beside = cells[unsafe_offset=before_at + j - before_lo] + 1
+        var diagonal = cells[unsafe_offset=before_at + j - 1 - before_lo] + Int32(
+            1 if letters[unsafe_offset=j - 1] != letter else 0
+        )
+        cells[unsafe_offset=at + j - lo] = min(beside, diagonal)
+        j += 1
+    while j <= hi:
+        var v = bands.at(forward, c, j) + 1
+        if j > first:
+            v = min(v, bands.at(forward, c, j - 1) + Int32(1 if letters[unsafe_offset=j - 1] != letter else 0))
+        cells[unsafe_offset=at + j - lo] = v
+        j += 1
+    var lane = iota[DType.int32, W]()
+    var above_v = SIMD[DType.int32, W](FAR)
     j = lo
-    while j + LANES - 1 <= hi:
-        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
-        var y = cells.unsafe_load[width=LANES](at + j - lo) - offs
-        var prev_y = above_y
-        y = min(y, _up[1](y))
-        y = min(y, _up[2](y))
-        y = min(y, _up[4](y))
-        above_y = min(prev_y, y[LANES - 1])
-        y = min(y, SIMD[DType.int32, LANES](prev_y))
+    var offs = SIMD[DType.int32, W](Int32(lo)) + lane
+    while j + W - 1 <= hi:
+        var y = _prefix_min_up[W](cells.unsafe_load[width=W](at + j - lo) - offs)
+        y = min(y, above_v)
+        above_v = SIMD[DType.int32, W](y[W - 1])
         cells.unsafe_store(at + j - lo, y + offs)
-        j += LANES
+        offs += Int32(W)
+        j += W
+    var above_y = above_v[0]
+    comptime if W >= 16:
+        comptime HW = W // 2
+        if j + HW - 1 <= hi:
+            var h_offs = SIMD[DType.int32, HW](Int32(j)) + iota[DType.int32, HW]()
+            var y = _prefix_min_up[HW](cells.unsafe_load[width=HW](at + j - lo) - h_offs)
+            var prev_y = above_y
+            above_y = min(prev_y, y[HW - 1])
+            y = min(y, SIMD[DType.int32, HW](prev_y))
+            cells.unsafe_store(at + j - lo, y + h_offs)
+            j += HW
     while j <= hi:
         var y_cur = min(cells[unsafe_offset=at + j - lo] - Int32(j), above_y)
         cells[unsafe_offset=at + j - lo] = y_cur + Int32(j)
@@ -1271,6 +1558,7 @@ def _backward_column(
     free_end: Bool,
 ):
     """Backward column c from column c + 1."""
+    comptime W = simd_width_of[DType.int32]()
     var lo = bands.low[c]
     var hi = bands.high[c]
     var at = bands.start[c]
@@ -1282,35 +1570,56 @@ def _backward_column(
     var core_lo = max(lo, after_lo)
     var core_hi = min(hi, after_hi - 1, last - 1)
     var j = lo
-    while j <= hi:
-        if j >= core_lo and j + LANES - 1 <= core_hi:
-            var beside = cells.unsafe_load[width=LANES](after_at + j - after_lo)
-            var diagonal = cells.unsafe_load[width=LANES](after_at + j + 1 - after_lo)
-            var differ = letters.unsafe_load[width=LANES](j).ne(letter).cast[DType.int32]()
-            cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
-            j += LANES
-            continue
+    var pre_hi = min(hi, core_lo - 1)
+    while j <= pre_hi:
         var v = bands.at(backward, c + 1, j) + 1
         if j < last:
-            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if seq[j] != letter else 0))
+            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if letters[unsafe_offset=j] != letter else 0))
+        cells[unsafe_offset=at + j - lo] = v
+        j += 1
+    while j + W - 1 <= core_hi:
+        var beside = cells.unsafe_load[width=W](after_at + j - after_lo)
+        var diagonal = cells.unsafe_load[width=W](after_at + j + 1 - after_lo)
+        var differ = letters.unsafe_load[width=W](j).ne(letter).cast[DType.int32]()
+        cells.unsafe_store(at + j - lo, min(beside + 1, diagonal + differ))
+        j += W
+    while j <= core_hi:
+        var beside = cells[unsafe_offset=after_at + j - after_lo] + 1
+        var diagonal = cells[unsafe_offset=after_at + j + 1 - after_lo] + Int32(
+            1 if letters[unsafe_offset=j] != letter else 0
+        )
+        cells[unsafe_offset=at + j - lo] = min(beside, diagonal)
+        j += 1
+    while j <= hi:
+        var v = bands.at(backward, c + 1, j) + 1
+        if j < last:
+            v = min(v, bands.at(backward, c + 1, j + 1) + Int32(1 if letters[unsafe_offset=j] != letter else 0))
         cells[unsafe_offset=at + j - lo] = v
         j += 1
     if free_end and hi == last:
         cells[unsafe_offset=at + hi - lo] = 0
-    var lane = iota[DType.int32, LANES]()
-    var below_y = FAR
+    var lane = iota[DType.int32, W]()
+    var below_v = SIMD[DType.int32, W](FAR)
     j = hi + 1
-    while j - LANES >= lo:
-        j -= LANES
-        var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
-        var y = cells.unsafe_load[width=LANES](at + j - lo) + offs
-        var prev_y = below_y
-        y = min(y, _down[1](y))
-        y = min(y, _down[2](y))
-        y = min(y, _down[4](y))
-        below_y = min(prev_y, y[0])
-        y = min(y, SIMD[DType.int32, LANES](prev_y))
+    var offs = SIMD[DType.int32, W](Int32(j - W)) + lane
+    while j - W >= lo:
+        j -= W
+        var y = _prefix_min_down[W](cells.unsafe_load[width=W](at + j - lo) + offs)
+        y = min(y, below_v)
+        below_v = SIMD[DType.int32, W](y[0])
         cells.unsafe_store(at + j - lo, y - offs)
+        offs -= Int32(W)
+    var below_y = below_v[0]
+    comptime if W >= 16:
+        comptime HW = W // 2
+        if j - HW >= lo:
+            j -= HW
+            var h_offs = SIMD[DType.int32, HW](Int32(j)) + iota[DType.int32, HW]()
+            var y = _prefix_min_down[HW](cells.unsafe_load[width=HW](at + j - lo) + h_offs)
+            var prev_y = below_y
+            below_y = min(prev_y, y[0])
+            y = min(y, SIMD[DType.int32, HW](prev_y))
+            cells.unsafe_store(at + j - lo, y - h_offs)
     while j > lo:
         j -= 1
         var y_cur = min(cells[unsafe_offset=at + j - lo] + Int32(j), below_y)

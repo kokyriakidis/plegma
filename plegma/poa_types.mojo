@@ -164,19 +164,28 @@ struct PoaScratch(Movable):
         self.scratch.trim_buffers(max_bytes)
 
     def order_of(mut self, graph: Graph) raises -> ref[self.topology.order] List[Int]:
-        self.topology.compute_order(graph, self.topo_in, self.topo_ready)
+        self.topology.compute_order_only(graph, self.topo_in)
         return self.topology.order
 
-    def _ensure_full_topology(mut self, graph: Graph, mut topo_ver: Int, mut weight_ver: Int) raises:
+    def _ensure_full_topology(
+        mut self, graph: Graph, need_rank: Bool, mut topo_ver: Int, mut weight_ver: Int
+    ) raises:
         """Recomputes full-graph topology incrementally within one growing graph: skips Kahn's sort when
         `graph.topology_version` is unchanged and skips `recompute_remaining` when `graph.weight_version` is also
         unchanged."""
-        if topo_ver == graph.topology_version and len(self.topology.order) == len(graph):
+        if (
+            topo_ver == graph.topology_version
+            and len(self.topology.order) == len(graph)
+            and (not need_rank or len(self.topology.rank) == len(graph))
+        ):
             if weight_ver != graph.weight_version:
                 self.topology.recompute_remaining(graph)
                 weight_ver = graph.weight_version
             return
-        self.topology.compute(graph, self.topo_in, self.topo_ready)
+        if need_rank:
+            self.topology.compute(graph, self.topo_in, self.topo_ready)
+        else:
+            self.topology.compute_unranked(graph, self.topo_in)
         topo_ver = graph.topology_version
         weight_ver = graph.weight_version
 
@@ -217,7 +226,7 @@ struct PoaScratch(Movable):
             if not cache_hit:
                 _between_into(graph, anchors, mode, self.allowed, self.bfs_work)
             if options.seeded:
-                self._ensure_full_topology(graph, topo_ver, weight_ver)
+                self._ensure_full_topology(graph, True, topo_ver, weight_ver)
                 var found = align_pinned(
                     graph,
                     self.topology,
@@ -237,7 +246,7 @@ struct PoaScratch(Movable):
                 return found^
             else:
                 if not cache_hit:
-                    self.topology.compute_allowed(graph, self.allowed, self.topo_in, self.topo_ready, self.topo_full)
+                    self.topology.compute_allowed_unranked(graph, self.allowed, self.topo_in)
                     topo_ver = graph.topology_version
                     weight_ver = graph.weight_version
                     self.allowed_mode = mode
@@ -255,8 +264,9 @@ struct PoaScratch(Movable):
                     options.band_f,
                     options.band_max,
                 )
-        self._ensure_full_topology(graph, topo_ver, weight_ver)
-        if options.seeded and (mode == GLOBAL or mode == PREFIX or mode == SUFFIX):
+        var use_pinned = options.seeded and (mode == GLOBAL or mode == PREFIX or mode == SUFFIX)
+        self._ensure_full_topology(graph, use_pinned, topo_ver, weight_ver)
+        if use_pinned:
             return align_pinned(
                 graph,
                 self.topology,

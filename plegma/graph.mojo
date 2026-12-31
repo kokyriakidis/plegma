@@ -7,6 +7,8 @@ own column. An MSA's rows make a graph directly (`from_msa`).
 """
 
 
+from std.sys import simd_width_of
+
 from .cigar import GAP
 
 
@@ -250,34 +252,74 @@ struct Graph(Movable, Sized):
         self.names.append(name)
         return len(self.paths) - 1
 
+    def topo_order_into(self, mut order: List[Int], mut incoming: List[Int32]) raises:
+        """Writes the graph's nodes in Kahn's FIFO topological order into `order`, reusing `incoming`."""
+        var count = len(self.bases)
+        if count == 0:
+            order.clear()
+            return
+        incoming.resize(unsafe_uninit_length=count)
+        order.resize(unsafe_uninit_length=count)
+        var in_deg_ptr = self.in_degree.unsafe_ptr()
+        var inc_ptr = incoming.unsafe_ptr()
+        var ord_ptr = order.unsafe_ptr()
+        comptime W = simd_width_of[DType.int32]()
+        var tail = 0
+        var i = 0
+        while i + W <= count:
+            var v = in_deg_ptr.unsafe_load[width=W](i)
+            var ne1 = v.ne(1)
+            if ne1.reduce_or():
+                for lane in range(W):
+                    if ne1[lane]:
+                        var d = v[lane]
+                        var idx = i + lane
+                        inc_ptr[unsafe_offset=idx] = d
+                        if d == 0:
+                            ord_ptr[unsafe_offset=tail] = idx
+                            tail += 1
+            i += W
+        while i < count:
+            var d = in_deg_ptr[unsafe_offset=i]
+            if d != 1:
+                inc_ptr[unsafe_offset=i] = d
+                if d == 0:
+                    ord_ptr[unsafe_offset=tail] = i
+                    tail += 1
+            i += 1
+        var first_out_ptr = self.first_out.unsafe_ptr()
+        var edge_to_ptr = self.edge_to.unsafe_ptr()
+        var next_out_ptr = self.next_out.unsafe_ptr()
+        var head = 0
+        while head < tail:
+            var node = ord_ptr[unsafe_offset=head]
+            head += 1
+            var e = Int(first_out_ptr[unsafe_offset=node])
+            while e >= 0:
+                var s = Int(edge_to_ptr[unsafe_offset=e])
+                if in_deg_ptr[unsafe_offset=s] == 1:
+                    ord_ptr[unsafe_offset=tail] = s
+                    tail += 1
+                else:
+                    var rem = inc_ptr[unsafe_offset=s] - 1
+                    inc_ptr[unsafe_offset=s] = rem
+                    if rem == 0:
+                        ord_ptr[unsafe_offset=tail] = s
+                        tail += 1
+                e = Int(next_out_ptr[unsafe_offset=e])
+        if tail != count:
+            order.shrink(tail)
+            raise Error(t"the nodes form a cycle: {count - tail} of {count} unplaced")
+
     def node_order_into(self, mut rank: List[Int], mut incoming: List[Int32], mut ready: List[Int]) raises:
         """Writes each node's topological rank into `rank`, reusing `incoming` and `ready`."""
-        var count = len(self.bases)
-        incoming.resize(count, 0)
-        ready.clear()
-        rank.resize(count, -1)
-        for node in range(count):
-            var deg = self.in_degree[node]
-            incoming[node] = deg
-            rank[node] = -1
-            if deg == 0:
-                ready.append(node)
-        var next = 0
-        var head = 0
-        while head < len(ready):
-            var node = ready[head]
-            head += 1
-            rank[node] = next
-            next += 1
-            var e = Int(self.first_out[node])
-            while e >= 0:
-                var s = Int(self.edge_to[e])
-                incoming[s] -= 1
-                if incoming[s] == 0:
-                    ready.append(s)
-                e = Int(self.next_out[e])
-        if next != count:
-            raise Error(t"the nodes form a cycle: {count - next} of {count} unplaced")
+        self.topo_order_into(ready, incoming)
+        var count = len(ready)
+        rank.resize(unsafe_uninit_length=count)
+        var ready_ptr = ready.unsafe_ptr()
+        var rank_ptr = rank.unsafe_ptr()
+        for i in range(count):
+            rank_ptr[unsafe_offset=ready_ptr[unsafe_offset=i]] = i
 
     def node_order(self) raises -> List[Int]:
         """Each node's rank in a topological order of the nodes (Kahn's, FIFO among ready sources)."""
@@ -441,14 +483,11 @@ struct Graph(Movable, Sized):
         fixed at one may be a paralog's, sharing that anchor alone); so every edge weighs its paths times one more than
         there are paths, plus its paths of `spanning`. No node when most of the paths `spanning` have none."""
         var count = len(self.bases)
+        var num_paths = len(self.paths)
         var starts = List[Int](length=count, fill=0)
         var ends = List[Int](length=count, fill=0)
         var empty = 0
-        var scale = len(self.paths) + 1
-        # 64 bits: the paths squared pass 32 bits at some 46,000 paths.
-        var weight = List[Int64](capacity=len(self.edge_weight))
-        for w in self.edge_weight:
-            weight.append(Int64(w) * Int64(scale))
+        var scale = num_paths + 1
         for p in spanning:
             ref path = self.paths[p]
             if len(path) > 0:
@@ -456,10 +495,58 @@ struct Graph(Movable, Sized):
                 ends[Int(path[len(path) - 1])] += scale + 1
             else:
                 empty += 1
-            for k in range(len(path) - 1):
-                weight[self.edge(Int(path[k]), Int(path[k + 1]))] += 1
         if 2 * empty > len(spanning):
             return List[Int]()
+        var use_complement = len(spanning) * 2 > num_paths
+        var mask: UInt64 = 0
+        var is_spanning = List[Bool]()
+        if use_complement:
+            if num_paths <= 64:
+                for p in spanning:
+                    if p < 0 or p >= num_paths:
+                        use_complement = False
+                        break
+                    var bit = UInt64(1) << UInt64(p)
+                    if (mask & bit) != 0:
+                        use_complement = False
+                        break
+                    mask |= bit
+            else:
+                is_spanning.resize(num_paths, False)
+                for p in spanning:
+                    if p < 0 or p >= num_paths or is_spanning[p]:
+                        use_complement = False
+                        break
+                    is_spanning[p] = True
+        # 64 bits: the paths squared pass 32 bits at some 46,000 paths.
+        var num_edges = len(self.edge_weight)
+        var weight = List[Int64](unsafe_uninit_length=num_edges)
+        var weight_scale = Int64(scale + 1) if use_complement else Int64(scale)
+        var ew_ptr = self.edge_weight.unsafe_ptr()
+        var w_ptr = weight.unsafe_ptr()
+        for e in range(num_edges):
+            w_ptr[unsafe_offset=e] = Int64(ew_ptr[unsafe_offset=e]) * weight_scale
+        if use_complement:
+            if len(spanning) < num_paths:
+                if num_paths <= 64:
+                    for p in range(num_paths):
+                        if (mask & (UInt64(1) << UInt64(p))) != 0:
+                            continue
+                        ref path = self.paths[p]
+                        for k in range(len(path) - 1):
+                            w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] -= 1
+                else:
+                    for p in range(num_paths):
+                        if is_spanning[p]:
+                            continue
+                        ref path = self.paths[p]
+                        for k in range(len(path) - 1):
+                            w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] -= 1
+        else:
+            for p in spanning:
+                ref path = self.paths[p]
+                for k in range(len(path) - 1):
+                    w_ptr[unsafe_offset=self.edge(Int(path[k]), Int(path[k + 1]))] += 1
         return self._bundle(order, starts, ends, weight, bounded)
 
     def heaviest_path_backward(self, order: List[Int], members: List[Int], spread: Int = 0) -> List[Int]:

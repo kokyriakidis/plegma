@@ -13,7 +13,6 @@ from .alphabet import encode_into
 from .bands import (
     APART,
     FAR,
-    LANES,
     INF,
     MAX_KEEP_ALL_SPAN,
     MIN_OUTLIER_SPAN,
@@ -40,7 +39,6 @@ from .bands import (
     _longest_first_indices,
     _mark_dirty,
     _segments,
-    _up,
     _segment_blocks,
     _use_flat_tasks,
     past_the_end,
@@ -300,6 +298,316 @@ def _accumulate_edit_site_gains(
                 gains[row + 5 + x] += wk * (base - min(min(deleted + 1, unread_next), min(through + 1, through_by[x])))
 
 
+@inline(.always)
+def _block_up[k: Int, W: Int](v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """`v` moved `k` lanes up (lane i + k holds lane i), `FAR` below."""
+    return SIMD[DType.int32, W](FAR).join(v).slice[W, offset=W - k]()
+
+
+@inline(.always)
+def _block_prefix_min_up[W: Int](var y: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Inclusive running minimum from lane 0 to lane W - 1."""
+    comptime if W >= 2:
+        y = min(y, _block_up[1, W](y))
+    comptime if W >= 4:
+        y = min(y, _block_up[2, W](y))
+    comptime if W >= 8:
+        y = min(y, _block_up[4, W](y))
+    comptime if W >= 16:
+        y = min(y, _block_up[8, W](y))
+    comptime if W >= 32:
+        y = min(y, _block_up[16, W](y))
+    return y
+
+
+@inline(.always)
+def _block_shift_vec[W: Int](prev_v: SIMD[DType.int32, W], cur_v: SIMD[DType.int32, W]) -> SIMD[DType.int32, W]:
+    """Vector `[prev_v[W - 1], cur_v[0], ..., cur_v[W - 2]]`."""
+    return prev_v.join(cur_v).slice[W, offset=W - 1]()
+
+
+def _copy_block_reg3w[
+    W: Int
+](
+    fwd: Pointer[Int32, _],
+    bwd: Pointer[Int32, _],
+    seq_p: Pointer[UInt8, _],
+    cur_p: Pointer[UInt8, _],
+    p: Int,
+    lo: Int,
+    has_fs: Bool,
+) -> Int32:
+    """Register-resident repeat-copy DP in offset-shifted `u[off] = d[off] - off` coordinates for `width_n == 1 + 3 * W`
+    without a free end at `hi`."""
+    comptime Vec = SIMD[DType.int32, W]
+    var o1 = Vec(Int32(1)) + iota[DType.int32, W]()
+    var o2 = o1 + Int32(W)
+    var o3 = o2 + Int32(W)
+    var u0 = fwd[unsafe_offset=0]
+    var u1 = fwd.unsafe_load[width=W](1) - o1
+    var u2 = fwd.unsafe_load[width=W](1 + W) - o2
+    var u3 = fwd.unsafe_load[width=W](1 + 2 * W) - o3
+    var s1 = seq_p.unsafe_load[width=W](lo)
+    var s2 = seq_p.unsafe_load[width=W](lo + W)
+    var s3 = seq_p.unsafe_load[width=W](lo + 2 * W)
+    for t in range(p):
+        var letter = cur_p[unsafe_offset=t]
+        var n0 = Int32(0) if has_fs else (u0 + 1)
+        var d1 = _block_shift_vec[W](Vec(u0), u1) - s1.eq(letter).cast[DType.int32]()
+        var n1 = min(_block_prefix_min_up[W](min(u1 + 1, d1)), Vec(n0))
+
+        var d2 = _block_shift_vec[W](u1, u2) - s2.eq(letter).cast[DType.int32]()
+        var n2 = min(_block_prefix_min_up[W](min(u2 + 1, d2)), Vec(n1[W - 1]))
+
+        var d3 = _block_shift_vec[W](u2, u3) - s3.eq(letter).cast[DType.int32]()
+        var n3 = min(_block_prefix_min_up[W](min(u3 + 1, d3)), Vec(n2[W - 1]))
+
+        u0 = n0
+        u1 = n1
+        u2 = n2
+        u3 = n3
+    var b1 = (u1 + o1) + bwd.unsafe_load[width=W](1)
+    var b2 = (u2 + o2) + bwd.unsafe_load[width=W](1 + W)
+    var b3 = (u3 + o3) + bwd.unsafe_load[width=W](1 + 2 * W)
+    return min(u0 + bwd[unsafe_offset=0], min(min(b1, b2), b3).reduce_min())
+
+
+@inline(.always)
+def _copy_block_u_step[
+    W: Int, from_raw: Bool
+](
+    cp: Pointer[Int32, _],
+    ap: MutPointer[Int32, _],
+    seq_p: Pointer[UInt8, _],
+    lo: Int,
+    width_n: Int,
+    letter: UInt8,
+    has_fs: Bool,
+    has_fe: Bool,
+    end_off: Int,
+    last: Int,
+):
+    """One fused DP + prefix-min step writing shifted `u[off] = d[off] - off` into `ap`."""
+    comptime Vec = SIMD[DType.int32, W]
+    comptime HW = W // 2
+    comptime HVec = SIMD[DType.int32, HW]
+    var c0 = cp[unsafe_offset=0]
+    var v0 = Int32(0) if has_fs else (c0 if (has_fe and width_n == 1) else (c0 + 1))
+    ap[unsafe_offset=0] = v0
+    var above_v = Vec(v0)
+    var prev_v_in = Vec(c0)
+    var offs = Vec(Int32(1)) + iota[DType.int32, W]()
+    var off = 1
+    while off + W <= end_off:
+        var cur = cp.unsafe_load[width=W](off)
+        var left = _block_shift_vec[W](prev_v_in, cur)
+        prev_v_in = cur
+        var y: Vec
+        comptime if from_raw:
+            var diag = left + seq_p.unsafe_load[width=W](lo + off - 1).ne(letter).cast[DType.int32]()
+            y = _block_prefix_min_up[W](min(cur + 1, diag) - offs)
+            offs += Int32(W)
+        else:
+            var diag = left - seq_p.unsafe_load[width=W](lo + off - 1).eq(letter).cast[DType.int32]()
+            y = _block_prefix_min_up[W](min(cur + 1, diag))
+        var res = min(y, above_v)
+        above_v = Vec(res[W - 1])
+        ap.unsafe_store(off, res)
+        off += W
+    var above_y = above_v[0]
+    comptime if W >= 16:
+        if off + HW <= end_off:
+            var cur = cp.unsafe_load[width=HW](off)
+            var left = cp.unsafe_load[width=HW](off - 1)
+            var hy: HVec
+            comptime if from_raw:
+                var hoffs = HVec(Int32(off)) + iota[DType.int32, HW]()
+                var diag = left + seq_p.unsafe_load[width=HW](lo + off - 1).ne(letter).cast[DType.int32]()
+                hy = _block_prefix_min_up[HW](min(cur + 1, diag) - hoffs)
+            else:
+                var diag = left - seq_p.unsafe_load[width=HW](lo + off - 1).eq(letter).cast[DType.int32]()
+                hy = _block_prefix_min_up[HW](min(cur + 1, diag))
+            var hres = min(hy, HVec(above_y))
+            above_y = hres[HW - 1]
+            ap.unsafe_store(off, hres)
+            off += HW
+    while off < end_off:
+        var y_cur: Int32
+        comptime if from_raw:
+            var v = min(
+                cp[unsafe_offset=off] + 1,
+                cp[unsafe_offset=off - 1] + Int32(1 if seq_p[unsafe_offset=lo + off - 1] != letter else 0),
+            )
+            y_cur = min(v - Int32(off), above_y)
+        else:
+            var v = min(
+                cp[unsafe_offset=off] + 1,
+                cp[unsafe_offset=off - 1] - Int32(1 if seq_p[unsafe_offset=lo + off - 1] == letter else 0),
+            )
+            y_cur = min(v, above_y)
+        ap[unsafe_offset=off] = y_cur
+        above_y = y_cur
+        off += 1
+    if has_fe and width_n > 1:
+        var off_last = width_n - 1
+        comptime if from_raw:
+            var stay_v = min(
+                cp[unsafe_offset=off_last],
+                cp[unsafe_offset=off_last - 1] + Int32(1 if seq_p[unsafe_offset=last - 1] != letter else 0),
+            )
+            ap[unsafe_offset=off_last] = min(stay_v - Int32(off_last), above_y)
+        else:
+            var stay_v = min(
+                cp[unsafe_offset=off_last],
+                cp[unsafe_offset=off_last - 1] - Int32(1 if seq_p[unsafe_offset=last - 1] == letter else 0),
+            )
+            ap[unsafe_offset=off_last] = min(stay_v, above_y)
+
+
+@inline(.always)
+def _copy_block_u_final[
+    W: Int, from_raw: Bool
+](
+    cp: Pointer[Int32, _],
+    bwd_p: Pointer[Int32, _],
+    seq_p: Pointer[UInt8, _],
+    at: Int,
+    lo: Int,
+    width_n: Int,
+    letter: UInt8,
+    has_fs: Bool,
+    has_fe: Bool,
+    end_off: Int,
+    last: Int,
+) -> Int32:
+    """Final fused DP + prefix-min step reduced directly against `bwd_p` without storing the row."""
+    comptime Vec = SIMD[DType.int32, W]
+    comptime HW = W // 2
+    comptime HVec = SIMD[DType.int32, HW]
+    var c0 = cp[unsafe_offset=0]
+    var v0 = Int32(0) if has_fs else (c0 if (has_fe and width_n == 1) else (c0 + 1))
+    var best = v0 + bwd_p[unsafe_offset=at]
+    var best_v = Vec(INF)
+    var above_v = Vec(v0)
+    var prev_v_in = Vec(c0)
+    var offs = Vec(Int32(1)) + iota[DType.int32, W]()
+    var off = 1
+    while off + W <= end_off:
+        var cur = cp.unsafe_load[width=W](off)
+        var left = _block_shift_vec[W](prev_v_in, cur)
+        prev_v_in = cur
+        var y: Vec
+        comptime if from_raw:
+            var diag = left + seq_p.unsafe_load[width=W](lo + off - 1).ne(letter).cast[DType.int32]()
+            y = _block_prefix_min_up[W](min(cur + 1, diag) - offs)
+        else:
+            var diag = left - seq_p.unsafe_load[width=W](lo + off - 1).eq(letter).cast[DType.int32]()
+            y = _block_prefix_min_up[W](min(cur + 1, diag))
+        var res = min(y, above_v)
+        above_v = Vec(res[W - 1])
+        best_v = min(best_v, (res + offs) + bwd_p.unsafe_load[width=W](at + off))
+        off += W
+        offs += Int32(W)
+    var above_y = above_v[0]
+    comptime if W >= 16:
+        if off + HW <= end_off:
+            var hoffs = HVec(Int32(off)) + iota[DType.int32, HW]()
+            var cur = cp.unsafe_load[width=HW](off)
+            var left = cp.unsafe_load[width=HW](off - 1)
+            var hy: HVec
+            comptime if from_raw:
+                var diag = left + seq_p.unsafe_load[width=HW](lo + off - 1).ne(letter).cast[DType.int32]()
+                hy = _block_prefix_min_up[HW](min(cur + 1, diag) - hoffs)
+            else:
+                var diag = left - seq_p.unsafe_load[width=HW](lo + off - 1).eq(letter).cast[DType.int32]()
+                hy = _block_prefix_min_up[HW](min(cur + 1, diag))
+            var hres = min(hy, HVec(above_y))
+            above_y = hres[HW - 1]
+            best = min(best, ((hres + hoffs) + bwd_p.unsafe_load[width=HW](at + off)).reduce_min())
+            off += HW
+    while off < end_off:
+        var y_cur: Int32
+        comptime if from_raw:
+            var v = min(
+                cp[unsafe_offset=off] + 1,
+                cp[unsafe_offset=off - 1] + Int32(1 if seq_p[unsafe_offset=lo + off - 1] != letter else 0),
+            )
+            y_cur = min(v - Int32(off), above_y)
+        else:
+            var v = min(
+                cp[unsafe_offset=off] + 1,
+                cp[unsafe_offset=off - 1] - Int32(1 if seq_p[unsafe_offset=lo + off - 1] == letter else 0),
+            )
+            y_cur = min(v, above_y)
+        best = min(best, (y_cur + Int32(off)) + bwd_p[unsafe_offset=at + off])
+        above_y = y_cur
+        off += 1
+    if has_fe and width_n > 1:
+        var off_last = width_n - 1
+        var y_cur: Int32
+        comptime if from_raw:
+            var stay_v = min(
+                cp[unsafe_offset=off_last],
+                cp[unsafe_offset=off_last - 1] + Int32(1 if seq_p[unsafe_offset=last - 1] != letter else 0),
+            )
+            y_cur = min(stay_v - Int32(off_last), above_y)
+        else:
+            var stay_v = min(
+                cp[unsafe_offset=off_last],
+                cp[unsafe_offset=off_last - 1] - Int32(1 if seq_p[unsafe_offset=last - 1] == letter else 0),
+            )
+            y_cur = min(stay_v, above_y)
+        best = min(best, (y_cur + Int32(off_last)) + bwd_p[unsafe_offset=at + off_last])
+    return min(best, best_v.reduce_min())
+
+
+def _copy_block_general[
+    W: Int
+](
+    fwd_at: Pointer[Int32, _],
+    bwd_p: Pointer[Int32, _],
+    seq_p: Pointer[UInt8, _],
+    cur_p: Pointer[UInt8, _],
+    at: Int,
+    lo: Int,
+    width_n: Int,
+    p: Int,
+    has_fs: Bool,
+    has_fe: Bool,
+    last: Int,
+    mut copied: List[Int32],
+    mut ahead: List[Int32],
+) -> Int32:
+    """General fused repeat-copy DP for arbitrary band width `width_n` (including free ends)."""
+    var end_off = width_n - 1 if has_fe else width_n
+    if p == 1:
+        return _copy_block_u_final[W, True](
+            fwd_at, bwd_p, seq_p, at, lo, width_n, cur_p[unsafe_offset=0], has_fs, has_fe, end_off, last
+        )
+    copied.resize(unsafe_uninit_length=width_n)
+    ahead.resize(unsafe_uninit_length=width_n)
+    _copy_block_u_step[W, True](
+        fwd_at, copied.unsafe_ptr(), seq_p, lo, width_n, cur_p[unsafe_offset=0], has_fs, has_fe, end_off, last
+    )
+    for t in range(1, p - 1):
+        _copy_block_u_step[W, False](
+            copied.unsafe_ptr(),
+            ahead.unsafe_ptr(),
+            seq_p,
+            lo,
+            width_n,
+            cur_p[unsafe_offset=t],
+            has_fs,
+            has_fe,
+            end_off,
+            last,
+        )
+        swap(copied, ahead)
+    return _copy_block_u_final[W, False](
+        copied.unsafe_ptr(), bwd_p, seq_p, at, lo, width_n, cur_p[unsafe_offset=p - 1], has_fs, has_fe, end_off, last
+    )
+
+
 def _accumulate_edit_block_gains(
     seq: List[UInt8],
     current: List[UInt8],
@@ -322,8 +630,11 @@ def _accumulate_edit_block_gains(
     block_base: Int,
 ):
     """Accumulates whole-repeat-unit delete and copy edit-distance gains into `block_gain`."""
-    var lane = iota[DType.int32, LANES]()
+    comptime W = simd_width_of[DType.int32]()
+    comptime Vec = SIMD[DType.int32, W]
+    comptime HW = W // 2
     var seq_p = seq.unsafe_ptr()
+    var cur_p = current.unsafe_ptr()
     var bwd_p = backward.unsafe_ptr()
     var fwd_p = forward.unsafe_ptr()
     for b in range(len(block_at)):
@@ -339,99 +650,57 @@ def _accumulate_edit_block_gains(
             var pat = bands.start[c - p]
             var core_lo = max(lo, plo)
             var core_hi = min(hi, phi)
-            var best_v = SIMD[DType.int32, LANES](INF)
-            var j = lo
-            while j <= hi:
-                if j >= core_lo and j + LANES - 1 <= core_hi:
-                    best_v = min(
-                        best_v,
-                        fwd_p.unsafe_load[width=LANES](pat + j - plo) + bwd_p.unsafe_load[width=LANES](at + j - lo),
+            var best_v = Vec(INF)
+            var j = core_lo
+            while j + W - 1 <= core_hi:
+                best_v = min(
+                    best_v,
+                    fwd_p.unsafe_load[width=W](pat + j - plo) + bwd_p.unsafe_load[width=W](at + j - lo),
+                )
+                j += W
+            comptime if W >= 16:
+                if j + HW - 1 <= core_hi:
+                    var bv = (
+                        fwd_p.unsafe_load[width=HW](pat + j - plo)
+                        + bwd_p.unsafe_load[width=HW](at + j - lo)
                     )
-                    j += LANES
-                    continue
-                best = min(best, bands.at(forward, c - p, j) + bwd_p[unsafe_offset=at + j - lo])
+                    best = min(best, bv.reduce_min())
+                    j += HW
+            while j <= core_hi:
+                best = min(best, fwd_p[unsafe_offset=pat + j - plo] + bwd_p[unsafe_offset=at + j - lo])
                 j += 1
             best = min(best, best_v.reduce_min())
         else:
-            var wide = min(last, hi + p)
-            var width_n = wide - lo + 1
-            copied.resize(unsafe_uninit_length=width_n)
-            ahead.resize(unsafe_uninit_length=width_n)
-            var cp = copied.unsafe_ptr()
-            var ap = ahead.unsafe_ptr()
-            var fill_hi = min(hi, wide)
-            var fj = lo
-            while fj + LANES - 1 <= fill_hi:
-                cp.unsafe_store(fj - lo, fwd_p.unsafe_load[width=LANES](at + fj - lo))
-                fj += LANES
-            while fj <= fill_hi:
-                cp[unsafe_offset=fj - lo] = fwd_p[unsafe_offset=at + fj - lo]
-                fj += 1
-            while fj <= wide:
-                cp[unsafe_offset=fj - lo] = INF
-                fj += 1
-            for t in range(p):
-                var letter = current[s + c - p + t]
-                ap[unsafe_offset=0] = cp[unsafe_offset=0] + 1
-                var j = lo + 1
-                while j + LANES - 1 <= wide:
-                    var off = j - lo
-                    var beside = cp.unsafe_load[width=LANES](off) + 1
-                    var diag = (
-                        cp.unsafe_load[width=LANES](off - 1)
-                        + seq_p.unsafe_load[width=LANES](j - 1).ne(letter).cast[DType.int32]()
-                    )
-                    ap.unsafe_store(off, min(beside, diag))
-                    j += LANES
-                while j <= wide:
-                    var off = j - lo
-                    var v = cp[unsafe_offset=off] + 1
-                    v = min(v, cp[unsafe_offset=off - 1] + Int32(1 if seq_p[unsafe_offset=j - 1] != letter else 0))
-                    ap[unsafe_offset=off] = v
-                    j += 1
-                if free_start and first >= lo and first <= wide:
-                    ap[unsafe_offset=first - lo] = 0
-                if free_end and last >= lo and last <= wide and not (free_start and last == first):
-                    var off_last = last - lo
-                    var stay_v = cp[unsafe_offset=off_last]
-                    if last > lo:
-                        var diag_v = cp[unsafe_offset=off_last - 1] + Int32(
-                            1 if seq_p[unsafe_offset=last - 1] != letter else 0
-                        )
-                        stay_v = min(stay_v, diag_v)
-                    ap[unsafe_offset=off_last] = stay_v
-                var above_y = FAR
-                j = 0
-                while j + LANES <= width_n:
-                    var offs = SIMD[DType.int32, LANES](Int32(j)) + lane
-                    var y = ap.unsafe_load[width=LANES](j) - offs
-                    var prev_y = above_y
-                    y = min(y, _up[1](y))
-                    y = min(y, _up[2](y))
-                    y = min(y, _up[4](y))
-                    above_y = min(prev_y, y[LANES - 1])
-                    y = min(y, SIMD[DType.int32, LANES](prev_y))
-                    ap.unsafe_store(j, y + offs)
-                    j += LANES
-                while j < width_n:
-                    var y_cur = min(ap[unsafe_offset=j] - Int32(j), above_y)
-                    ap[unsafe_offset=j] = y_cur + Int32(j)
-                    above_y = y_cur
-                    j += 1
-                swap(copied, ahead)
-                cp = copied.unsafe_ptr()
-                ap = ahead.unsafe_ptr()
-            var best_v = SIMD[DType.int32, LANES](INF)
-            var j = lo
-            while j + LANES - 1 <= hi:
-                best_v = min(best_v, cp.unsafe_load[width=LANES](j - lo) + bwd_p.unsafe_load[width=LANES](at + j - lo))
-                j += LANES
-            while j <= hi:
-                best = min(best, cp[unsafe_offset=j - lo] + bwd_p[unsafe_offset=at + j - lo])
-                j += 1
-            best = min(best, best_v.reduce_min())
+            var width_n = hi - lo + 1
+            var has_fs = free_start and first == lo
+            var has_fe = free_end and last == hi and not (free_start and last == first)
+            if width_n == 1 + 3 * W and not has_fe:
+                best = _copy_block_reg3w[W](
+                    fwd_p.unsafe_offset(at),
+                    bwd_p.unsafe_offset(at),
+                    seq_p,
+                    cur_p.unsafe_offset(s + c - p),
+                    p,
+                    lo,
+                    has_fs,
+                )
+            else:
+                best = _copy_block_general[W](
+                    fwd_p.unsafe_offset(at),
+                    bwd_p,
+                    seq_p,
+                    cur_p.unsafe_offset(s + c - p),
+                    at,
+                    lo,
+                    width_n,
+                    p,
+                    has_fs,
+                    has_fe,
+                    last,
+                    copied,
+                    ahead,
+                )
         block_gain[block_base + b] += wk * (base - min(best, base + Int32(p)))
-
 
 def _score_edit_read(
     paths: _Paths,

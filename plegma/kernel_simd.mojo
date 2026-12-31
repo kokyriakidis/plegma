@@ -263,30 +263,79 @@ def _first_last_equal_vec[
 
 @inline(.always)
 def _first_last_equal[dt: DType](h: ImmPointer[Scalar[dt], _], span: Int, value: Scalar[dt]) -> Tuple[Int, Int]:
-    """The first and last cells in `0 ..< span` of `h` holding `value` via SIMD bitmask tzcnt/lzcnt."""
+    """The first and last cells in `0 ..< span` of `h` holding `value` via branchless SIMD bitmask scan."""
     comptime V = simd_width_of[dt]()
     var vv = SIMD[dt, V](value)
-    var first = span
-    var last = -1
+    var first_at = 0
+    var first_m = UInt32(0)
+    var last_at = 0
+    var last_m = UInt32(0)
     var at = 0
     while at + V <= span:
         var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv))
-        if m != 0:
-            if first == span:
-                first = at + Int(count_trailing_zeros(m))
-            last = at + (31 - Int(count_leading_zeros(m)))
+        var take_first = first_m == 0
+        first_at = at if take_first else first_at
+        first_m = m if take_first else first_m
+        var hit = m != 0
+        last_at = at if hit else last_at
+        last_m = m if hit else last_m
         at += V
     var rem = span - at
     if rem > 0:
         var tail_mask = (UInt32(1) << UInt32(rem)) - 1
         var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv)) & tail_mask
-        if m != 0:
-            if first == span:
-                first = at + Int(count_trailing_zeros(m))
-            last = at + (31 - Int(count_leading_zeros(m)))
-    if first == span:
+        var take_first = first_m == 0
+        first_at = at if take_first else first_at
+        first_m = m if take_first else first_m
+        var hit = m != 0
+        last_at = at if hit else last_at
+        last_m = m if hit else last_m
+    if first_m == 0:
         return (max(span - 1, 0), 0)
-    return (first, last)
+    return (first_at + Int(count_trailing_zeros(first_m)), last_at + (31 - Int(count_leading_zeros(last_m))))
+
+
+@inline(.always)
+def _first_last_equal_from_first[
+    dt: DType
+](
+    first_vec: SIMD[dt, simd_width_of[dt]()],
+    h: ImmPointer[Scalar[dt], _],
+    span: Int,
+    value: Scalar[dt],
+) -> Tuple[Int, Int]:
+    """First and last cells in `0 ..< span` (`span > V`) holding `value`, starting from register `first_vec`
+    (`h[0 ..< V]`) and scanning the remaining vectors of `h` branchlessly."""
+    comptime V = simd_width_of[dt]()
+    var vv = SIMD[dt, V](value)
+    var m0 = _mask_u32[V](first_vec.eq(vv))
+    var first_at = 0
+    var first_m = m0
+    var last_at = 0
+    var last_m = m0
+    var at = V
+    while at + V <= span:
+        var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv))
+        var take_first = first_m == 0
+        first_at = at if take_first else first_at
+        first_m = m if take_first else first_m
+        var hit = m != 0
+        last_at = at if hit else last_at
+        last_m = m if hit else last_m
+        at += V
+    var rem = span - at
+    if rem > 0:
+        var tail_mask = (UInt32(1) << UInt32(rem)) - 1
+        var m = _mask_u32[V](h.unsafe_load[width=V](at).eq(vv)) & tail_mask
+        var take_first = first_m == 0
+        first_at = at if take_first else first_at
+        first_m = m if take_first else first_m
+        var hit = m != 0
+        last_at = at if hit else last_at
+        last_m = m if hit else last_m
+    if first_m == 0:
+        return (max(span - 1, 0), 0)
+    return (first_at + Int(count_trailing_zeros(first_m)), last_at + (31 - Int(count_leading_zeros(last_m))))
 
 
 @inline(.always)
