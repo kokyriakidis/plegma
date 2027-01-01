@@ -1,0 +1,129 @@
+name: Release Static Archives
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build/upload (e.g. v0.5.0-vg5)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build static (${{ matrix.asset_arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset_arch: linux-x86_64-v3
+            static_link: true
+          - os: ubuntu-24.04-arm
+            asset_arch: linux-aarch64
+            static_link: true
+          - os: macos-15
+            asset_arch: darwin-arm64
+            static_link: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup pixi
+        uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Build and test static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.static_link }}" = "true" ]; then
+            pixi run test-static
+          else
+            pixi run build-static
+            c++ -std=c++17 -O2 -Icapi capi/test_capi.cpp build/libplegma.a -pthread -o build/test_capi_static
+            ./build/test_capi_static
+          fi
+          echo "=== libplegma.target ==="
+          cat build/libplegma.target
+
+      - name: Package tarball and SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(python3 - <<'PY'
+          import re
+          text = open("pixi.toml").read()
+          m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+          assert m, "version not found in pixi.toml"
+          print(m.group(1))
+          PY
+          )
+          tag="${{ inputs.tag || github.ref_name }}"
+          suffix=""
+          if [[ "$tag" =~ -vg([0-9]+)$ ]]; then
+            suffix="-vg${BASH_REMATCH[1]}"
+          fi
+          name="plegma-${ver}${suffix}-${{ matrix.asset_arch }}.tar.gz"
+          mkdir -p dist/pkg/build dist/pkg/capi
+          cp build/libplegma.a build/libplegma.target dist/pkg/build/
+          cp capi/plegma.h capi/plegma.hpp dist/pkg/capi/
+          cp LICENSE dist/pkg/
+          tar -czf "dist/${name}" -C dist/pkg .
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${name}" > "${name}.sha256")
+          else
+            (cd dist && shasum -a 256 "${name}" > "${name}.sha256")
+          fi
+          cat "dist/${name}.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-${{ matrix.asset_arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -la dist && cat dist/*.sha256
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
+          else
+            gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 \
+              --title "plegma ${tag}" \
+              --notes "Static C API archives for Linux x86_64 (x86-64-v3 / AVX2), Linux aarch64, and macOS arm64, each built by CI with build/libplegma.target."
+          fi
