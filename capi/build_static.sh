@@ -20,6 +20,23 @@ if [ -n "$target" ] && [ "$target" != native ]; then
   cpu=(--target-cpu "$target")
 fi
 mkdir -p build
+git_tag="${PLEGMA_RELEASE_TAG:-$(git describe --tags --exact-match HEAD 2>/dev/null || true)}"
+git_sha="$(git rev-parse --short HEAD 2>/dev/null || true)"
+if [ -n "$git_tag" ] && [ -n "$git_sha" ]; then
+  build_id="${git_tag} (${git_sha})"
+elif [ -n "$git_sha" ]; then
+  build_id="0.5.0+${git_sha}"
+else
+  build_id="0.5.0"
+fi
+orig_build_id="$(mktemp)"
+cp plegma/build_id.mojo "$orig_build_id"
+trap 'cp "$orig_build_id" plegma/build_id.mojo; rm -f "$orig_build_id"' EXIT
+cat > plegma/build_id.mojo <<MOJOEOF
+"""Release tag and commit identifier baked into static builds (overridden by capi/build_static.sh)."""
+
+comptime BUILD_ID = "${build_id}"
+MOJOEOF
 mojo build --emit object ${cpu[@]+"${cpu[@]}"} -D ASSERT=none -I . -I deps/sporos -I deps/karan capi/plegma_capi.mojo \
   -o build/plegma_capi.o
 "${CC:-cc}" -O2 -fPIC -Wall -Wextra -c capi/plegma_static_runtime.c -o build/plegma_static_runtime.o

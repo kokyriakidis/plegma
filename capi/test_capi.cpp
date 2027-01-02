@@ -277,6 +277,7 @@ int main(int argc, char** argv)
         std::string want = std::to_string(PLEGMA_VERSION_MAJOR) + "." + std::to_string(PLEGMA_VERSION_MINOR) + "." +
                            std::to_string(PLEGMA_VERSION_PATCH);
         check(plegma::version() == want, "plegma_version agrees with the header: " + plegma::version());
+        check(!plegma::build_id().empty(), "plegma_build_id is non-empty: " + plegma::build_id());
         plegma_options o;
         plegma_options_init(&o);
         check(o.size == sizeof(plegma_options) and o.size == 84 and o.match == 2 and o.mismatch == 4 and

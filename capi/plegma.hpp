@@ -52,6 +52,7 @@ struct Read {
 
 // The library's version ("major.minor.patch").
 inline std::string version() { return plegma_version(); }
+inline std::string build_id() { return plegma_build_id(); }
 
 // plegma poa's options (plegma_options in plegma.h, which says what each means): polishing rounds by edit distance,
 // then by likelihood (-P); each read pinned to the consensus so far (-S) or aligned to the whole graph (-N: pinned

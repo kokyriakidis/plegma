@@ -26,6 +26,9 @@ extern "C" {
 /* The library's version, "major.minor.patch" (the header's, PLEGMA_VERSION_*, is what the caller was built with). */
 const char* plegma_version(void);
 
+/* The build identifier (release tag and short commit SHA for static builds, or version). */
+const char* plegma_build_id(void);
+
 /* Where a read is fixed in a local assembly: on both anchors (spanning it), on the left or the right anchor alone
  * (starting there, ending anywhere; or ending there), or on neither (inside the region: it makes no consensus, and
  * plegma_clustered_consensus aligns it inside one). */

@@ -35,6 +35,7 @@ from plegma.reference import (
     on_reference_with_fragments,
     pgrealign_costs,
 )
+from plegma.build_id import BUILD_ID
 from plegma.version import VERSION
 
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
@@ -43,6 +44,9 @@ comptime Scratch = Pointer[ConsensusScratch, MutUntrackedOrigin]
 
 comptime _VERSION = VERSION + "\x00"
 """`plegma_version`'s text, NUL-ended; the header's PLEGMA_VERSION_* agree (test_capi checks)."""
+
+comptime _BUILD_ID = BUILD_ID + "\x00"
+"""`plegma_build_id`'s text, NUL-ended (release tag + commit SHA for static builds)."""
 
 
 struct Result(Movable):
@@ -221,6 +225,11 @@ def _decimal(value: Float32) -> Float64:
 @export
 def plegma_version() abi("C") -> Pointer[UInt8, ImmStaticOrigin]:
     return _VERSION.ptr()
+
+
+@export
+def plegma_build_id() abi("C") -> Pointer[UInt8, ImmStaticOrigin]:
+    return _BUILD_ID.ptr()
 
 
 @export

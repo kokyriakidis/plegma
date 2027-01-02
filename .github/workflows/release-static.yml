@@ -45,6 +45,8 @@ jobs:
 
       - name: Build and test static library
         shell: bash
+        env:
+          PLEGMA_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           if [ "${{ matrix.static_link }}" = "true" ]; then
